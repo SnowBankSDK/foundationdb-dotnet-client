@@ -15,12 +15,18 @@ C#/.NET binding for the [FoundationDB](https://www.foundationdb.org/) client lib
 
 # How to use
 
-Install the managed binding and the native client. Pin the native package to your cluster's `major.minor` version (see [Cluster setup](https://snowbanksdk.github.io/foundationdb-dotnet-client/fdb/cluster-setup.html)); it is the piece that must match your cluster:
+Install the managed binding and the native client. Three versions are in play, and three rules decide which combinations connect:
+
+- `FoundationDB.Client.Native` has the same `major.minor` as the cluster (`7.3.*`, `7.4.*` or `8.0.*`). A native client connects only to a cluster of its own `major.minor`, and a mismatch shows up as transactions that hang.
+- The API level you select is at most the highest level of `FoundationDB.Client` (`740` in 7.4.x).
+- The API level you select is at most the highest level of the native client (`730` for 7.3, `740` for 7.4, `800` for 8.0).
 
 ```console
 dotnet add package FoundationDB.Client
-dotnet add package FoundationDB.Client.Native --version "7.4.*"   # match your cluster's version
+dotnet add package FoundationDB.Client.Native --version "7.4.*"   # the major.minor of your cluster
 ```
+
+Usually, take the latest `FoundationDB.Client`, the newest `FoundationDB.Client.Native` of your cluster's branch, and the highest API level that both support. A cluster not yet upgraded to 7.4 runs with `FoundationDB.Client` 7.4.x, `FoundationDB.Client.Native` 7.3.x and API level `730`. FoundationDB 8.0 is not yet a stable branch: choose it only for a new application that will reach production once 8.0 is stable, with `FoundationDB.Client` 7.4.x, `FoundationDB.Client.Native` 8.0.x and API level `740`. The [Cluster setup](https://snowbanksdk.github.io/foundationdb-dotnet-client/fdb/cluster-setup.html) page has the full table.
 
 Register FoundationDB with the dependency-injection container in your `Program.cs`. This adds an `IFdbDatabaseProvider` singleton. Point it at a cluster one of three ways, most-preferred first:
 
@@ -43,15 +49,17 @@ The recommended path is [.NET Aspire](https://snowbanksdk.github.io/foundationdb
 Inject that provider (it arrives as the `db` parameter below) and go through the retry loop. Here are two Minimal API endpoints: one lists every greeting, the other adds one.
 
 ```csharp
-// GET /greetings : read them all back
+// GET /greetings : read the first 100 back
 app.MapGet("/greetings", (IFdbDatabaseProvider db, CancellationToken ct) =>
     db.ReadAsync(async tr =>
     {
         // resolve the subspace where the Greetings collection's keys are stored
         var subspace = await db.Root["Examples"]["Greetings"].Resolve(tr);
 
-        // scan every key under that subspace and decode each value back to text
+        // scan the keys under that subspace, at most 100, and decode each value back to text.
+        // A transaction lives at most 5 seconds: page a large collection across several transactions.
         return await tr.GetRange(subspace.ToRange())
+            .Take(100)
             .Select(kv => kv.Value.ToStringUtf8())
             .ToListAsync();
     }, ct));

@@ -1,6 +1,6 @@
 ---
 name: foundationdb-aspire
-description: How to run a FoundationDB cluster and connect to it from .NET — getting the IFdbDatabaseProvider that the keys/transactions/layers skills assume you already have. Covers the ways to get a provider (plain DI services.AddFoundationDb, FdbDatabaseProvider.Create, or Aspire), the Aspire AppHost integration (FoundationDB.Aspire.Hosting — builder.AddFoundationDb starts a Docker cluster, AddFoundationDbCluster connects to an existing one), the Aspire client integration (FoundationDB.Aspire — builder.AddFoundationDb reads the injected connection), wiring with WithReference and WaitFor, launching with the aspire CLI vs plain dotnet run plus launchSettings, the native client (libfdb_c via UseNativeClient, the platforms FoundationDB.Client.Native ships, and the macOS system-library fallback), and the client-vs-cluster version-compatibility rule. Use whenever code opens or connects to a cluster, registers AddFoundationDb, runs an Aspire host, or hits libfdb_c load failures or transactions that hang on a fresh cluster.
+description: How to run a FoundationDB cluster and connect to it from .NET — getting the IFdbDatabaseProvider that the keys/transactions/layers skills assume you already have. Covers the ways to get a provider (plain DI services.AddFoundationDb, FdbDatabaseProvider.Create, or Aspire), the Aspire AppHost integration (FoundationDB.Aspire.Hosting — builder.AddFoundationDb starts a Docker cluster, AddFoundationDbCluster connects to an existing one), the Aspire client integration (FoundationDB.Aspire — builder.AddFoundationDb reads the injected connection), wiring with WithReference and WaitFor, launching with the aspire CLI vs plain dotnet run plus launchSettings, the native client (libfdb_c via UseNativeClient, the platforms FoundationDB.Client.Native ships, and the macOS system-library fallback), and the client-vs-cluster version-compatibility rule (FoundationDB.Client.Native follows the cluster's major.minor, FoundationDB.Client is independent of it, apiVersion stays within what both the binding and the native client support). Use whenever code opens or connects to a cluster, registers AddFoundationDb, runs an Aspire host, or hits libfdb_c load failures or transactions that hang on a fresh cluster.
 ---
 
 # FoundationDB — Running a cluster & connecting from .NET (Aspire, the native client)
@@ -19,7 +19,7 @@ Application code resolves an **`IFdbDatabaseProvider`** (then `await provider.Ge
 | **No DI** | `FdbDatabaseProvider.Create(new FdbDatabaseProviderOptions { ApiVersion = 730, … })` | tools/tests/standalone; call `provider.Start()` |
 | **Aspire client** | `builder.AddFoundationDb("fdb", settings, options)` | the connection string is injected by an Aspire AppHost (see §3) |
 
-`apiVersion` selects the client API level and **caps the features you can use**: `730` ⇒ FoundationDB 7.3 semantics, `740` ⇒ 7.4. This client accepts **610 to 740**, and `Fdb.DefaultApiVersion` is **730**, which is why 730 appears in most examples. Pick the level whose semantics you actually rely on, not the newest available: raising it is a behavior change, and it must stay ≤ what the cluster supports. The provider also carries a **root** `FdbPath` (a directory-layer partition); everything else resolves relative to it.
+`apiVersion` selects the client API level and **caps the features you can use**: `730` ⇒ FoundationDB 7.3 semantics, `740` ⇒ 7.4, `800` ⇒ 8.0. The binding supports **610 up to 740 in 7.4.x, and up to 800 from 8.0**; `Fdb.GetMaxSafeApiVersion()` returns the highest level that both the binding and the loaded native client support. `Fdb.DefaultApiVersion` is **730**, which is why 730 appears in most examples. Pick the level whose semantics you actually rely on, not the newest available: raising it is a behavior change, and it must stay ≤ the highest level of the binding and of the native client (§6). The provider also carries a **root** `FdbPath` (a directory-layer partition); everything else resolves relative to it.
 
 Plain-DI / no-DI namespaces: `FoundationDB.DependencyInjection`. These all still need the **native client** loaded (§5).
 
@@ -101,13 +101,13 @@ Without it, a bare `dotnet run` on the AppHost crashes at startup: *"Failed to c
 The .NET client talks to the cluster through the native **`libfdb_c`** library. Since 7.4.7 the binding loads it from **fixed paths only**. With the default (`FdbDatabaseProviderOptions.NativeLibraryPath` left `null`), it checks, in this order:
 
 1. `runtimes/{rid}/native/` under the application folder, then the application folder itself: where the `FoundationDB.Client.Native` package deploys the library;
-2. the location of the official client installer: `%ProgramFiles%oundationdbindb_c.dll` (Windows), `/usr/lib/libfdb_c.so` (Linux), `/usr/local/lib/libfdb_c.dylib` (macOS).
+2. the location of the official client installer: `%ProgramFiles%\foundationdb\bin\fdb_c.dll` (Windows), `/usr/lib/libfdb_c.so` (Linux), `/usr/local/lib/libfdb_c.dylib` (macOS).
 
 It never searches `PATH` or `LD_LIBRARY_PATH` by default: those folders may be writable by other users or programs, and a library planted there would run inside the process. When none of the fixed paths holds the library, opening the database throws `DllNotFoundException`, and the message lists the paths it checked.
 
 The three ways to provide the library:
 
-- **Recommended: reference `FoundationDB.Client.Native`** with the major.minor of the cluster (`7.4.*` for a 7.4 cluster, `7.3.*` for 7.3; see §6). It ships `libfdb_c` for `linux-arm64`, `linux-x64`, `win-x64`, `osx-arm64` and `osx-x64`, so the default above finds it with no extra call. `options.UseNativeClient()` (an extension of that package) pins the load to the package copy only, and reports a missing library with `FileNotFoundException` while the services are configured, instead of when the database starts.
+- **Recommended: reference `FoundationDB.Client.Native`** with the major.minor of the cluster (`8.0.*` for an 8.0 cluster, `7.4.*` for 7.4, `7.3.*` for 7.3; see §6). It ships `libfdb_c` for `linux-arm64`, `linux-x64`, `win-x64`, `osx-arm64` and `osx-x64`, so the default above finds it with no extra call. `options.UseNativeClient()` (an extension of that package) pins the load to the package copy only, and reports a missing library with `FileNotFoundException` while the services are configured, instead of when the database starts.
 - **A library in another folder:** set its full path.
 - **The operating-system search:** `options.UseSystemNativeClient()`, or `UseNativeClient(allowSystemFallback: true)` when the package copy is missing, restores the search of the runtime and the operating system, with the risk above. Use it only on a host you control.
 
@@ -133,11 +133,36 @@ They apply in the order of the calls, after the trace and TLS options. The netwo
 
 ## 6. Client ⇄ cluster version compatibility (the silent hang)
 
-The **client library version must be compatible with the cluster version.** A 7.3 client **cannot** talk to a 7.4 cluster.
+Three versions are in play (the .NET binding, the native client library, the cluster), and three rules decide which combinations connect:
 
-- Symptom: transactions **hang** (no exception); `fdbcli` against the cluster reports *"One or more processes … incompatible"* and *"database is unavailable"*, even though the cluster is internally healthy.
+1. `FoundationDB.Client.Native` (the `libfdb_c` library) has the same **major.minor** as the cluster. A 7.3 client **cannot** talk to a 7.4 cluster, nor a 7.4 client to an 8.0 cluster.
+2. `apiVersion` ≤ the highest level of `FoundationDB.Client` (`740` in 7.4.x, `800` from 8.0).
+3. `apiVersion` ≤ the highest level of the native client (`730` for 7.3, `740` for 7.4, `800` for 8.0).
+
+The `FoundationDB.Client` version is **independent** of the cluster version: it can be newer than the native client (7.4.x binding with a 7.3 client at API 730) or older (7.4.x binding with an 8.0 client at API 740). The Native packages work with `FoundationDB.Client` 7.4.1 and later. Usually, take the latest `FoundationDB.Client`, the newest `FoundationDB.Client.Native` of the cluster's branch, and the highest API level that both support:
+
+| Cluster | `FoundationDB.Client` | `FoundationDB.Client.Native` | `apiVersion` |
+|---|---|---|---|
+| 7.3.x (not yet upgraded) | latest (7.4.x) | `7.3.*` | `730` |
+| 7.4.x | latest (7.4.x) | `7.4.*` | `740` |
+| 8.0.x | latest (7.4.x) | `8.0.*` | `740` (`800` needs `FoundationDB.Client` 8.0) |
+
+**FoundationDB 8.0 is not yet a stable branch.** Choose it only for a new application that will reach production once 8.0 is stable; an existing production cluster stays on 7.4 (or 7.3 until it is upgraded).
+
+```xml
+<PackageReference Include="FoundationDB.Client" Version="7.4.*" />
+<PackageReference Include="FoundationDB.Client.Native" Version="7.3.*" />
+```
+
+```csharp
+services.AddFoundationDb(730, options => options.UseNativeClient()); // 7.4.x binding, 7.3 native client, 7.3 cluster
+```
+
+Upgrading the cluster to another major.minor changes the version of the Native package, then the API level if you want the features of the newer level. The `win-x64`, `osx-arm64` and `osx-x64` libraries of every branch (7.3, 7.4 and 8.0) come from the `SnowBankSDK/foundationdb-windows-build` releases, the Linux ones from the upstream releases.
+
+- Symptom of a native/cluster mismatch: transactions **hang** (no exception); `fdbcli` against the cluster reports *"One or more processes … incompatible"* and *"database is unavailable"*, even though the cluster is internally healthy.
 - Fix: make the AppHost `clusterVersion` (the Docker image tag) match the `libfdb_c` available to the app. Check the client with `fdbcli --version`, the server with `docker exec <container> fdbcli --version`. If you did not pin a tag, the mismatch is almost always a **system** `libfdb_c` shadowing the redistributed one (see §5), not the container.
-- The `apiVersion` (e.g. `730`) must be ≤ the cluster's supported level; `730` ⇒ 7.3, `740` ⇒ 7.4.
+- The `apiVersion` (e.g. `730`) must be ≤ the highest level of the binding and of the native client: rules 2 and 3 above.
 
 For talking to **multiple** cluster versions from one process, FoundationDB's multi-version client loads several external `libfdb_c` libraries — but the simplest demo/dev setup is: one cluster version, one matching client library.
 
@@ -148,7 +173,7 @@ For talking to **multiple** cluster versions from one process, FoundationDB's mu
 ✅ **DO**
 - Pick the provider source by context: Aspire client integration under an AppHost; plain `services.AddFoundationDb(...)` / `FdbDatabaseProvider.Create(...)` otherwise.
 - Launch the AppHost with `aspire run`; keep a `launchSettings.json` only as the `dotnet run`/F5 fallback.
-- Keep the cluster image and the client library on the **same major.minor** (7.4 with 7.4). Omitting `clusterVersion` lets the hosting package pair them for you against the `libfdb_c` that `FoundationDB.Client.Native` redistributes; pin it only when you supply your own client library, and then verify both with `fdbcli --version`.
+- Keep the cluster image and the native client library on the **same major.minor** (7.4 with 7.4, 8.0 with 8.0). The `FoundationDB.Client` version does not take part in this rule. Omitting `clusterVersion` lets the hosting package pair them for you against the `libfdb_c` that `FoundationDB.Client.Native` redistributes; pin it only when you supply your own client library, and then verify both with `fdbcli --version`.
 - On macOS, the redistributed client covers `osx-arm64` and `osx-x64` (since 7.4.6), so `UseNativeClient(allowSystemFallback: false)` works; fall back to a system `libfdb_c.dylib` and `allowSystemFallback: true` only for an older pin without your RID.
 
 ⚠️ **GOTCHAS**

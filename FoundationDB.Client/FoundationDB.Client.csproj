@@ -19,7 +19,7 @@
 
 	<PropertyGroup>
 		<AssemblyTitle>.NET Binding for FoundationDB</AssemblyTitle>
-		<Description>This is the FoundationDB client library for developing .NET applications or layers.</Description>
+		<Description>The FoundationDB client library for .NET applications and layers. Its version is independent of the cluster version: pair it with the FoundationDB.Client.Native package of your cluster's major.minor (7.3, 7.4 or 8.0), and select an API level that both this binding (up to 740 in 7.4.x) and the native client (730 for 7.3, 740 for 7.4) support.</Description>
 		<PackageTags>foundationdb fdb nosql database</PackageTags>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
 		<PackageIcon>foundationdb.png</PackageIcon>

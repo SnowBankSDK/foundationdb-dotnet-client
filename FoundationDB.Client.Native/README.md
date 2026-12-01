@@ -12,16 +12,38 @@ A native client library connects only to clusters of its own major.minor version
 and the 8.0.x library connects to 8.0.x clusters. Neither connects to an older or a newer cluster (7.3.x, 7.5.x, 8.1.x, ...).
 This package is published once per FoundationDB branch (7.3.x, 7.4.x and 8.0.x): pick the version that matches your cluster.
 
-This gives you two choices:
-- Build your application to target a specific minor version of FoundationDB, such as `8.0`
-  - You will need to deploy an `8.0.x` cluster, and your binaries will not be compatible with any other version.
-  - You will have to rebuild your application if you decide to upgrade or downgrade to a different minor or major version.
-- Build your application to target a specific API level such as `730`.
-  - You will be able to connect to a live cluster with version _at least_ `7.3.x`.
-  - You will need to redistribute the native libraries by a side channel, either by including them manually in a Dockerfile, or installing them at the last minute during deployment.
+## Which versions to pick
 
-The `FoundationDB.Client.Native` package helps solve the first case, by allowing you to reference a specific version of the native libraries in your project,
-and redistributes the native client library as part of the your binaries.
+Three versions are in play, and three rules decide which combinations connect:
+
+- This package has the same `major.minor` as the cluster.
+- The API level you select is at most the highest level of `FoundationDB.Client` (`740` in 7.4.x). This package works with `FoundationDB.Client` 7.4.1 and later.
+- The API level you select is at most the highest level of the native client (`730` for 7.3, `740` for 7.4, `800` for 8.0).
+
+Usually, take the latest `FoundationDB.Client`, the newest version of this package for your cluster's branch, and the highest API level that both support:
+
+| Cluster | `FoundationDB.Client` | `FoundationDB.Client.Native` | API level |
+|---|---|---|---|
+| `7.3.x` | latest (7.4.x) | `7.3.*` | `730` |
+| `7.4.x` | latest (7.4.x) | `7.4.*` | `740` |
+| `8.0.x` | latest (7.4.x) | `8.0.*` | `740` (`800` needs `FoundationDB.Client` 8.0) |
+
+FoundationDB 8.0 is not yet a stable branch: choose it only for a new application that will reach production once 8.0 is stable.
+
+```xml
+<ItemGroup>
+	<PackageReference Include="FoundationDB.Client" Version="7.4.*" />
+	<PackageReference Include="FoundationDB.Client.Native" Version="7.3.*" /> <!-- the major.minor of the cluster -->
+</ItemGroup>
+```
+
+```csharp
+builder.Services.AddFoundationDb(730, options => options.UseNativeClient()); // a 7.3 native client supports API level 730 at most
+```
+
+Upgrading the cluster to another `major.minor` means changing the version of this package, then raising the API level if you want the features of the newer level.
+
+The `fdb_c` libraries for `win-x64`, `osx-arm64` and `osx-x64` come from the [`SnowBankSDK/foundationdb-windows-build`](https://github.com/SnowBankSDK/foundationdb-windows-build/releases) releases, which build them for the 7.3, 7.4 and 8.0 branches. The `linux-x64` and `linux-arm64` libraries are the upstream release files.
 
 ## What it does
 
@@ -56,8 +78,8 @@ If you are not compiling the source of FoundationDB.Client, but instead are refe
 
 ```msbuild_build_script
 <ItemGroup>
-	<PackageReference Include="FoundationDB.Client" Version="x.y.z" /> <!-- use version compatible with the API level you need -->
-	<PackageReference Include="FoundationDB.Client.Native" Version="8.0.0" /> <!-- use the version of your production cluster: 7.3.x, 7.4.x or 8.0.x -->
+	<PackageReference Include="FoundationDB.Client" Version="x.y.z" /> <!-- the latest: independent of the cluster version -->
+	<PackageReference Include="FoundationDB.Client.Native" Version="8.0.*" /> <!-- the major.minor of your cluster: 7.3.*, 7.4.* or 8.0.* -->
 </ItemGroup>
 ```
 

@@ -28,7 +28,7 @@
 		<VersionPrefix>$(FdbNativeVersion)</VersionPrefix>
 		<VersionSuffix></VersionSuffix>
 		<AssemblyTitle>Native Client Libraries for FoundationDB</AssemblyTitle>
-		<Description>FoundationDB Native Client libraries for Windows (fdb_c.dll), Linux (libfdb_c.so) and macOS (libfdb_c.dylib).</Description>
+		<Description>FoundationDB native client libraries for Windows (fdb_c.dll), Linux (libfdb_c.so) and macOS (libfdb_c.dylib). Pick the package version that matches the major.minor of your cluster: 8.0.x for an 8.0 cluster, 7.4.x for 7.4, 7.3.x for 7.3. The version of FoundationDB.Client is independent (7.4.1 or later), and the selected API level must be supported by both: FoundationDB.Client 7.4.x runs with this package at 7.3.x at API level 730, at 7.4.x at 740, and at 8.0.x at 740.</Description>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
 		<PackageIcon>foundationdb.png</PackageIcon>
 		<IsPackable>true</IsPackable>

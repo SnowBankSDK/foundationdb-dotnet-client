@@ -33,8 +33,11 @@ C'est le `7.3` (ou `7.4`) qui compte. Si `fdbcli` n'est pas installé, demandez 
 |---|---|---|
 | `7.3.x` | une version `7.3.x` (p. ex. `7.3.76`) | `730` |
 | `7.4.x` | une version `7.4.x` (p. ex. `7.4.6`) | `740` (ou `730` pour rester compatible avec `7.3`) |
+| `8.0.x` | une version `8.0.x` (p. ex. `8.0.1`) | `740` (ou `730`) ; `800` demande `FoundationDB.Client` 8.0 ou plus récent |
 
-Gardez `FoundationDB.Client` (le *package* managé) à la dernière version dans les deux cas. Seul le *package* natif suit la version du *cluster*.
+Gardez `FoundationDB.Client` (le *package* managé) à la dernière version dans tous les cas. Sa version est indépendante de celle du *cluster* : seul le *package* natif suit le *cluster*. Le niveau d'API choisi est au plus le niveau maximal de `FoundationDB.Client` (`740` en 7.4.x), et au plus le niveau maximal du client natif (`730` pour 7.3), ce qui donne la colonne ci-dessus.
+
+FoundationDB 8.0 n'est pas encore une branche stable. Ne la choisissez que pour une nouvelle application qui arrivera en production une fois la 8.0 stable.
 
 > Vous prévoyez de passer à `7.4` bientôt ? Ciblez le niveau d'API `730` aujourd'hui sur votre *cluster* `7.3`, puis basculez le *package* natif vers `7.4.x` et montez le niveau d'API à `740` une fois le *cluster* mis à jour. Le *package* managé et votre code ne changent pas.
 
