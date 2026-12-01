@@ -92,8 +92,8 @@ The handler may read whatever it needs from the transaction; it just must not af
 | Limit | Value | Consequence |
 |---|---|---|
 | Transaction lifetime | **5 seconds** | Long reads/range scans fail with `past_version` (error 1007). Don't iterate huge ranges in one tx. |
-| Value size | **100,000 bytes** | Split large blobs across keys (see `FdbBlob`). |
-| Key size | **10,000 bytes** | Keep tuple keys reasonable. |
+| Value size | **100,000 bytes** | `tr.Set` throws `ArgumentException` ("Value is too big"), which the retry loop does not retry. Split large blobs across keys (see `FdbBlob`); when the value comes from a request, reject an oversized body at the HTTP boundary (413) instead. |
+| Key size | **10,000 bytes** | `tr.Set` throws `ArgumentException` ("Key is too big"). Keep tuple keys reasonable. |
 | Total writes per tx | **10,000,000 bytes** | Batch large imports across many transactions. |
 
 For bulk operations that exceed these, use the **`Fdb.Bulk.*`** helpers (import/export/batch) instead of one giant transaction, and the `FdbKey.Batched(...)` helpers to split index ranges into chunks.

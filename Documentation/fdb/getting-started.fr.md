@@ -176,7 +176,8 @@ app.MapGet("/readversion", async (IFdbDatabaseProvider db, CancellationToken ct)
 app.MapPost("/greetings", async (NewGreeting input, IFdbDatabaseProvider db, CancellationToken ct) =>
 {
     // Génère l'id EN DEHORS de la retry loop, pour qu'un retry réutilise le même id.
-    var id = Guid.NewGuid().ToString("N");
+    // La clé contient le Guid comme élément de tuple typé : passez le Guid, jamais son ToString().
+    var id = Guid.NewGuid();
     var location = db.Root["Examples"]["Greetings"];
     await db.WriteAsync(async tr =>
     {
@@ -194,16 +195,18 @@ app.MapGet("/greetings", async (IFdbDatabaseProvider db, CancellationToken ct) =
     {
         var subspace = await location.Resolve(tr);
 
-        // parcourt tout le subspace : redécode chaque clé en son id, lit le texte depuis la
-        // valeur, et ToListAsync() rassemble les correspondances dans une List
+        // parcourt le subspace, 100 entrées au plus : redécode chaque clé en son id, lit le texte
+        // depuis la valeur, et ToListAsync() rassemble les correspondances dans une List. Une
+        // transaction dure 5 secondes au plus : paginez une grande collection sur plusieurs transactions.
         return await tr.GetRange(subspace.ToRange())
-            .Select(kv => new Greeting(subspace.DecodeLast<string>(kv.Key)!, kv.Value.ToStringUtf8()!))
+            .Take(100)
+            .Select(kv => new Greeting(subspace.DecodeLast<Guid>(kv.Key), kv.Value.ToStringUtf8()!))
             .ToListAsync();
     }, ct);
     return Results.Ok(greetings);
 });
 
-app.MapDelete("/greetings/{id}", async (string id, IFdbDatabaseProvider db, CancellationToken ct) =>
+app.MapDelete("/greetings/{id:guid}", async (Guid id, IFdbDatabaseProvider db, CancellationToken ct) =>
 {
     var location = db.Root["Examples"]["Greetings"];
     await db.WriteAsync(async tr =>
@@ -218,7 +221,7 @@ app.MapDelete("/greetings/{id}", async (string id, IFdbDatabaseProvider db, Canc
 app.Run();
 
 record NewGreeting(string Text);
-record Greeting(string Id, string Text);
+record Greeting(Guid Id, string Text);
 ```
 
 Lancez l'application et ouvrez **`/scalar/v1`** dans votre navigateur. Vous obtenez un tableau de bord qui liste chaque *endpoint* : faites un `POST` d'un message d'accueil ou deux, `GET /greetings` pour les voir revenir de FoundationDB, puis `DELETE` de l'un d'eux par son id. Pas de `curl`, pas de client séparé.
