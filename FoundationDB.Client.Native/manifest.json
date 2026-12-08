@@ -1,6 +1,71 @@
 {
-	"latest": "7.4.10",
+	"latest": "7.4.11",
 	"versions": {
+		"7.4.11": {
+			"uri": "https://github.com/SnowBankSDK/foundationdb-windows-build/releases/tag/7.4.11",
+			"files": [
+				{
+					"name": "fdb_c.dll",
+					"rid": "win-x64",
+					"url": "https://github.com/SnowBankSDK/foundationdb-windows-build/releases/download/7.4.11/fdb_c.dll",
+					"checksum": "938d502d71959fb2cf3c43b315df6151983923b54c67b0ad24ae4e82d12f1202"
+				},
+				{
+					"name": "fdbcli.exe",
+					"rid": "win-x64",
+					"url": "https://github.com/SnowBankSDK/foundationdb-windows-build/releases/download/7.4.11/fdbcli.exe",
+					"checksum": "64da18e821da89e8b2064fc45f459537aef460fda23d81ff930845d4fbe338e6"
+				},
+				{
+					"name": "libfdb_c.so",
+					"rid": "linux-x64",
+					"url": "https://github.com/apple/foundationdb/releases/download/7.4.11/libfdb_c.x86_64.so",
+					"checksum": "9c7983e25efb9a7056f5531eb928969e01ddb7f8f4fdb2c92bd481b1818ad986"
+				},
+				{
+					"name": "fdbcli",
+					"rid": "linux-x64",
+					"url": "https://github.com/apple/foundationdb/releases/download/7.4.11/fdbcli.x86_64",
+					"checksum": "6baaf4d5b32572e33b366e2dd2b014665304b84377e539beb2d5f705b1d8f374"
+				},
+				{
+					"name": "libfdb_c.so",
+					"rid": "linux-arm64",
+					"url": "https://github.com/apple/foundationdb/releases/download/7.4.11/libfdb_c.aarch64.so",
+					"checksum": "f0706f4eb7ecf5cc3155a92841db1f99366815533e5da943aaa309de83fa00d4"
+				},
+				{
+					"name": "fdbcli",
+					"rid": "linux-arm64",
+					"url": "https://github.com/apple/foundationdb/releases/download/7.4.11/fdbcli.aarch64",
+					"checksum": "cadcb5bff7a0cb0168ec935df86c1e13bb002df05e74d1498681507539566c62"
+				},
+				{
+					"name": "libfdb_c.dylib",
+					"rid": "osx-arm64",
+					"url": "https://github.com/SnowBankSDK/foundationdb-windows-build/releases/download/7.4.11/libfdb_c.arm64.dylib",
+					"checksum": "daa3ecdc287b783a1ab2dab28632ff962a254a73016968f021d398d5ea25e763"
+				},
+				{
+					"name": "fdbcli",
+					"rid": "osx-arm64",
+					"url": "https://github.com/SnowBankSDK/foundationdb-windows-build/releases/download/7.4.11/fdbcli.arm64",
+					"checksum": "df4049e2e61332685ccdc177ae39a35a02a6832cceb0cbce955ec0577f14da35"
+				},
+				{
+					"name": "libfdb_c.dylib",
+					"rid": "osx-x64",
+					"url": "https://github.com/SnowBankSDK/foundationdb-windows-build/releases/download/7.4.11/libfdb_c.x86_64.dylib",
+					"checksum": "a3f4cb0520a7b443adfa04969ca3f60303c23d82c8241055c4629bbead12a4c4"
+				},
+				{
+					"name": "fdbcli",
+					"rid": "osx-x64",
+					"url": "https://github.com/SnowBankSDK/foundationdb-windows-build/releases/download/7.4.11/fdbcli.x86_64",
+					"checksum": "0b8245e18a868d5d2cceda9692d6b982751c0afb5b28f2faf55559ef4a281392"
+				}
+			]
+		},
 		"7.4.10": {
 			"uri": "https://github.com/SnowBankSDK/foundationdb-windows-build/releases/tag/7.4.10",
 			"files": [
