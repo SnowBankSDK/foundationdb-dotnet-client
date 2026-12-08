@@ -121,10 +121,10 @@ foreach ($file in $files) {
 	$name = $file.name
 	$fileUrl = $file.url
 	$fileChecksum = $file.checksum
-	$rid = $file.rid
+	$fileRid = $file.rid
 
 	# Where should we store the file ?
-	$fileTargetDir = Join-Path -Path $outputDir -ChildPath (Join-Path -Path "runtimes" -ChildPath (Join-Path -Path $rid -ChildPath "native"))
+	$fileTargetDir = Join-Path -Path $outputDir -ChildPath (Join-Path -Path "runtimes" -ChildPath (Join-Path -Path $fileRid -ChildPath "native"))
 	$fileTargetPath = Join-Path -Path $fileTargetDir -ChildPath $name
 
 	# Ensure the path exists
