@@ -23,9 +23,9 @@ jobs:
 
     # install the latest .NET SDK on the local worker
     - name: Install .NET SDK
-      uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
       with:
-        dotnet-version: 11.0.100
+        dotnet-version: 11.0.101
 
     # restore nuget packages
     - name: Restore
@@ -44,7 +44,7 @@ jobs:
 
     # Capture the build packages
     - name: Upload artifacts
-      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: NuGet Packages
         path: |
@@ -55,7 +55,7 @@ jobs:
     # In case of error, we want to capture any generated file for troubleshooting
     - name: Capture generated source files
       if: failure()
-      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: Generated Source Files
         path: '**/*.g.cs'
@@ -87,9 +87,9 @@ jobs:
 
     # install the same .NET SDK used by the build (matches global.json)
     - name: Install .NET SDK
-      uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
       with:
-        dotnet-version: 11.0.100
+        dotnet-version: 11.0.101
 
     # restore so that component-detection can read the resolved graphs (obj/project.assets.json).
     # RIDs are cleared for this restore: with RuntimeIdentifiers active, the SDK records runtime-pack
