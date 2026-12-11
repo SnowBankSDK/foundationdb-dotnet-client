@@ -22,7 +22,7 @@ git show <your-package-version>:.claude/skills/snowbank-distributed-testing/SKIL
 # e.g. git show 7.4.1:.claude/skills/snowbank-distributed-testing/SKILL.md
 ```
 
-(or browse that path at the matching tag on GitHub). As a rule, **confirm a specific member exists in the assemblies you actually reference** before relying on it. For orientation, the whole surface described below — always-on HTTP packet capture, the three log-level knobs, `GetNetworkPackets(...)`, and `RegisterTimelineEvent(...)` — is already present as of **7.4.1**; if something here seems missing, you are most likely looking for it in the journal (e.g. packet *bodies*) instead of calling the API that exposes it.
+(or browse that path at the matching tag on GitHub). The skill also ships inside the NuGet package, so the copy in the package matches the package version. As a rule, **confirm a specific member exists in the assemblies you actually reference** before relying on it. If something described here seems missing, you are most likely looking for it in the journal (e.g. packet *bodies*) instead of calling the API that exposes it.
 
 ## Running a distributed test
 
@@ -45,8 +45,6 @@ dotnet artifacts/bin/<Project>/debug_net11.0/<Project>.dll \
 
 Without that entry, `dotnet test` on the .NET 10+ SDK takes the old VSTest path, which MTP v2 refuses outright with *"Testing with VSTest target is no longer supported by Microsoft.Testing.Platform"*. The `TestingPlatformDotnetTestSupport` MSBuild property was the v1-era bridge for that path and no longer has any effect on .NET 10+. The same `--filter` syntax works through `dotnet test`, with or without a `--` separator.
 
-One caveat if your solution still has **`net472` legs**: MTP mode requires every project in the run to use the MTP runner, and a net472 leg is a VSTest project, so an unscoped `dotnet test` is rejected with *"All projects must use that test runner"* (exit code 8). Scope the run to a modern target (`-f net10.0`) and keep running the net472 leg with its own runner. Launching the assembly directly, as above, is unaffected either way.
-
 ### `SNOWBANK_TEST_LOG` — pick the output shape
 
 Every event is available two ways: **live**, streamed per-event as it happens (nice for a human watching in an IDE), and **consolidated**, as the single end-of-test journal. Emitting both duplicates the output — fine interactively, noise in a captured CI/agent log. The `SNOWBANK_TEST_LOG` env var (resolved once per process) picks:
@@ -67,7 +65,7 @@ SNOWBANK_TEST_LOG=report dotnet artifacts/bin/<Project>/debug_net11.0/<Project>.
 
 ## Writing one (the entry points)
 
-A test derives from `DistributedTest` and builds an environment with `MakeItSo`:
+A test derives from `DistributedTest` (namespace `SnowBank.Testing.Framework`; `SimpleTest` and the attributes below are in `SnowBank.Testing`) and builds an environment with `MakeItSo`:
 
 ```csharp
 [TestFixture]
@@ -148,7 +146,7 @@ Every test prints its journal at teardown (`DistributedTest.OnAfterEachTest` →
 # columns: <gutter> #seq | T+elapsed | level | kind | source | detail   ::   ...legend...
   #0021 | T+  0.033 | info  | L | SERVER   | [MyService] "started"
 !!#0042 | T+  0.117 | ERROR | L | CLIENT   | [Pump] "boom": [InvalidOperationException] ...
-  #0043 | T+  0.118 | ..... | H | CLIENT   | 200 GET https://server.lan.simulated/x (... => json) [pkt-7]
+  #0043 | T+  0.118 |       | H | CLIENT   | 200 GET https://server.lan.simulated/x (... => json) [pkt-7]
 ===== TEST JOURNAL END test=<fully-qualified-name> =====
 ```
 
@@ -201,7 +199,7 @@ context.GetWebHost("CLIENT").SetTimelineLogLevel(LogLevel.Debug);
 **3. HTTP packets are captured by default** (`PacketCapture:Enabled=true`). Each request appears as a one-line `H` summary in the journal (`status method uri (contentType => contentType) [packetId]`), interleaved with everything else, so you can see exactly when a call happened relative to the logs. The **full request/response bodies** are kept in `context.GetNetworkPackets(...)` and dumped as a separate block to `LogOutputError` **only when the test fails** (addressable by the `[packetId]` shown in the journal line). To inspect packets programmatically:
 
 ```csharp
-foreach (var p in context.GetNetworkPackets(p => p.Metadata.Uri.Contains("/x"))) { /* ... */ }
+foreach (var p in context.GetNetworkPackets(p => p.Metadata.Uri?.Contains("/x") == true)) { /* ... */ }
 ```
 
 **What is captured (and what is not).** Capture rides the pooled handler chain as an in-chain handler on *every* registered policy bundle, so it observes any consumer of that chain — not only `BetterHttpClient` send-extension calls, but also a **bare `HttpMessageHandler`** drawn from `IHttpMessageHandlerFactory.CreateHandler(name)`, the shape gRPC channels and SignalR connections use. Their traffic therefore shows up as `H` lines too. Only the deliberately-raw transport (`INetworkMap.CreateTransportHandler`, taken where a path opts out of the pipeline on purpose) stays uncaptured. A long-lived **streaming** response — `application/grpc*` (a gRPC duplex body) or `text/event-stream` (Server-Sent Events) — is captured **at headers only**: request metadata plus response status/headers, the body never mirrored and flagged `Streaming` on the packet, so the live stream is never interposed on or torn. Every **finite** response keeps its exact, complete body capture.
@@ -272,7 +270,7 @@ missing this scope** — grep the output for `#!#` after adding precondition tes
 
 ## Ordering the tests of a fixture: `[Canary]` and `[RunOrder]`
 
-NUnit 5 marks `[Order]` as obsolete. Two attributes of `SnowBank.Testing.Common` order the tests of a fixture the same way on NUnit 4 and NUnit 5:
+NUnit 5 marks `[Order]` as obsolete. Two attributes of the `SnowBank.Testing` namespace (assembly `SnowBank.Testing.Common`) order the tests of a fixture the same way on NUnit 4 and NUnit 5:
 
 - `[Canary]` runs a test first: an assumption whose failure explains the failures that follow (a hash algorithm, a wire format, a required service).
 - `[RunOrder(n)]` runs the tests by rank, the basic ones before the advanced ones.

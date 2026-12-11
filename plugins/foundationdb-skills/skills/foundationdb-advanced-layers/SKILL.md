@@ -7,7 +7,7 @@ description: Advanced engineering for sophisticated FoundationDB layers with the
 
 This is the *advanced* tier. The **`foundationdb-keys-and-layers`** skill (key encoding, subspaces, the `IFdbLayer<TState>` pattern) and **`foundationdb-transactions`** skill (retry loop, idempotency, atomics, watches) are prerequisites — this skill assumes them and explains the *why* underneath, plus the patterns for performant, distributed, multi-node layers.
 
-A fully worked, compile-checked reference for everything in §5–§6 lives in [`samples/SkillValidation/BookStore.cs`](../../../samples/SkillValidation/BookStore.cs) + [`BookStore.ChangeFeed.cs`](../../../samples/SkillValidation/BookStore.ChangeFeed.cs).
+A fully worked, compile-checked reference for everything in §5–§6 lives in `samples/SkillValidation/BookStore.cs` + `samples/SkillValidation/BookStore.ChangeFeed.cs` (paths in the FoundationDB repository, not shipped with this skill).
 
 ---
 
@@ -76,7 +76,7 @@ Slice[] vs = await Task.WhenAll(tr.GetAsync(k1), tr.GetAsync(k2), tr.GetAsync(k3
 
 Conflicts are resolver verdicts on **read-conflict ranges**. A key that many transactions read-then-write serializes there. Avoid it:
 
-- **Atomic mutations** (`AtomicAdd64`, `AtomicIncrement32/64`, `AtomicMax/Min`, `AtomicOr/And/Xor`) — they don't read, so they create **no read-conflict** and never conflict with each other. Counters, statistics, signal keys.
+- **Atomic mutations** (`AtomicAdd64`, `AtomicIncrement32/64`, `AtomicMax/Min`, `AtomicOr/And/Xor`) do not read, so they create **no read-conflict** and never conflict with each other. Counters, statistics, signal keys. `AtomicMax`/`AtomicMin` compare little-endian, so they only suit fixed-width little-endian numbers: for version stamps and tuple-encoded values use `tr.Atomic(key, value, FdbMutationType.ByteMax)` (or `ByteMin`), never `AtomicMax`, which silently corrupts them.
 - **Snapshot reads** for values you don't need to serialize on.
 - **Shard write-hot keys** across N sub-keys and aggregate on read — the high-contention counter and the change-feed's per-subscriber keys both do this so writers never collide. A single global counter is a guaranteed conflict hotspot.
 - Add explicit conflict ranges (`AddConflictRange`) only when your reads/writes don't already imply the semantics you need.
@@ -88,8 +88,8 @@ Conflicts are resolver verdicts on **read-conflict ranges**. A key that many tra
 The sequencer is the **only** source of "now" that every node agrees on. Use it; never use node-local wall clocks for cross-node decisions.
 
 - **`tr.GetReadVersionAsync()`** → the read version: a monotonic, cluster-wide logical clock, identical regardless of which node reads it. Use it for **leases / liveness**, ordering, "as-of" reasoning.
-- **`tr.CreateVersionStamp()` + `SetVersionStampedKey/Value`** → the commit version, assigned atomically at commit. Globally ordered, collision-free → the backbone of queues, logs, and change feeds (§5).
-- **`GetVersionStampAsync()` / `GetCommittedVersion()`** → recover the version a transaction committed at.
+- **`tr.CreateVersionStamp()` + `SetVersionStampedKey/Value`** → the commit version, assigned atomically at commit. Globally ordered, collision-free → the backbone of queues, logs, and change feeds (§5). `CreateVersionStamp()` gives one placeholder per transaction: for several stamped keys in the same transaction use `CreateUniqueVersionStamp()` (the library numbers them) or `CreateVersionStamp(userVersion)` (you number them).
+- **`GetVersionStampAsync()` / `GetCommittedVersion()`** → recover the version a transaction committed at. Both are only valid after a successful commit (`GetCommittedVersion()` returns -1 before, and for a read-only transaction).
 
 > ⚠️ **Two clock traps** (both real, both bite):
 > 1. **Local wall clocks have no shared "now."** Comparing a timestamp minted on node A against node B's `DateTime.UtcNow` is meaningless (skew, drift, NTP steps, VM pauses) — like comparing times across relativistic frames. Cross-node liveness must use the database clock.
@@ -101,7 +101,7 @@ A shared clock removes *skew*, but not the fundamental **failure-detector imposs
 
 ## 5. Capstone — building a change feed
 
-A change feed lets other nodes observe a stream of changes and maintain an in-memory view. It composes every primitive above. Full compile-checked code: [`BookStore.ChangeFeed.cs`](../../../samples/SkillValidation/BookStore.ChangeFeed.cs).
+A change feed lets other nodes observe a stream of changes and maintain an in-memory view. It composes every primitive above. Full compile-checked code: `samples/SkillValidation/BookStore.ChangeFeed.cs` in the FoundationDB repository.
 
 ### 5.1 Append-and-signal (in the mutation's own transaction)
 Each mutation appends a change under a **commit-ordered VersionStamp** and bumps a single watched **signal key** — all in the same transaction as the data write, so the feed can never disagree with the data:

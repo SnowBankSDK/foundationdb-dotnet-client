@@ -52,7 +52,7 @@ There are **two layers**, used together:
 - `JsonNull.Error` - result of an **invalid** access (e.g. indexing a non-array).
 
 All three report `value.IsNull == true`. Distinguish them with `value.IsNullOrMissing()`, `value.IsMissing()`,
-`value.IsError()`, or `ReferenceEquals(value, JsonNull.Missing)`. Parsing an empty/whitespace/`null` input gives
+`value.IsError()`, or `ReferenceEquals(value, JsonNull.Missing)`. Parsing a null, empty or whitespace-only string gives
 `JsonNull.Missing`; parsing the literal `"null"` gives `JsonNull.Null`.
 
 Other useful singletons: `JsonBoolean.True/False`, `JsonNumber.Zero/One`, `JsonObject.ReadOnly.Empty`,
@@ -71,7 +71,7 @@ This is the most important concept. `JsonObject` and `JsonArray` can each be **m
 - Conversions:
   - `value.ToReadOnly()` - returns self if already read-only, else a deep read-only copy.
   - `value.ToMutable()` - returns a mutable copy (minimal copying); use before editing a possibly-frozen value.
-  - `value.Copy(deep: true, readOnly: false)` - explicit copy.
+  - `value.Copy()` - deep mutable copy (the `Copy(deep, readOnly)` overload is not public).
   - `value.Freeze()` - freezes in place (only on values you exclusively own).
 
 **Build mutable, then optionally freeze; or build read-only directly with the `ReadOnly` factory.**
@@ -165,7 +165,8 @@ string compact= CrystalJson.Serialize(value, CrystalJsonSettings.JsonCompact);
 string pretty = CrystalJson.Serialize(value, CrystalJsonSettings.JsonIndented);
 Slice  bytes  = CrystalJson.ToSlice(value, CrystalJsonSettings.JsonCompact);   // UTF-8
 byte[] raw    = CrystalJson.ToBytes(value);
-CrystalJson.SerializeTo(textWriterOrStream, value);                    // streaming
+CrystalJson.SerializeTo(textWriter, value);   // returns the TextWriter
+CrystalJson.SerializeTo<T>(stream, value);     // writes to a Stream
 
 // PARSE text/bytes -> DOM: parse through the DOM types, not through CrystalJson.*
 JsonValue  any = JsonValue.Parse(json);      // string, Slice, ReadOnlySpan<char/byte>
@@ -223,15 +224,15 @@ permissive by default, which is wrong for untrusted input:
 | JavaScript comments (`// ...`, `/* ... */`) | accepted | `.WithoutComments()` | `.WithComments()` |
 | trailing commas (`[1, 2, ]`) | accepted | `.WithoutTrailingCommas()` | `.WithTrailingCommas()` |
 | content after the top-level value | rejected | `.WithoutTrailingData()` | `.WithTrailingData()` |
-| duplicate field names | last one wins | `.ThrowOnDuplicateFields()` | `.FlattenDuplicateFields()` |
+| duplicate field names | throws `JsonSyntaxException` | `.ThrowOnDuplicateFields()` (restores the default) | `.FlattenDuplicateFields()` (last one wins) |
 
 ⚠️ The **property** is `settings.AllowTrailingData`; the fluent **method** that sets it is `.WithTrailingData()`.
 There is no `.AllowTrailingData()` method. Same shape for the others: read a `bool` property, set it with a
 `With*` / `Without*` method.
 
 `CrystalJsonSettings.JsonStrict` is the shorthand for the first two rows (no comments, no trailing commas). It
-does **not** touch duplicate fields, so add `.ThrowOnDuplicateFields()` yourself if a repeated key must be an
-error rather than a silent overwrite.
+does **not** touch duplicate fields: they already throw by default, and `.FlattenDuplicateFields()` is the opt-in
+to a silent last-one-wins overwrite.
 
 To read several consecutive documents out of one buffer, use `CrystalJson.ParseFragment` or the streaming
 reader instead of `.WithTrailingData()`, which parses the first value and silently drops the rest.
@@ -280,7 +281,7 @@ container producing several formats needs:
 | `[CrystalConverter]` | `SnowBank.Data` | the container marker; says nothing about the formats |
 | `[CrystalSerializable(typeof(T))]` | `SnowBank.Data` | registers a root type; repeatable; feeds every output format |
 | `[CrystalJsonOutput(...)]` | `SnowBank.Data.Json` | requests the JSON format (profile, naming policy, case-insensitivity) |
-| `[CrystalXmlOutput(...)]` | `SnowBank.Data.Xml` | requests the XML format (see `Documentation/CrystalXml.md`) |
+| `[CrystalXmlOutput(...)]` | `SnowBank.Data.Xml` | requests the XML format (see `Documentation/snowbank/crystalxml.md`) |
 | `[CrystalJsonConverter(...)]` | `SnowBank.Data.Json` | alias: `[CrystalConverter]` + `[CrystalJsonOutput]`, JSON only |
 | `[CrystalXmlConverter(...)]` | `SnowBank.Data.Xml` | alias: `[CrystalConverter]` + `[CrystalXmlOutput]`, XML only |
 
@@ -352,8 +353,9 @@ out of it.
 
 Things to know before you use it:
 
-- The entity must be **`partial`, non-generic, and not nested**. The generator rejects the others with
-  `CJSON0004` / `CJSON0005`.
+- The entity must be **`partial`, non-generic, and not nested**. A type that is not `partial` is
+  `CJSON0004` (error). A generic or nested type is `CJSON0005` (warning): no code is generated and the type
+  falls back to runtime serialization.
 - **Your entity may not declare a member named `Json`.** That is `CJSON0006`, an error, reported at the entity
   declaration in your own source. The message carries the remedies: rename the member and keep its serialized name
   with `[JsonProperty("json")]`, or move the type to a `[CrystalJsonConverter]` container instead.
@@ -368,7 +370,8 @@ Things to know before you use it:
 
 ### csproj wiring (the part most often gotten wrong)
 
-Reference the generator project/package **as an analyzer**, and ensure C# 9+:
+Reference the generator project/package **as an analyzer**, and ensure C# 9+. The generator ships as the
+separate package `SnowBank.Serialization.Json.CodeGen`; `SnowBank.Core` carries only its own analyzers:
 
 ```xml
 <PropertyGroup>
@@ -380,7 +383,11 @@ Reference the generator project/package **as an analyzer**, and ensure C# 9+:
 </ItemGroup>
 ```
 
-(If consuming via NuGet, the analyzer ships with `SnowBank.Core` / its codegen package.)
+(If consuming via NuGet, add a `PackageReference` to `SnowBank.Serialization.Json.CodeGen`.)
+
+**SDK floor.** The generator needs the .NET 9 SDK (Roslyn 4.12) or later. On an older SDK it does not run and
+the build reports no warning: the generated members are simply missing. A `ProjectReference` to the submodule
+project gets the roslyn5.9 build, which needs the .NET 11 SDK.
 
 **The language floor is C# 9, and the generator checks it explicitly**: below C# 9 it reports `SYSLIB1221`
 ("language version not supported by the source generator") and generates nothing. `latest` clears the gate with
@@ -600,7 +607,7 @@ public interface IJsonMemberConverter<T> : IJsonPacker<T>, IJsonDeserializer<T> 
 // for THIS behaviour use [JsonBooleanLiterals] above and write no converter at all
 public sealed class BoolAsBitStringConverter : IJsonMemberConverter<bool>
 {
-    public JsonValue Pack(bool v, CrystalJsonSettings? s = null, ICrystalJsonTypeResolver? r = null) => JsonString.Return(v ? "1" : "0");
+    public JsonValue Pack(ref CrystalJsonPackContext context, bool v) => JsonString.Return(v ? "1" : "0");
     public bool Unpack(JsonValue v, ICrystalJsonTypeResolver? r) => /* tolerant read */;
 }
 
@@ -640,7 +647,8 @@ type-level converter wins over the duck-typed `JsonSerialize`/`JsonPack` methods
 
 | Id | Level | Meaning |
 |---|---|---|
-| `CJSON0004` / `CJSON0005` | error | self-serializable entity is generic, nested, or not `partial` (section 5) |
+| `CJSON0004` | error | self-serializable entity is not `partial` (section 5) |
+| `CJSON0005` | warning | self-serializable entity is generic or nested: no code is generated, falls back to runtime serialization (section 5) |
 | `CJSON0006` | error | the entity declares a member named `Json`, colliding with the generated scope (section 5) |
 | `CJSON0007` | warning | a referenced type is named like a scope member; excluded from generation, falls back to runtime |
 | `CJSON0008` | **error** | an unconditional `[JsonIgnore]` on a member that also carries `[DataMember]`, `[JsonInclude]` or `[JsonProperty]`: a dual-output DTO is not supported - split it, one DTO per serializer (the reflection path throws the same refusal at contract build). The `[IgnoreDataMember]` sibling shape stays a warning |
@@ -706,7 +714,8 @@ silently changes the output, so check the matrix before annotating a DTO:
 | Newtonsoft `[JsonProperty]` (name only) | YES | YES *(7.4.3+)* - honoured as the lowest-priority naming fallback (after native `[JsonProperty]` and `[JsonPropertyName]`); a member stacking naming attributes with DIFFERENT names is refused (`CJSON0011` / a reflection throw) |
 | Newtonsoft `[JsonIgnore]` | YES | YES *(7.4.3+)* - `[JsonIgnore]` is matched by name on both paths (any namespace); the generated converter learned the non-STJ spelling in 7.4.3 |
 | `[XmlIgnore]` / `[XmlElement]` / `[XmlAttribute]` | YES (non-`[DataContract]` types) | no |
-| STJ `[JsonPropertyOrder]`, `[JsonNumberHandling]`, `[JsonExtensionData]`, `[JsonConstructor]` | no | no |
+| STJ `[JsonPropertyOrder]`, `[JsonNumberHandling]`, `[JsonExtensionData]` | no | no |
+| STJ `[JsonConstructor]` *(7.4.6+)* | YES (selects the constructor, see *Lifecycle*) | YES *(7.4.6+)* |
 
 `[JsonIgnore(Condition = ...)]` follows System.Text.Json *(7.4.3+, both paths, and both the text writer and
 `JsonValue.FromValue`/`Pack`)*:
@@ -872,7 +881,7 @@ it. Prefer the parameterless form; take the document only when the callback genu
 reports **`CJSON0015`** at the callsite, and the reflection path throws the same message when it builds the type's
 contract (once per type, never per call). The fix is mechanical, and it has one precondition: **DCJS *requires* that
 parameter**, so converting a callback costs the type its DCJS compatibility. A type still serialized by DCJS anywhere
-cannot be converted on its own. See the migration guide for the sweep recipe.
+cannot be converted on its own. See the 7.4.3 release notes (`Documentation/releases/7.4.3.md`) for the sweep recipe.
 
 **Where they fire, exactly** (pinned by tests on both paths, not by assertion here):
 

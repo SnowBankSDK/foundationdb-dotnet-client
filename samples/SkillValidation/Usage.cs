@@ -159,7 +159,7 @@ public static class Usage
 		{
 			var subspace = await location.Resolve(tr);
 			var bytes = await tr.GetAsync(subspace.Key(0, "B1"));
-			return CrystalJson.Deserialize<Book>(bytes);   // Nil/empty slice -> null
+			return bytes.IsNull ? null : CrystalJson.Deserialize<Book>(bytes);   // Deserialize throws on Nil
 		}, ct);
 
 		var fixedSub = KeySubspace.FromKey(Slice.FromByte(42));

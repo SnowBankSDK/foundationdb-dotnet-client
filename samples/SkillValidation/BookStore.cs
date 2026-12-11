@@ -79,8 +79,8 @@ public sealed partial class BookStore : IFdbLayer<BookStore.State>
 		public async Task<Book?> GetAsync(IFdbReadOnlyTransaction tr, string id)
 		{
 			var bytes = await tr.GetAsync(this.Subspace.Key(SUBSPACE_DOCUMENTS, id));
-			// Deserialize already maps a Nil/empty slice (missing key) to null, no IsNull check needed.
-			return CrystalJson.Deserialize<Book>(bytes);
+			// A missing key reads as Nil, and Deserialize throws on Nil: test it first.
+			return bytes.IsNull ? null : CrystalJson.Deserialize<Book>(bytes);
 		}
 
 		/// <summary>
@@ -91,8 +91,7 @@ public sealed partial class BookStore : IFdbLayer<BookStore.State>
 		/// </summary>
 		public async Task UpdateAsync(IFdbTransaction tr, Book book)
 		{
-			Book? old = CrystalJson.Deserialize<Book>(
-				await tr.GetAsync(this.Subspace.Key(SUBSPACE_DOCUMENTS, book.Id)));
+			Book? old = await GetAsync(tr, book.Id);
 
 			tr.Set(this.Subspace.Key(SUBSPACE_DOCUMENTS, book.Id), FdbValue.ToJson(book));
 			ReindexAuthor(tr, book.Id, old?.Author, book.Author);
@@ -121,8 +120,7 @@ public sealed partial class BookStore : IFdbLayer<BookStore.State>
 		/// </summary>
 		public async Task<Book?> PatchAsync(IFdbTransaction tr, string id, Func<Book, Book> patch)
 		{
-			Book? current = CrystalJson.Deserialize<Book>(
-				await tr.GetAsync(this.Subspace.Key(SUBSPACE_DOCUMENTS, id)));
+			Book? current = await GetAsync(tr, id);
 			if (current is null) return null; // nothing to patch
 
 			Book updated = patch(current);
@@ -147,8 +145,7 @@ public sealed partial class BookStore : IFdbLayer<BookStore.State>
 		/// </summary>
 		public async Task<bool> DeleteAsync(IFdbTransaction tr, string id)
 		{
-			Book? existing = CrystalJson.Deserialize<Book>(
-				await tr.GetAsync(this.Subspace.Key(SUBSPACE_DOCUMENTS, id)));
+			Book? existing = await GetAsync(tr, id);
 			if (existing is null) return false; // nothing to delete
 
 			tr.Clear(this.Subspace.Key(SUBSPACE_DOCUMENTS, id));

@@ -9,7 +9,7 @@ description: How to make outbound HTTP calls with BetterHttpClient (SnowBank.Net
 
 `SnowBank.Networking.Http` replaces ad-hoc `HttpClient` / legacy `HttpWebRequest` usage with a small set of load-bearing pieces. This skill is the consumer guide: wiring the DI, declaring named clients, making requests, and what the distributed test framework adds automatically. For diagnosing multi-node tests themselves (journal, packet capture output, log knobs) see the **snowbank-distributed-testing** skill.
 
-> **7.4.4 changed the model.** A client name now maps to one effective policy that lives in the pooled handler chain, so every client behaves the same, including a plain injected `HttpClient`. The old `IBetterHttpClientFactory`, the `BetterHttpClient` wrapper, `BetterHttpShellOptions`, `IBetterHttpFilter`, and the global-filter helpers still work but are `[Obsolete]` warnings now. Section 10 maps each retired member to its replacement.
+> **One policy per client name.** A client name maps to one effective policy that lives in the pooled handler chain, so every client behaves the same, including a plain injected `HttpClient`. The older `IBetterHttpClientFactory`, the `BetterHttpClient` wrapper, `BetterHttpShellOptions`, `IBetterHttpFilter`, and the global-filter helpers still work but carry `[Obsolete]` warnings. Section 10 maps each retired member to its replacement.
 
 ---
 
@@ -36,7 +36,7 @@ The chain, bottom to top:
                                             the virtual network inside a DistributedTest
 ```
 
-`BetterHttpPipelineHandler` (the piece that replaced `MagicalHandler`) is the difference from 7.4.3. On a plain `client.GetAsync(...)` it builds the `BetterHttpClientContext` itself and runs the name's request stage (credentials, hooks, default headers), so **the full policy runs for every client, not only on `SendAsync` calls through the retired `BetterHttpClient` wrapper**. A request that already carries a context (from the `SendAsync(request, ctx => ...)` extension) is enriched and runs the same lifecycle.
+`BetterHttpPipelineHandler` (the piece that replaced `MagicalHandler`) is what makes every client behave alike. On a plain `client.GetAsync(...)` it builds the `BetterHttpClientContext` itself and runs the name's request stage (credentials, hooks, default headers), so **the full policy runs for every client, not only on `SendAsync` calls through the retired `BetterHttpClient` wrapper**. A request that already carries a context (from the `SendAsync(request, ctx => ...)` extension) is enriched and runs the same lifecycle.
 
 This design gives two properties:
 
@@ -148,7 +148,7 @@ var result = await client.SendAsync(
 
 Cancellation tokens are required across this stack, never optional: pass the caller's real token (`HttpContext.RequestAborted`, a `BackgroundService`'s `stoppingToken`, ...).
 
-> **What a plain `GetAsync` gets.** Since 7.4.4 the in-chain `BetterHttpPipelineHandler` runs the name's request stage (credentials, hooks, default headers) even for a bare `client.GetAsync(...)`. So a signing credential on the name signs a plain `GetAsync` too. The `SendAsync(request, ctx => ...)` form adds the context callback, the `State` bag, and the JSON helpers, and lets you read the response while the stack still owns disposal, which is why the callback processes the response rather than returning it.
+> **What a plain `GetAsync` gets.** The in-chain `BetterHttpPipelineHandler` runs the name's request stage (credentials, hooks, default headers) even for a bare `client.GetAsync(...)`. So a signing credential on the name signs a plain `GetAsync` too. The `SendAsync(request, ctx => ...)` form adds the context callback, the `State` bag, and the JSON helpers, and lets you read the response while the stack still owns disposal, which is why the callback processes the response rather than returning it.
 
 ## 5. Options and scopes
 
@@ -293,11 +293,11 @@ When application code runs on a simulated host of a `DistributedTest` (see the *
 
 The one thing to avoid in application code: constructing `new HttpClient(new SocketsHttpHandler())` (or `new HttpClient()`) directly. That bypasses `INetworkMap`, so in a distributed test it tries to hit the real network and defeats the simulation (and in production it forfeits the name's policy and the capture seam).
 
-## 10. Migrating off the 7.4.3 API
+## 10. Migrating off the older API
 
-These members still work in 7.4.4 under `[Obsolete]` warnings. Move to the replacement when you touch the call site.
+These members still work under `[Obsolete]` warnings. Move to the replacement when you touch the call site.
 
-| Soft-obsolete (7.4.4) | Replacement |
+| Soft-obsolete | Replacement |
 |---|---|
 | `IBetterHttpClientFactory`, `DefaultBetterHttpClientFactory` | inject `IHttpClientFactory` (or a typed/keyed client) and use the `SendAsync` extensions on the `HttpClient` |
 | `BetterHttpClient` (the retired wrapper type) | any `HttpClient`; the `SendAsync` extensions work on all of them |

@@ -34,7 +34,7 @@ public static class Slices
 		bool nil = Slice.Nil.IsNull;             // true
 		bool emp = Slice.Empty.IsEmpty;          // true
 		bool noe = Slice.Nil.IsNullOrEmpty;      // true
-		bool pres = Slice.Empty.IsPresent;       // true
+		bool pres = Slice.Empty.IsPresent;       // false (IsPresent is the negation of IsNullOrEmpty)
 		byte[]? nilBytes = Slice.Nil.GetBytes(); // null
 		string? nilStr = Slice.Nil.ToStringUtf8(); // null
 
@@ -137,7 +137,7 @@ public static class Slices
 		using var buf = new ValueBuffer<int>(stackalloc int[8]);
 		buf.Add(1);
 		buf.AddRange([2, 3, 4]);
-		Span<int> items = buf.GetSpan();
+		Span<int> items = buf.Span;               // GetSpan(n) would return free capacity to write into
 		int[] arr = buf.ToArray();
 
 		// ArraySliceWriter: an IBufferWriter<byte> producing a contiguous result

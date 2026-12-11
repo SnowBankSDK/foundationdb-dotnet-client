@@ -51,11 +51,12 @@ takes an optional `message` as the second argument, and throws the exception bel
 | `Contract.NotNullOrEmpty(s)` (string) | null + `s.Length == 0` | `ArgumentNullException` (null) / `ArgumentException` (empty) |
 | `Contract.NotNullOrWhiteSpace(s)` | `string.IsNullOrWhiteSpace(s)` | `ArgumentNullException` (null) / `ArgumentException` (blank) |
 | `Contract.NotNullOrEmpty(collection)` | null + empty | `ArgumentNullException` / `ArgumentException` |
-| `Contract.NotEmpty(collection)` | `.Count == 0` | `ArgumentException` |
-| `Contract.Positive(n)` | `if (n <= 0) throw ...` | `ArgumentException` |
+| `Contract.NotEmpty(span)` (`Span`, `ReadOnlySpan`, `Memory`, `ReadOnlyMemory`) | `.Length == 0` | `ArgumentException` |
+| `Contract.Positive(n)` (`int`, `long`) | `if (n < 0) throw ...` (zero passes) | `ArgumentException` |
+| `Contract.Positive(x)` (`double`, `float`) | `if (x <= 0) throw ...` (zero throws) | `ArgumentException` |
 | `Contract.PowerOfTwo(n)` | bit check | `ArgumentException` |
 | `Contract.GreaterThan(n, t)` / `GreaterOrEqual` / `LessThan` / `LessOrEqual` | compare + throw | `ArgumentOutOfRangeException` |
-| `Contract.EqualTo(x, v)` / `NotEqualTo(x, v)` | compare + throw | `ArgumentException` |
+| `Contract.EqualTo(x, v)` / `NotEqualTo(x, v)` (`int`, `long`, `uint`, `ulong`, `string`, generic `T`) | compare + throw | `ArgumentException` |
 | `Contract.ValueNotNull(x)` | null check that returns `x` | `ArgumentNullException` |
 | `Contract.PointerNotNull(p)` (unsafe) | `p == null` | `ArgumentNullException` |
 
@@ -63,7 +64,7 @@ takes an optional `message` as the second argument, and throws the exception bel
 public void Load(Root root, int count)
 {
     Contract.NotNull(root);
-    Contract.Positive(count);
+    Contract.GreaterThan(count, 0);
     // root is non-null from here (section 5)
 }
 ```
@@ -78,9 +79,17 @@ public string Name
 }
 ```
 
-Numeric guards exist for `int`, `long`, `double`, `float` (and `uint` / `ulong` for `PowerOfTwo`).
-`NotNullOrEmpty` / `NotEmpty` have overloads for arrays, collections, `Slice`, and `ArraySegment<T>`.
+`Positive` exists for `int`, `long`, `double`, `float`. Zero passes for `int` and `long` and throws for
+`double` and `float`. To exclude zero for an integer, use `Contract.GreaterThan(n, 0)`. `PowerOfTwo` also
+takes `uint` / `ulong`. The comparison guards (`GreaterThan`, `GreaterOrEqual`, `LessThan`, `LessOrEqual`)
+are generic: `INumber<T>` on net8.0 and later, `struct, IComparable<T>` below that, plus a `TimeSpan` overload.
+`NotNullOrEmpty` has overloads for strings, arrays, collections, `Slice`, and `ArraySegment<T>`. `NotEmpty`
+exists only for spans and memories.
 `NotNullAllowStructs<T>` is `[Obsolete]`; call `NotNull`.
+
+The analyzer SBK1004 warns when `Contract.Requires`, `Assert`, or `Debug.Requires` checks an argument of a
+public member. Its code fix rewrites
+`Requires(x > 0)` to `Contract.GreaterThan(x, 0)` and `Requires(x >= 0)` to `Contract.GreaterOrEqual(x, 0)`.
 
 **Non-trivial check:** when the check is heavy (for example a `SequenceCompareTo` bound check at a
 public entry point), write a plain `if (...) throw` with a message, not a Contract call.
@@ -138,8 +147,8 @@ exception. The always-on `Contract.Requires` / `Assert` exist, but are rarely th
 
 ## 4. The message is captured on its own
 
-Every guard and assertion carries `[CallerArgumentExpression]`, so the compiler puts the source text
-in the message. Do not write a message just to name the argument or restate the condition.
+Every guard and assertion except `ValueNotNull` carries `[CallerArgumentExpression]`, so the compiler puts
+the source text in the message. `ValueNotNull` always reports the parameter name `value`. Do not write a message just to name the argument or restate the condition.
 
 - `Contract.NotNull(root)` puts the name `root` in the `ArgumentNullException`.
 - `Contract.Debug.Requires(node is not null && position >= 0)` puts the literal condition
@@ -154,14 +163,16 @@ The optional `message` argument is for extra context only: `Contract.NotNull(roo
   compiler and ReSharper treat `x` as non-null for the rest of the method, which removes
   "possible null dereference" (CS8602) false positives.
 - **Stack traces.** The guards are `[StackTraceHidden]`, so the guard frame does not appear in the
-  stack trace. The trace points at the caller.
+  stack trace. The trace points at the caller. `PointerNotNull` and `ValueNotNull` lack the attribute, and
+  their frame stays in the trace.
 - The guards are `AggressiveInlining`; a value-type argument to `NotNull` is optimized away with no
   boxing.
 
 ## 6. Test integration
 
-Under a unit-test runner, a `Contract` failure becomes a test assertion, and debugger breakpoints are
-muted so an unattended CI run does not block. `Contract.IsUnitTesting` is set true when the runner is
+Under a unit-test runner, a failed condition assertion (`Requires`, `Assert`, `Ensures`, `Invariant`,
+`Fail`) becomes a test assertion, and debugger breakpoints are muted so an unattended CI run does not
+block. The argument guards still throw their `Argument*Exception` under NUnit. `Contract.IsUnitTesting` is set true when the runner is
 detected.
 
 Only NUnit is detected today (the failure maps to `NUnit.Framework.AssertionException`). xUnit,

@@ -2,7 +2,7 @@
 
 Allocation-consciousness is a core value of this codebase, so there's a family of buffer-builders and pools beyond `SliceWriter`. Reach for these when profiling shows allocation pressure (lots of short-lived keys/values, hot serialization loops); for everyday work `SliceWriter` + `SliceOwner` (see `SKILL.md`) are enough.
 
-> **Disposal discipline:** every pooled type here is `IDisposable` and **must** be disposed (or its slabs/arrays never return to the pool, which *degrades* pool performance for everyone). Pair each with `using`.
+> **Disposal discipline:** every pooled type here (`PooledSliceWriter`, `PooledSliceAllocator`, `PooledBuffer<T>`, `ValueBuffer<T>`) is `IDisposable` and **must** be disposed (or its slabs/arrays never return to the pool, which *degrades* pool performance for everyone). Pair each with `using`.
 
 ## `SliceOwner` — a rented Slice (recap)
 
@@ -15,17 +15,17 @@ The result of `SliceWriter.ToSliceOwner()`, `Slice.FromBytes(span, pool)`, or `S
 | Type | Memory | Use when |
 |---|---|---|
 | `ArraySliceWriter` | one **contiguous** heap array, grown by copying | you need the final bytes contiguous and don't want pooling |
-| `SlabSliceWriter` | **slabs** from a pool (or heap), kept until `Dispose`/clear; **not** contiguous | high throughput, you consume per-chunk and don't need one span |
+| `SlabSliceWriter` | **heap slabs** (not pooled, not `IDisposable`), kept until `Clear()`; **not** contiguous | high throughput, you consume per-chunk and don't need one span |
 | `PooledSliceWriter` | one contiguous array **rented from a pool**, grown by copying | contiguous output *and* pooling |
 
 All follow the standard writer protocol and integrate with anything that takes an `IBufferWriter<byte>` (e.g. `Utf8JsonWriter`):
 
 ```csharp
-using var w = new SlabSliceWriter();
+var w = new SlabSliceWriter();
 Span<byte> span = w.GetSpan(64);    // request space
 // ... write into span ...
 w.Advance(written);                 // commit it
-// consume via w.GetSlice(...) / the IBufferWriter surface; Dispose returns slabs to the pool
+// consume via w.GetSlice(...) / the IBufferWriter surface; Clear() releases the slabs
 ```
 
 ## `ISliceAllocator` — many short-lived slices (an arena)
@@ -54,7 +54,7 @@ Value-type, growable accumulators — a `List<T>` you can seed with stack memory
 using var buf = new ValueBuffer<int>(stackalloc int[16]);   // or new ValueBuffer<int>(capacity)
 buf.Add(1);
 buf.AddRange(more);
-Span<int> items = buf.GetSpan();   // contiguous view of everything added
+Span<int> items = buf.Span;        // contiguous view of everything added (GetSpan(n) returns FREE capacity to write into)
 int[] copy = buf.ToArray();
 ```
 

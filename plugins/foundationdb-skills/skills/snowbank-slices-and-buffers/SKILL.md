@@ -19,13 +19,13 @@ For the Span-first equivalents (`SpanReader`/`SpanWriter`, `ISpanEncodable`) rea
 | `IsNull` | `true` | `false` |
 | `IsEmpty` | `false` | `true` |
 | `IsNullOrEmpty` | `true` | `true` |
-| `IsPresent` | `false` | `true` |
+| `IsPresent` | `false` | `false` |
 | `GetBytes()` | returns **`null`** | returns an **empty array** |
 | `ToStringUtf8()` | returns **`null`** | returns **`""`** |
 | `==` | `Nil != Empty` | distinct |
 | `CompareTo` | `Nil` and `Empty` compare **equal** (both sort first) |
 
-`tr.GetAsync(key)` returns **`Slice.Nil`** for a missing key, so the canonical "does it exist?" check is `value.IsNull` (or `IsNullOrEmpty` if an empty value also counts as absent). Use `Nil` to mean *absent* and `Empty` to mean *present but zero-length*.
+`IsPresent` is the negation of `IsNullOrEmpty`, so it is `false` for both `Nil` and `Empty`. `tr.GetAsync(key)` returns **`Slice.Nil`** for a missing key, so the canonical "does it exist?" check is `value.IsNull` (or `IsNullOrEmpty` if an empty value also counts as absent). Use `Nil` to mean *absent* and `Empty` to mean *present but zero-length*.
 
 ```csharp
 var v = await tr.GetAsync(key);
@@ -105,7 +105,7 @@ var set = new SortedSet<Slice>(Slice.Comparer.Default);
 
 ## 6. SliceWriter — build a buffer
 
-`SliceWriter` is a **mutable, growable** builder (`struct`, `IBufferWriter<byte>`, `IDisposable`). Start from `default(SliceWriter)` (heap-backed, grows as needed) or `new SliceWriter(pool)` (rents from an `ArrayPool<byte>`):
+`SliceWriter` is a **mutable, growable** builder (`struct`, `IBufferWriter<byte>`, `IDisposable`). `SliceWriter` and `SliceReader` are mutable structs: pass them by `ref` (a by-value copy advances its own cursor and the caller never sees it). They live in `namespace SnowBank.Buffers`, like `SpanReader`, `SpanWriter` and `ValueBuffer<T>`, so add `using SnowBank.Buffers;`. Start from `default(SliceWriter)` (heap-backed, grows as needed) or `new SliceWriter(pool)` (rents from an `ArrayPool<byte>`):
 
 ```csharp
 var w = new SliceWriter();
@@ -164,7 +164,7 @@ For working directly over `Span<byte>` (a caller-owned, fixed buffer) instead of
 var w = new SliceWriter();
 w.WriteInt32(order.Id);
 w.WriteVarString(order.Customer);
-w.WriteVarInt64(order.Total);
+w.WriteVarInt64((ulong) order.Total);
 Slice packed = w.ToSlice();
 
 // parse

@@ -35,17 +35,20 @@ Don't manually `BeginTransaction` / `CommitAsync` in application code. Use the r
 > The split between `WriteAsync` and `ReadWriteAsync` is about the **return value**, not about whether you read. Both hand you a full `IFdbTransaction`. `ReadWriteAsync` has no "returns nothing" overload — if your handler returns no value, use `WriteAsync`.
 
 ```csharp
+// Named integer constants discriminate the sub-parts of a subspace (see the keys skill)
+const int DOCUMENTS = 0;
+
 // READ
 Book? book = await db.ReadAsync(async tr =>
 {
-    var bytes = await tr.GetAsync(subspace.Key("D", id));
+    var bytes = await tr.GetAsync(subspace.Key(DOCUMENTS, id));
     return bytes.IsNull ? null : CrystalJson.Deserialize<Book>(bytes);
 }, ct);
 
 // WRITE (no reads, nothing to return)
 await db.WriteAsync(tr =>
 {
-    tr.Set(subspace.Key("D", book.Id), FdbValue.ToJson(book));
+    tr.Set(subspace.Key(DOCUMENTS, book.Id), FdbValue.ToJson(book));
 }, ct);
 
 // READ-MODIFY-WRITE (need a result and/or read before write)
@@ -83,7 +86,7 @@ _cache[id] = book;
 
 The handler may read whatever it needs from the transaction; it just must not affect anything outside it. (See also the `success` callback overloads, which run once after a successful commit.)
 
-**Native idempotency (fdb 7.2+) covers the commit-side hazard.** A commit can fail with `CommitUnknownResult`: the client never learned whether it applied, so a blind retry of a read-modify-write could apply it twice. On a cluster at api level 720 or greater, `tr.Options.WithAutomaticIdempotency()` tags each commit so the cluster deduplicates it, and the retry loop returns the committed result instead of re-running the handler. It throws below api level 720; gate it on `tr.Options.IsAutomaticIdempotencySupported` if you also target older clusters. This does not replace the rule above: keep the handler side-effect-free, since native idempotency only makes the *commit* safe to retry.
+**Native idempotency (fdb 7.2+) covers the commit-side hazard.** A commit can fail with `CommitUnknownResult`: the client never learned whether it applied, so a blind retry of a read-modify-write could apply it twice. On a cluster at api level 720 or greater, `tr.Options.WithAutomaticIdempotency()` tags each commit so the cluster deduplicates it, and the retry loop returns the committed result instead of re-running the handler. It throws below api level 720; gate it on `tr.Options.IsAutomaticIdempotencySupported` if you also target older clusters. Two caveats: it does not cover `transaction_timed_out` or `cluster_version_changed` during a commit (with transaction timeouts or the multiversion client, that commit may have succeeded or may still succeed), and upstream marks the feature as in development, not ready for general use. This does not replace the rule above: keep the handler side-effect-free, since native idempotency only makes the *commit* safe to retry.
 
 ---
 
@@ -91,7 +94,7 @@ The handler may read whatever it needs from the transaction; it just must not af
 
 | Limit | Value | Consequence |
 |---|---|---|
-| Transaction lifetime | **5 seconds** | Long reads/range scans fail with `past_version` (error 1007). Don't iterate huge ranges in one tx. |
+| Transaction lifetime | **5 seconds** | Long reads/range scans fail with `transaction_too_old` (error 1007, `FdbError.TransactionTooOld`; `past_version` is its old name). Don't iterate huge ranges in one tx. |
 | Value size | **100,000 bytes** | `tr.Set` throws `ArgumentException` ("Value is too big"), which the retry loop does not retry. Split large blobs across keys (see `FdbBlob`); when the value comes from a request, reject an oversized body at the HTTP boundary (413) instead. |
 | Key size | **10,000 bytes** | `tr.Set` throws `ArgumentException` ("Key is too big"). Keep tuple keys reasonable. |
 | Total writes per tx | **10,000,000 bytes** | Batch large imports across many transactions. |
@@ -159,19 +162,22 @@ await watch;   // resolves when signalKey's value changes after this tx commits
 
 This is how real layers (e.g. a pub/sub firehose) push work between nodes without polling:
 
-- **Producer**, in the same transaction that writes the data, **bumps a single "signal" key** the consumer watches: `tr.AtomicIncrement32(subscriber.Key("WATCH"))`. `AtomicIncrement` guarantees the value changes (so the watch always fires) and never conflicts with other producers.
+- **Producer**, in the same transaction that writes the data, **bumps a single "signal" key** the consumer watches: `tr.AtomicIncrement32(subscriber.Key(WATCH))`. `AtomicIncrement` guarantees the value changes (so the watch always fires) and never conflicts with other producers.
 - **Consumer** loops: read a batch; if empty, return a watch on the signal key, `await` it **outside** the transaction, then loop and re-read.
 
 ```csharp
+const int INBOX = 0;   // (INBOX, <stamp>) -> payload
+const int WATCH = 1;   // (WATCH) -> signal counter
+
 while (!ct.IsCancellationRequested)
 {
     var (batch, watch) = await db.ReadWriteAsync(async tr =>
     {
         var sub = await location.Resolve(tr);
         // snapshot read: scanning the queue shouldn't conflict with producers
-        var msgs = await tr.Snapshot.GetRangeAsync(sub.Key("INBOX").ToRange(), FdbRangeOptions.WantAll.WithLimit(100));
+        var msgs = await tr.Snapshot.GetRangeAsync(sub.Key(INBOX).ToRange(), FdbRangeOptions.WantAll.WithLimit(100));
         if (msgs.Count == 0)
-            return ((FdbRangeChunk?) null, (FdbWatch?) tr.Watch(sub.Key("WATCH"), ct));  // outer token!
+            return ((FdbRangeChunk?) null, (FdbWatch?) tr.Watch(sub.Key(WATCH), ct));  // outer token!
         tr.ClearRange(msgs.First, FdbKey.Successor(msgs.Last));   // consume exactly what we read
         return (msgs, (FdbWatch?) null);
     }, ct);
@@ -211,7 +217,7 @@ Composing layers in one transaction is the core advantage: all writes commit tog
 
 ## 7. Errors
 
-- `FdbException` carries an `FdbError` code. Retryable codes (conflicts, `past_version`, etc.) are handled by the retry loop automatically — don't catch and swallow them inside the handler.
+- `FdbException` carries an `FdbError` code. Retryable codes (conflicts, `transaction_too_old`, etc.) are handled by the retry loop: never catch and swallow them inside the handler.
 - A `not_committed` (1020) conflict is normal under contention; it's retried for you.
 - Throwing your **own** exception out of the handler aborts the transaction and propagates (no commit, no retry). Use this for genuine application errors.
 - Don't catch `FdbException` *inside* the handler just to retry manually — that fights the loop.

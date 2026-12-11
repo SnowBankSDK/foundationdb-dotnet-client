@@ -141,8 +141,8 @@ tr.GetRange(subspace.Key("user", 123).ToRange());      // ("user",123, *)
 // Explicit bounds:
 FdbKeyRange.Single(subspace.Key(123));                 // exactly that one key
 FdbKeyRange.Between(subspace.Key(100), subspace.Key(200));   // [100, 200)
-subspace.ToHeadRange(cursor);                          // subspace start .. cursor
-subspace.ToTailRange(cursor);                          // cursor .. subspace end
+subspace.ToHeadRange(cursor);                          // subspace start .. cursor (cursor excluded); ToHeadRangeInclusive includes it
+subspace.ToTailRange(cursor);                          // cursor .. subspace end (cursor included); ToTailRangeExclusive excludes it
 ```
 
 Derivation helpers (extension methods on any key) — these produce *new keys/selectors* with correct byte math:
@@ -150,8 +150,8 @@ Derivation helpers (extension methods on any key) — these produce *new keys/se
 | Helper | Meaning |
 |---|---|
 | `key.Successor()` | `key + \x00` — the immediately following key (e.g. exclusive lower bound) |
-| `key.NextSibling()` | first key that does **not** have `key` as a prefix (i.e. `Increment`) — exclusive upper bound over `key`'s children |
-| `subspace.First()` / `subspace.Last()` | first / last possible child key of the subspace |
+| `key.NextSibling()` | first key that does **not** have `key` as a prefix (i.e. `Increment`), the exclusive upper bound over `key`'s children. Prefer it to `Last()` when children may hold arbitrary bytes (a first byte of `\xFF`) |
+| `subspace.First()` / `subspace.Last()` | first / last possible child key of the subspace. `Last()` is the prefix plus `\xFF`, so it only covers tuple-encoded children |
 | `key.FirstGreaterOrEqual()` / `key.LastLessOrEqual()` | `KeySelector`s for `GetKey`/range bounds |
 
 Idiom for "all index entries with value `v`, ordered":
@@ -190,7 +190,7 @@ SpanTuple t = subspace.Unpack(kv.Key.Span, buffer); // t is backed by buffer: ke
 int id = t.Get<int>(1);
 ```
 
-`TuPack.Unpack(ReadOnlySpan<byte>, Span<Range>)` is the raw form, and `IKeySubspace.Unpack(ReadOnlySpan<byte>, Span<Range>)` its subspace form. A buffer too small throws `ArgumentException`; `TryUnpack` returns `false`.
+`TuPack.Unpack(ReadOnlySpan<byte>, Span<Range>)` is the raw form, and `IKeySubspace.Unpack(ReadOnlySpan<byte>, Span<Range>)` its subspace form. A buffer too small throws `ArgumentException`; `TuPack.TryUnpack` (not available on the subspace) returns `false` instead.
 
 ---
 
@@ -214,7 +214,13 @@ await db.WriteAsync(async tr =>
 
 > ⚠️ **Indexer gotcha:** `db.Root["a", "b"]` is **not** two path segments — the 2-string overload is `this[string name, string layerId]`, so `"b"` is interpreted as a *layer id* on segment `"a"`. For multiple segments, **chain** the indexer (`db.Root["a"]["b"]`) or pass an `FdbPath`.
 
-- `location.Resolve(tr)` returns the resolved `IKeySubspace`. `TryResolve(tr)` returns `null` if the directory doesn't exist yet.
+- `location.Resolve(tr)` returns the resolved `IKeySubspace` and throws `InvalidOperationException` when the directory does not exist. `TryResolve(tr)` returns `null` instead.
+- **Creating the directory:** a fresh database has none, so `Resolve` fails until it is created. Call `location.ResolveOrCreate(tr)` once, in startup or initialization code (it needs a writable transaction and lives on `FdbDirectorySubspaceLocation`, what `db.Root[...]` returns). Business code only calls `Resolve(tr)`:
+
+```csharp
+// initialization (once per deployment, e.g. at startup)
+await db.WriteAsync(async tr => { await db.Root["Documents"]["Books", BookStore.LayerId].ResolveOrCreate(tr); }, ct);
+```
 - The resolved prefix (e.g. two bytes like `\x15\x2A`) is shared by every key in the subspace, so keys stay tiny.
 - **Resolve every transaction.** The mapping is stable in practice but is *not* guaranteed forever; caching the prefix yourself defeats the Directory layer and risks corruption.
 - For ad-hoc/manual prefixes (tests, fixed system areas) you can use `KeySubspace.FromKey(prefix)` or `db.Root.WithPrefix(...)`, but prefer named paths in real applications.
@@ -300,9 +306,9 @@ public sealed class BookStore : IFdbLayer<BookStore.State>
         public async Task<Book?> GetAsync(IFdbReadOnlyTransaction tr, string id)
         {
             var bytes = await tr.GetAsync(this.Subspace.Key(SUBSPACE_DOCUMENTS, id));
-            // CrystalJson.Deserialize maps a Nil/empty slice (missing key) to null already —
-            // no `bytes.IsNull ? null : ...` guard needed.
-            return CrystalJson.Deserialize<Book>(bytes);
+            // CrystalJson.Deserialize<Book>(Slice) throws JsonBindingException on a Nil or empty slice
+            // (missing key), so test IsNull first.
+            return bytes.IsNull ? null : CrystalJson.Deserialize<Book>(bytes);
         }
 
         /// <summary>Updates a book by re-reading the stored document to learn the old indexed value.
@@ -310,8 +316,8 @@ public sealed class BookStore : IFdbLayer<BookStore.State>
         /// round-trip if the key was already read in this tx, but does re-deserialize the JSON.</summary>
         public async Task UpdateAsync(IFdbTransaction tr, Book book)
         {
-            Book? old = CrystalJson.Deserialize<Book>(
-                await tr.GetAsync(this.Subspace.Key(SUBSPACE_DOCUMENTS, book.Id)));
+            var oldBytes = await tr.GetAsync(this.Subspace.Key(SUBSPACE_DOCUMENTS, book.Id));
+            Book? old = oldBytes.IsNull ? null : CrystalJson.Deserialize<Book>(oldBytes);
 
             tr.Set(this.Subspace.Key(SUBSPACE_DOCUMENTS, book.Id), FdbValue.ToJson(book));
             ReindexAuthor(tr, book.Id, old?.Author, book.Author);
@@ -333,8 +339,8 @@ public sealed class BookStore : IFdbLayer<BookStore.State>
         /// patch is a no-op; the index is only touched if the author changed. Ideal for cheap field bumps.</summary>
         public async Task<Book?> PatchAsync(IFdbTransaction tr, string id, Func<Book, Book> patch)
         {
-            Book? current = CrystalJson.Deserialize<Book>(
-                await tr.GetAsync(this.Subspace.Key(SUBSPACE_DOCUMENTS, id)));
+            var currentBytes = await tr.GetAsync(this.Subspace.Key(SUBSPACE_DOCUMENTS, id));
+            Book? current = currentBytes.IsNull ? null : CrystalJson.Deserialize<Book>(currentBytes);
             if (current is null) return null; // nothing to patch
 
             Book updated = patch(current);
@@ -353,8 +359,8 @@ public sealed class BookStore : IFdbLayer<BookStore.State>
         public async Task<bool> DeleteAsync(IFdbTransaction tr, string id)
         {
             // Trust ONLY the stored document for the indexed value, never a caller-supplied Book.
-            Book? existing = CrystalJson.Deserialize<Book>(
-                await tr.GetAsync(this.Subspace.Key(SUBSPACE_DOCUMENTS, id)));
+            var existingBytes = await tr.GetAsync(this.Subspace.Key(SUBSPACE_DOCUMENTS, id));
+            Book? existing = existingBytes.IsNull ? null : CrystalJson.Deserialize<Book>(existingBytes);
             if (existing is null) return false; // nothing to delete
 
             tr.Clear(this.Subspace.Key(SUBSPACE_DOCUMENTS, id));
@@ -440,7 +446,7 @@ The example offers three update flavors, trading a read against caller obligatio
 
 Raw FoundationDB keys are opaque bytes. Tools like the FQL shell, `FdbShell`, database dumps, and the transaction logger can render them as friendly tuples *if* the layer publishes a **schema**. Implement `IFdbLayerSchemaMapper` (often as a nested class) and return one `FqlTemplateExpression` per key family from `GetRules()`:
 
-- `LayerId` ties the rules to any Directory subspace created with that layer id (the `layer` argument to `CreateOrOpenAsync`), so the tooling knows which mapper to apply. Use a namespaced id like `"Acme:Documents:Collection"`.
+- `LayerId` ties the rules to any Directory subspace created with that layer id (the layer id of the path segment, e.g. `db.Root["Books", "docstore.Books"]` or `.WithLayer(id)`, and not an argument of `CreateOrOpenAsync`), so the tooling knows which mapper to apply. Use a namespaced id like `"Acme:Documents:Collection"`.
 - Build each template with `FqlTupleExpression.Create()` and the fluent API:
   - constants: `.Integer(0)` / `.String("…")`; name a constant for nicer output with `.Integer(CHUNKS, "CHUNKS")`.
   - captures: `.VarString("id")`, `.VarInteger("n")`, `.VarUuid("id")`, `.VarAny("value")` (any type).
@@ -466,7 +472,8 @@ In the example above, `BookStore.SchemaMapper` declares `(0, <id>) → Json` and
 The `IFdbLayer<TState>` extension helpers resolve the state for you and run it inside a retry loop:
 
 ```csharp
-var store = new BookStore(db.Root["Documents"]["Books"]);
+// the layer id travels in the path segment: the 2-string indexer (name, layerId) or .WithLayer(id)
+var store = new BookStore(db.Root["Documents"]["Books", BookStore.LayerId]);
 
 // write
 await store.WriteAsync(db, (tr, state) =>
@@ -545,7 +552,7 @@ When in doubt, read the real implementations in `FoundationDB.Layers.Common/` �
 | Queue | `Collections/FdbQueue`1.cs` | FIFO with `VersionStamp`-style ordering |
 | Ranked set | `Collections/FdbRankedSet.cs` | skip-list over keys |
 | Counter (sharded) | `Counters/FdbHighContentionCounter.cs` | write-contention avoidance, random shard keys, coalescing |
-| Counter map | `Counters/FdbCounterMap`2.cs` | `AtomicAdd64` per key |
+| Counter map | `Counters/FdbCounterMap.cs` | `AtomicAdd64` per key |
 | Blob | `Blobs/FdbBlob.cs` | chunking a large value across many keys, offset keys |
 | String interning | `Interning/FdbStringIntern.cs` | bidirectional id↔string maps with a cache |
 
