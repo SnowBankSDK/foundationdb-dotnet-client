@@ -734,11 +734,11 @@ namespace SnowBank.Data.Json
 		[Pure]
 		public CrystalJsonSettings WithoutTrailingData() => Update(SetAllowTrailingData(m_flags, false));
 
-		/// <summary>If an object has duplicate field names, only the last value will be kept (default)</summary>
+		/// <summary>If an object has duplicate field names, only the last value will be kept</summary>
 		[Pure]
 		public CrystalJsonSettings FlattenDuplicateFields() => Update(SetOverwriteDuplicateFields(m_flags, true));
 
-		/// <summary>If an object has duplicate field names, an error will be thrown</summary>
+		/// <summary>If an object has duplicate field names, an error will be thrown (default)</summary>
 		[Pure]
 		public CrystalJsonSettings ThrowOnDuplicateFields() => Update(SetOverwriteDuplicateFields(m_flags, false));
 

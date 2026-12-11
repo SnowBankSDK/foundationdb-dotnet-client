@@ -269,14 +269,12 @@ The parser is deliberately permissive by default (JavaScript comments and traili
 accepted), which is wrong for input you do not control. Tighten it:
 
 ```csharp
-var settings = CrystalJsonSettings.JsonStrict          // no comments, no trailing commas
-    .ThrowOnDuplicateFields();          // a repeated key is an error, not last-wins
+var settings = CrystalJsonSettings.JsonStrict;         // no comments, no trailing commas
 
 JsonValue value = JsonValue.Parse(payload, settings);
 ```
 
-`JsonStrict` does not cover duplicate fields on its own; add `ThrowOnDuplicateFields()` when a
-repeated key must fail. Content after the top-level value is rejected by default; to read several
+A repeated key already throws under every preset, `JsonStrict` included. Content after the top-level value is rejected by default; to read several
 consecutive documents out of one buffer, use `CrystalJson.ParseFragment`, not `WithTrailingData()`
 (which parses the first value and silently drops the rest).
 

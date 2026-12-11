@@ -145,7 +145,7 @@ Modificateurs courants :
 
 | Modificateur | Effet |
 |---|---|
-| `.ThrowOnDuplicateFields()` | une clé répétée est une erreur à la lecture, pas un *last-wins* |
+| `.FlattenDuplicateFields()` | une clé répétée garde sa dernière valeur à la lecture, au lieu de lever une exception |
 | `.WithoutComments()` | rejette les commentaires JavaScript à la lecture |
 | `.WithoutTrailingCommas()` | rejette une virgule finale à la lecture |
 | `.WithEnumAsNumbers()` / `.WithEnumAsStrings()` | écrit les *enums* comme leur nombre, ou leur nom (le défaut) |
@@ -155,8 +155,7 @@ Modificateurs courants :
 | `.WithIso8601Durations()` / `.WithNumericDurations()` | `TimeSpan` en `"P1DT2H3M4S"`, ou en nombre de secondes (le défaut) |
 | `.WithDictionariesAsPairArrays()` / `.WithDictionariesAsMaps()` | un dictionnaire comme un tableau de `{"Key":..,"Value":..}`, ou comme un objet JSON (le défaut) |
 
-`JsonStrict` ne couvre pas les clés dupliquées ; ajoutez `.ThrowOnDuplicateFields()` quand une clé
-répétée doit échouer. Pour durcir le *parser* face à un *input* non fiable, voir
+Une clé répétée lève une `JsonSyntaxException` avec tous les *presets*. Pour durcir le *parser* face à un *input* non fiable, voir
 [Durcir le *parsing* d'un *input* non fiable](serializing.fr.md#durcir-le-parsing-dun-input-non-fiable).
 
 Pour lire plusieurs documents consécutifs dans un même *buffer*, utilisez `CrystalJson.ParseFragment`,
@@ -168,6 +167,8 @@ pas `WithTrailingData()` (qui parse la première valeur et jette le reste).
   (insensible à la casse), les nombres et les nombres en *string*, quels que soient les *settings*.
 - **Le *parser* est permissif par défaut** : les commentaires JavaScript et les virgules finales sont
   acceptés. C'est faux pour un *input* que vous ne contrôlez pas ; resserrez-le avec `JsonStrict`.
+- **Une clé répétée dans un objet lève** une `JsonSyntaxException`. `.FlattenDuplicateFields()` garde
+  la dernière valeur à la place.
 - **Les nombres gardent leur littéral d'origine** sur la route DOM tant que vous ne les lisez pas
   comme une valeur typée.
 

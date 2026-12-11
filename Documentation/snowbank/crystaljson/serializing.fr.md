@@ -275,14 +275,12 @@ Le *parser* est volontairement permissif par défaut (les commentaires JavaScrip
 finales sont acceptés), ce qui est faux pour un *input* que vous ne contrôlez pas. Resserrez-le :
 
 ```csharp
-var settings = CrystalJsonSettings.JsonStrict   // ni commentaires, ni virgules finales
-    .ThrowOnDuplicateFields();                  // une clé répétée est une erreur
+var settings = CrystalJsonSettings.JsonStrict;  // ni commentaires, ni virgules finales
 
 JsonValue value = JsonValue.Parse(payload, settings);
 ```
 
-`JsonStrict` ne couvre pas les clés dupliquées à lui seul ; ajoutez `ThrowOnDuplicateFields()`
-quand une clé répétée doit échouer. Le contenu après la valeur de premier niveau est rejeté par
+Une clé répétée lève déjà une exception avec tous les *presets*, `JsonStrict` compris. Le contenu après la valeur de premier niveau est rejeté par
 défaut ; pour lire plusieurs documents consécutifs dans un même *buffer*, utilisez
 `CrystalJson.ParseFragment`, pas `WithTrailingData()` (qui parse la première valeur et jette le
 reste en silence).

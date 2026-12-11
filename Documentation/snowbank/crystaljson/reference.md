@@ -140,7 +140,7 @@ Common modifiers:
 
 | Modifier | Effect |
 |---|---|
-| `.ThrowOnDuplicateFields()` | a repeated key is an error on read, not last-wins |
+| `.FlattenDuplicateFields()` | a repeated key keeps its last value on read, instead of throwing |
 | `.WithoutComments()` | reject JavaScript comments on read |
 | `.WithoutTrailingCommas()` | reject a trailing comma on read |
 | `.WithEnumAsNumbers()` / `.WithEnumAsStrings()` | write enums as their number, or their name (the default) |
@@ -150,8 +150,7 @@ Common modifiers:
 | `.WithIso8601Durations()` / `.WithNumericDurations()` | `TimeSpan` as `"P1DT2H3M4S"`, or as a number of seconds (the default) |
 | `.WithDictionariesAsPairArrays()` / `.WithDictionariesAsMaps()` | a dictionary as an array of `{"Key":..,"Value":..}`, or as a JSON object map (the default) |
 
-`JsonStrict` does not cover duplicate fields; add `.ThrowOnDuplicateFields()` when a repeated key must
-fail. To harden the parser for untrusted input, see
+A repeated key throws a `JsonSyntaxException` under every preset. To harden the parser for untrusted input, see
 [Harden parsing for untrusted input](serializing.md#harden-parsing-for-untrusted-input).
 
 To read several consecutive documents out of one buffer, use `CrystalJson.ParseFragment`, not
@@ -163,6 +162,8 @@ To read several consecutive documents out of one buffer, use `CrystalJson.ParseF
   numbers, and numeric strings regardless of settings.
 - **The parser is permissive by default**: JavaScript comments and trailing commas are accepted. This
   is wrong for input you do not control; tighten it with `JsonStrict`.
+- **A repeated key in an object throws** a `JsonSyntaxException`. `.FlattenDuplicateFields()` keeps
+  the last value instead.
 - **Numbers keep their source literal** on the DOM route until you read them as a typed value.
 
 ## Diagnostics
