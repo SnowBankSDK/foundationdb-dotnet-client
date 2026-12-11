@@ -191,12 +191,11 @@ namespace SnowBank.Testing.Framework
 			 : level is LogLevel.Warning ? "! "
 			 : "  ";
 
-		/// <summary>Maps an event category to a single-letter kind code (L=log, P=packet, F=fdb, T=timeline/harness, X=probe/hook).</summary>
+		/// <summary>Maps an event category to a single-letter kind code (L=log, H=http packet, M=message, F=fdb, T=timeline/harness, X=probe/hook, E=event).</summary>
 		private static char FormatKind(string category) => category switch
 		{
 			"LOG"             => 'L',
 			"MSG"             => 'M',
-			"PKT"             => 'P',
 			"FDB"             => 'F',
 			"TEST" or "TML"   => 'T',
 			"PROBE" or "HOOK" => 'X',
@@ -208,7 +207,7 @@ namespace SnowBank.Testing.Framework
 		public void DumpReport(StringBuilder sb, string name, Instant testStart, Instant testEnd, TimelineRenderOptions options = TimelineRenderOptions.Default)
 		{
 			sb.AppendLine($"===== TEST JOURNAL START test={name} =====");
-			sb.AppendLine("# columns: <gutter> #seq | T+elapsed | level | kind | source | detail   ::   kind L=log M=message P=packet F=fdb T=timeline X=probe   ::   level ERROR/WARN/FATAL loud, info normal, -----=debug, .....=trace   ::   gutter !!=error/fatal !=warn");
+			sb.AppendLine("# columns: <gutter> #seq | T+elapsed | level | kind | source | detail   ::   kind L=log H=http M=message F=fdb T=timeline X=probe E=event   ::   level ERROR/WARN/FATAL loud, info normal, -----=debug, .....=trace   ::   gutter !!=error/fatal !=warn");
 
 			var data = Query();
 			if (data.Count == 0)
