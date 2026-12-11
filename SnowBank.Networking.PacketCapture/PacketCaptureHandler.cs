@@ -77,6 +77,11 @@ namespace SnowBank.Networking.PacketCapture
 			// stands down: we are the single, canonical capturer for anything flowing through a pooled chain.
 			request.Options.Set(RidesChainKey, true);
 
+			if (!manager.Options.Enabled)
+			{
+				return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+			}
+
 			var now = clock.GetCurrentInstant();
 			var session = new PacketCaptureClientHandlerSession
 			{

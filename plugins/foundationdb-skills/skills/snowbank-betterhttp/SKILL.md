@@ -229,10 +229,7 @@ The resolved options are the only input of the override: the client name is not 
 services.AddOpenTelemetry().WithTracing(t => t.AddBetterHttpInstrumentation());
 ```
 
-Packet capture also works outside tests. After `services.AddPacketCapture(...)` (namespace `SnowBank.Networking.PacketCapture`), every pooled chain carries the capture handler, and the settings come from the `PacketCapture` configuration section (`Enabled`, `AllowedFields`, `Sinks`: `Memory`, `File`, `Console`, `Trace`, `Debug`). Two points to know:
-
-- Outbound requests go through the capture handler as soon as `AddPacketCapture` is called, whatever the value of `Enabled`.
-- The capture queue is drained once `PacketCaptureManager.Start()` has run. `Start()` is called by `app.UsePacketCapture()` (the inbound capture middleware) when `Enabled` is true. In a generic host without the ASP.NET Core pipeline, call `Start()` at startup.
+Packet capture also works outside tests. After `services.AddPacketCapture(...)` (namespace `SnowBank.Networking.PacketCapture`), every pooled chain carries the capture handler, and the settings come from the `PacketCapture` configuration section (`Enabled`, `AllowedFields`, `Sinks`: `Memory`, `File`, `Console`, `Trace`, `Debug`). Requests are captured only when `Enabled` is true, and the capture starts with the host, a generic host included. Add `app.UsePacketCapture()` to capture inbound requests as well.
 
 > **Retired scope:** the `BetterHttpShellOptions` override (passed to the old `factory.CreateClient(baseAddress, shell, name)`) is gone. Put policy on the name, or set it on the request itself.
 

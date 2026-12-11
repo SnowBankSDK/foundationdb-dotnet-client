@@ -223,7 +223,10 @@ namespace SnowBank.Networking.Http
 
 					// raw transport (sockets in prod, virtual network in tests), plus the transport-level wrappers (credentials, custom handlers, filter wrappers)
 					var transport = map.CreateTransportHandler(clientOptions);
+					var replaced = builder.PrimaryHandler;
 					builder.PrimaryHandler = clientOptions.BuildTransportPipeline(transport, services);
+					// the platform default, or a handler from ConfigurePrimaryHttpMessageHandler: nothing else references it
+					replaced?.Dispose();
 
 					// the request-stage handler, innermost delegating handler (right above the transport), so it sees the request
 					// after the client's default headers AND after any application handler has run.

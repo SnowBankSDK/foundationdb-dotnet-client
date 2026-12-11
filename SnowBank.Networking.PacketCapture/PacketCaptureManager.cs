@@ -75,10 +75,18 @@ namespace SnowBank.Networking.PacketCapture
 
 		public bool IsRunning => !this.RunTask.IsCompleted;
 
+		private object StartLock { get; } = new();
+
+		/// <summary>Starts processing the captured packets. A call while the capture is already running has no effect.</summary>
+		/// <remarks>Several parties call this method on the same instance (the hosted service, <c>UsePacketCapture</c>, a test host), so a second reader must never start.</remarks>
 		public void Start()
 		{
-			this.Logger.LogDebug("Starting capture of packets!");
-			this.RunTask = Task.Run(() => this.Run(), this.Lifetime.Token);
+			lock (this.StartLock)
+			{
+				if (this.IsRunning) return;
+				this.Logger.LogDebug("Starting capture of packets!");
+				this.RunTask = Task.Run(() => this.Run(), this.Lifetime.Token);
+			}
 		}
 
 		public void PrepareShutdown()

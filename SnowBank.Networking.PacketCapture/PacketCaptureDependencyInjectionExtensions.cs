@@ -169,6 +169,9 @@ namespace SnowBank.Networking.PacketCapture
 			);
 			services.AddSingleton<PacketCaptureRequestMiddleware>();
 
+			// starts the processing of captured packets in any host, including a generic host without the ASP.NET Core pipeline
+			services.AddHostedService<PacketCaptureHostedService>();
+
 			// hook-up the capturing filter for the BetterHttpClient send extensions
 #pragma warning disable CS0618 // packet capture still registers through the legacy global filter surface; the in-chain handler below is the migrated path
 			services.AddGlobalHttpFilter<PacketCaptureHttpFilter>();

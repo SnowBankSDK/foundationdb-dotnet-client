@@ -32,7 +32,9 @@ namespace SnowBank.Testing.Framework.Tests
 	using System.Security.Cryptography.X509Certificates;
 	using Microsoft.AspNetCore.Builder;
 	using Microsoft.AspNetCore.Http;
+	using Microsoft.Extensions.Configuration;
 	using Microsoft.Extensions.DependencyInjection;
+	using Microsoft.Extensions.Hosting;
 	using Microsoft.Extensions.Http;
 	using Microsoft.Extensions.Options;
 	using NUnit.Framework;
@@ -376,6 +378,12 @@ namespace SnowBank.Testing.Framework.Tests
 			Assert.That(() => factory.CreateClient(uri, o => o.Proxy = new WebProxy("http://proxy.lan.simulated:8080")),
 				Throws.InvalidOperationException.With.Message.Contains(nameof(BetterHttpClientOptions.Proxy)),
 				"a per-call proxy must throw (socket knobs are per-name transport policy)");
+			Assert.That(() => factory.CreateClient(uri, o => o.UseProxy = false),
+				Throws.InvalidOperationException.With.Message.Contains(nameof(BetterHttpClientOptions.UseProxy)),
+				"a per-call UseProxy must throw (socket knobs are per-name transport policy)");
+			Assert.That(() => factory.CreateClient(uri, o => o.UseCookies = true),
+				Throws.InvalidOperationException.With.Message.Contains(nameof(BetterHttpClientOptions.UseCookies)),
+				"a per-call UseCookies must throw (socket knobs are per-name transport policy)");
 			Assert.That(() => factory.CreateClient(uri, o => o.Credentials = new WrappedCredentials(new NetworkCredential("user", "password"))),
 				Throws.InvalidOperationException.With.Message.Contains(nameof(BetterHttpClientOptions.Credentials)),
 				"per-call TRANSPORT-COUPLED credentials must throw (their handler-configure half cannot run on the pooled chain)");
@@ -665,6 +673,95 @@ namespace SnowBank.Testing.Framework.Tests
 			// (c)/(d) reading through the untouched body never raised ObjectDisposedException, and disposing the response above
 			// closed the feed cleanly (the server's RequestAborted fired). Cancel any residual just to be tidy.
 			consumer.Cancel();
+		}
+
+		[Test]
+		public void Test_Replaced_Primary_Handler_Is_Disposed()
+		{
+			// The primary handler of a factory client is always the map's transport. A handler set with
+			// ConfigurePrimaryHttpMessageHandler is replaced, and nothing else references it, so it must be disposed.
+			var replaced = new TrackingHandler();
+			var services = new ServiceCollection();
+			services.AddSingleton<INetworkMap, NetworkMap>();
+			services.AddBetterHttpClientDefaults();
+			services.AddBetterHttpClient("custom");
+			services.AddHttpClient("custom").ConfigurePrimaryHttpMessageHandler(() => replaced);
+			using var provider = services.BuildServiceProvider();
+
+			using var handler = provider.GetRequiredService<IHttpMessageHandlerFactory>().CreateHandler("custom");
+			Assert.That(replaced.Disposed, Is.True, "the handler replaced by the map transport must be disposed");
+		}
+
+		[Test]
+		public async Task Test_Disabled_Packet_Capture_Does_Not_Capture_Outbound_Requests()
+		{
+			Assert.That(await CountCapturedOutboundRequests(enabled: true), Is.EqualTo(1), "an enabled capture records the request");
+			Assert.That(await CountCapturedOutboundRequests(enabled: false), Is.Zero, "a disabled capture must not record the request");
+		}
+
+		private async Task<int> CountCapturedOutboundRequests(bool enabled)
+		{
+			var sink = new InMemoryPacketCaptureSink();
+			var services = new ServiceCollection();
+			services.AddLogging();
+			services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+			services.AddSingleton<NodaTime.IClock>(NodaTime.SystemClock.Instance);
+			services.AddPacketCapture((options, _) =>
+			{
+				options.Enabled = enabled;
+				options.Sinks.Add(sink);
+			});
+			await using var provider = services.BuildServiceProvider();
+
+			var manager = provider.GetRequiredService<PacketCaptureManager>();
+			manager.Start();
+
+			var capture = provider.GetRequiredKeyedService<DelegatingHandler>(BetterHttpClientExtensions.CaptureHandlerServiceKey);
+			capture.InnerHandler = new TrackingHandler();
+			using var invoker = new HttpMessageInvoker(capture);
+			using (var response = await invoker.SendAsync(new HttpRequestMessage(HttpMethod.Get, "http://capture.lan.simulated/ping"), this.Cancellation))
+			{ // the packet is emitted when the response content is disposed
+				Assert.That(await response.Content.ReadAsStringAsync(this.Cancellation), Is.EqualTo("pong"));
+			}
+
+			await manager.DrainAsync(this.Cancellation);
+			return sink.Count;
+		}
+
+		[Test]
+		public async Task Test_Generic_Host_Starts_Packet_Capture()
+		{
+			// A generic host has no ASP.NET Core pipeline, so UsePacketCapture never runs: the capture must still start
+			// with the host, or captured packets queue in memory and never reach a sink.
+			var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+			builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["PacketCapture:Enabled"] = "true" });
+			builder.Services.AddSingleton<NodaTime.IClock>(NodaTime.SystemClock.Instance);
+			builder.Services.AddPacketCapture();
+			using var host = builder.Build();
+
+			var manager = host.Services.GetRequiredService<PacketCaptureManager>();
+			Assert.That(manager.IsRunning, Is.False, "nothing starts the capture before the host starts");
+
+			await host.StartAsync(this.Cancellation);
+			Assert.That(manager.IsRunning, Is.True, "the capture must start with the host");
+			manager.Start(); // a second start (UsePacketCapture, a test host) has no effect
+
+			await host.StopAsync(this.Cancellation);
+			await manager.DrainAsync(this.Cancellation);
+		}
+
+		private sealed class TrackingHandler : HttpMessageHandler
+		{
+			public bool Disposed { get; private set; }
+
+			protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+				=> Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { RequestMessage = request, Content = new StringContent("pong") });
+
+			protected override void Dispose(bool disposing)
+			{
+				this.Disposed = true;
+				base.Dispose(disposing);
+			}
 		}
 
 	}
