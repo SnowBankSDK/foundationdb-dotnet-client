@@ -186,6 +186,8 @@
     <PackageVersion Include="System.IO.Hashing" Version="10.0.16" />
     <PackageVersion Include="System.IO.Pipelines" Version="10.0.16" />
     <PackageVersion Include="System.Reflection.Metadata" Version="10.0.16" />
+    <!-- Transitive from Testcontainers through SSH.NET on net472, pinned up to override the vulnerable 10.0.10 (GHSA-jhxf-6qff-p2jg, denial of service) -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
     <PackageVersion Include="System.Text.Encoding.CodePages" Version="10.0.16" />
     <PackageVersion Include="System.Text.Json" Version="10.0.16" />
