@@ -22,7 +22,7 @@ Via a git sub-module, add a `ProjectReference` and flag it as a source analyzer.
 	ReferenceOutputAssembly="false" />
 ```
 
-This package will only be used at build time, and should not be redistributed with the rest of tha application.
+This package will only be used at build time, and should not be redistributed with the rest of the application.
 
 The generator needs the .NET 9 SDK or later (Roslyn 4.12). With an older SDK, the generator does not run and the build reports no warning: the generated members are missing.
 
@@ -56,10 +56,13 @@ The converter will walk the type dependency graph from all these types, and gene
 	}
 ```
 
-This will generate a nested type for each of these types `T`, that will generate multiple types with the following suffix:
-- `(TypeName)Converter`: implement a `IJsonConverter<T>` and provides the `Serialize(...)`, `Pack(...)` and `Unpack(...)` methods
-- `(TypeName)ReadOnly`: read-only struct that implements `IJsonReadOnlyProxy<...>`
-- `(TypeName)ReadOnly`: mutable class that implements `IJsonWritableProxy<...>`
+For each of these types `T`, the generator adds a nested static class to the container (`MyAppConverters.User` for `User`), with:
+- `Default`: the generated converter, an instance of the nested `JsonConverter` class, which implements `IJsonConverter<T>`
+- `ToJsonText(...)`, `ToJsonBytes(...)`, `ToJsonSlice(...)`, `Deserialize(...)`, `Pack(...)` and `Unpack(...)`: shortcuts over `Default`
+- `ReadOnly`: a read-only struct that implements `IJsonReadOnlyProxy<...>`, created with `ToReadOnly(...)`
+- `Writable`: a mutable class that implements `IJsonWritableProxy<...>`, created with `ToMutable(...)`
+
+The container itself gets a `GetResolver()` method that returns the resolver for all of these types.
 
 ### Examples
 
@@ -69,13 +72,16 @@ Example: how to serialize a type into a JSON literal (text, bytes, ...):
 User result = MethodThatReturnsUser();
 
 // serialize into a string:
-string jsonText = MyAppConverters.User.ToJson(result);
+string jsonText = MyAppConverters.User.ToJsonText(result);
 
 // serialize into a Slice:
-Slice jsonBytes = MyAppConverters.User.ToJsonSlice(result);
+Slice jsonSlice = MyAppConverters.User.ToJsonSlice(result);
 
 // serialize into a byte[] array:
-Slice jsonBytes = MyAppConverters.User.ToJsonBytes(result);
+byte[] jsonBytes = MyAppConverters.User.ToJsonBytes(result);
+
+// and back:
+User user = MyAppConverters.User.Deserialize(jsonText);
 ```
 
 Example: how to pack a type into a JSON Object (DOM):
@@ -84,20 +90,20 @@ Example: how to pack a type into a JSON Object (DOM):
 User result = MethodThatReturnsUser();
 
 JsonValue json = MyAppConverters.User.Pack(result);
-Console.WriteLine($"- Id: {json["id"]}");
-Console.WriteLine($"- FirstName: {json["firstName"]}");
-Console.WriteLine($"- LastName: {json["lastName"]}");
+Console.WriteLine($"- Id: {json["Id"]}");
+Console.WriteLine($"- FirstName: {json["FirstName"]}");
+Console.WriteLine($"- LastName: {json["LastName"]}");
 ```
 
 Example: how to unpack a JSON Object back into an instance of the original type:
 ```c#
 JsonObject obj = new();
-obj["id"] = "ag007"";
-obj["firstName"] = "James";
-obj["lastName"] = "Bond";
+obj["Id"] = "ag007";
+obj["FirstName"] = "James";
+obj["LastName"] = "Bond";
 // ...
 
-Person person = MyAppConverters.User.Unpack(obj);
+User person = MyAppConverters.User.Unpack(obj);
 Console.WriteLine($"- Id: {person.Id}");
 Console.WriteLine($"- FirstName: {person.FirstName}");
 Console.WriteLine($"- LastName: {person.LastName}");
@@ -106,9 +112,9 @@ Console.WriteLine($"- LastName: {person.LastName}");
 Example: how to work with a read-only proxy for a type:
 ```c#
 JsonObject obj = new();
-obj["id"] = "ag007";
-obj["firstName"] = "James";
-obj["lastName"] = "Bond";
+obj["Id"] = "ag007";
+obj["FirstName"] = "James";
+obj["LastName"] = "Bond";
 // ...
 
 var person = MyAppConverters.User.ToReadOnly(obj);
@@ -124,17 +130,18 @@ Example: how to work with a writable proxy for a type:
 JsonObject obj = new();
 // ...
 
-var person = MyAppConverters.User.ToWritable(obj);
+var person = MyAppConverters.User.ToMutable(obj);
 person.Id = "ag007";
 person.FirstName = "James";
 person.LastName = "Bond";
 
-Console.WriteLine($"- Id: {obj["id"]}");
-Console.WriteLine($"- FirstName: {obj["firstName"]}");
-Console.WriteLine($"- LastName: {obj["lastName"]}");
+JsonValue updated = person.ToJsonValue();
+Console.WriteLine($"- Id: {updated["Id"]}");
+Console.WriteLine($"- FirstName: {updated["FirstName"]}");
+Console.WriteLine($"- LastName: {updated["LastName"]}");
 ```
 
-_Observe that the writable proxy looks identical to the original type, and note that it will only touch the properties that are updated, without changing any other fields in the existing JSON object_
+_Observe that the writable proxy looks identical to the original type, and note that only the properties you set change: the other fields of the JSON object keep their values_
 
 Example: how to get a `ICrystalJsonTypeResolver` that will use the generated converters for all the known types in the container.
 
@@ -146,17 +153,17 @@ public static T Decode<T>(JsonObject obj)
 	var resolver = MyAppConverters.GetResolver();
 
 	// get a converter for a known type:
-	if (!resolver.TryGetConverterFor<Person>(out var personConverter))
+	if (!resolver.TryGetConverterFor<T>(out var converter))
 	{
 		throw new InvalidOperationException("Type not supported");
 	}
 
 	// use the converter to deserialize a T instance
-	return personConverter.Unpack(obj);
+	return converter.Unpack(obj, resolver);
 }
 
-var obj = new JsonObject() { ["id"] = "ag007", ["firstName"] = "James", ["lastName"] = "Bond" };
-var person = Decode<Person>(obj);
+var obj = new JsonObject() { ["Id"] = "ag007", ["FirstName"] = "James", ["LastName"] = "Bond" };
+var person = Decode<User>(obj);
 Console.WriteLine($"- Id: {person.Id}");
 Console.WriteLine($"- FirstName: {person.FirstName}");
 Console.WriteLine($"- LastName: {person.LastName}");
