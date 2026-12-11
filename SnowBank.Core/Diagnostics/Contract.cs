@@ -540,8 +540,8 @@ namespace SnowBank.Diagnostics.Contracts
 
 		#region Positive...
 
-		/// <summary>The specified value must not be a negative number (assert: value >= 0)</summary>
-		/// <exception cref="System.ArgumentOutOfRangeException">If the value is negative</exception>
+		/// <summary>The specified value must not be negative: zero is accepted (assert: value >= 0)</summary>
+		/// <exception cref="System.ArgumentException">If the value is negative</exception>
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		[StackTraceHidden]
 		public static void Positive(int value, string? message = null, [InvokerParameterName, CallerArgumentExpression(nameof(value))] string? paramName = null)
@@ -549,8 +549,8 @@ namespace SnowBank.Diagnostics.Contracts
 			if (value < 0) ThrowArgumentNotPositive(paramName, message);
 		}
 
-		/// <summary>The specified value must not be a negative number (assert: value >= 0)</summary>
-		/// <exception cref="System.ArgumentOutOfRangeException">If the value is negative</exception>
+		/// <summary>The specified value must not be negative: zero is accepted (assert: value >= 0)</summary>
+		/// <exception cref="System.ArgumentException">If the value is negative</exception>
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		[StackTraceHidden]
 		public static void Positive(long value, string? message = null, [InvokerParameterName, CallerArgumentExpression(nameof(value))] string? paramName = null)
@@ -558,8 +558,9 @@ namespace SnowBank.Diagnostics.Contracts
 			if (value < 0) ThrowArgumentNotPositive(paramName, message);
 		}
 
-		/// <summary>The specified value must not be a negative number (assert: value >= 0)</summary>
-		/// <exception cref="System.ArgumentOutOfRangeException">If the value is negative</exception>
+		/// <summary>The specified value must be strictly positive: zero is rejected (assert: value > 0)</summary>
+		/// <exception cref="System.ArgumentException">If the value is zero or negative</exception>
+		/// <exception cref="System.ArithmeticException">If the value is NaN</exception>
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		[StackTraceHidden]
 		public static void Positive(double value, string? message = null, [InvokerParameterName, CallerArgumentExpression(nameof(value))] string? paramName = null)
@@ -567,8 +568,9 @@ namespace SnowBank.Diagnostics.Contracts
 			if (Math.Sign(value) != 1) ThrowArgumentNotPositive(paramName, message);
 		}
 
-		/// <summary>The specified value must not be a negative number (assert: value >= 0)</summary>
-		/// <exception cref="System.ArgumentOutOfRangeException">If the value is negative</exception>
+		/// <summary>The specified value must be strictly positive: zero is rejected (assert: value > 0)</summary>
+		/// <exception cref="System.ArgumentException">If the value is zero or negative</exception>
+		/// <exception cref="System.ArithmeticException">If the value is NaN</exception>
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		[StackTraceHidden]
 		public static void Positive(float value, string? message = null, [InvokerParameterName, CallerArgumentExpression(nameof(value))] string? paramName = null)

@@ -64,7 +64,7 @@ namespace SnowBank.Analyzers
 					if (ctx.ContainingSymbol is not IMethodSymbol member || !IsPublicSurface(member)) return;
 
 					var condition = Unwrap(op.Arguments[0].Value);
-					if (GetShape(condition, member, contract, ctx.Compilation) is not var (target, parameter, extra)) return;
+					if (GetShape(condition, member) is not var (target, parameter, extra)) return;
 
 					string receiver = GetReceiverText(op.Syntax);
 					string replacement = $"{receiver}{target}({parameter.Name}{extra})";
@@ -86,7 +86,7 @@ namespace SnowBank.Analyzers
 		}
 
 		/// <summary>The Contract method that replaces the condition, the parameter it checks, and the extra argument text; null for a condition outside the listed shapes.</summary>
-		private static (string Target, IParameterSymbol Parameter, string Extra)? GetShape(IOperation condition, IMethodSymbol member, INamedTypeSymbol contract, Compilation compilation)
+		private static (string Target, IParameterSymbol Parameter, string Extra)? GetShape(IOperation condition, IMethodSymbol member)
 		{
 			switch (condition)
 			{
@@ -115,11 +115,8 @@ namespace SnowBank.Analyzers
 					var (value, bound) = reversed ? (compare.RightOperand, compare.LeftOperand) : (compare.LeftOperand, compare.RightOperand);
 					if (!IsZero(bound) || AsParameter(value, member) is not { } parameter) return null;
 					bool strict = compare.OperatorKind is BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThan;
-					if (strict)
-					{
-						return HasPositiveOverload(contract, parameter.Type, compilation) ? ("Positive", parameter, "") : null;
-					}
-					return IsSignedNumber(parameter.Type) ? ("GreaterOrEqual", parameter, ", 0") : null;
+					// Contract.Positive(int or long) lets zero pass, so p > 0 maps to GreaterThan and p >= 0 to GreaterOrEqual
+					return IsSignedNumber(parameter.Type) ? (strict ? "GreaterThan" : "GreaterOrEqual", parameter, ", 0") : null;
 				}
 				default:
 					return null;
@@ -134,11 +131,7 @@ namespace SnowBank.Analyzers
 
 		private static bool IsZero(IOperation op) => Unwrap(op) is { ConstantValue: { HasValue: true, Value: { } value } } && value is 0 or 0L or 0.0 or 0.0f or 0m;
 
-		/// <summary>Contract.Positive accepts the parameter type (int, long, double, float, or a type that converts to one of them).</summary>
-		private static bool HasPositiveOverload(INamedTypeSymbol contract, ITypeSymbol type, Compilation compilation)
-			=> contract.GetMembers("Positive").OfType<IMethodSymbol>().Any(m => m.Parameters.Length > 0 && compilation.ClassifyCommonConversion(type, m.Parameters[0].Type).IsImplicit);
-
-		/// <summary>Contract.GreaterOrEqual(p, 0) infers its type argument from these types.</summary>
+		/// <summary>Contract.GreaterThan(p, 0) and Contract.GreaterOrEqual(p, 0) infer their type argument from these types.</summary>
 		private static bool IsSignedNumber(ITypeSymbol type)
 			=> type.SpecialType is SpecialType.System_Int16 or SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Decimal;
 

@@ -80,8 +80,8 @@ namespace SnowBank.Analyzers.Tests
 			Expected(0, "Contract.NotNull(name)"),
 			Expected(1, "Contract.NotNullOrEmpty(name)"),
 			Expected(2, "Contract.NotNullOrWhiteSpace(name)"),
-			Expected(3, "Contract.Positive(count)"),
-			Expected(4, "Contract.Positive(size)"),
+			Expected(3, "Contract.GreaterThan(count, 0)"),
+			Expected(4, "Contract.GreaterThan(size, 0)"),
 			Expected(5, "Contract.GreaterOrEqual(ratio, 0)"),
 			Expected(6, "Contract.NotNull(name)"),
 			Expected(7, "Contract.NotNull(value)"),
@@ -110,12 +110,12 @@ namespace SnowBank.Analyzers.Tests
 			public class C
 			{
 				private string? field;
-				public void M(string name, int count, int max, decimal amount)
+				public void M(string name, int count, int max, uint big)
 				{
 					Contract.Requires(count > max);
 					Contract.Requires(name != null && count > 0);
 					Contract.Requires(name != null, "name is required");
-					Contract.Requires(amount > 0);
+					Contract.Requires(big > 0);
 					var copy = name;
 					Contract.Requires(copy != null);
 					Contract.Requires(this.field != null);
@@ -161,18 +161,18 @@ namespace SnowBank.Analyzers.Tests
 					Contract.NotNull(name);
 					Contract.NotNullOrEmpty(name);
 					Contract.NotNullOrWhiteSpace(name);
-					Contract.Positive(count);
+					Contract.GreaterThan(count, 0);
 					Contract.GreaterOrEqual(size, 0);
-					SnowBank.Diagnostics.Contracts.Contract.Positive(ratio);
+					SnowBank.Diagnostics.Contracts.Contract.GreaterThan(ratio, 0);
 				}
 			}
 			""",
 			Expected(0, "Contract.NotNull(name)"),
 			Expected(1, "Contract.NotNullOrEmpty(name)"),
 			Expected(2, "Contract.NotNullOrWhiteSpace(name)"),
-			Expected(3, "Contract.Positive(count)"),
+			Expected(3, "Contract.GreaterThan(count, 0)"),
 			Expected(4, "Contract.GreaterOrEqual(size, 0)"),
-			Expected(5, "SnowBank.Diagnostics.Contracts.Contract.Positive(ratio)"));
+			Expected(5, "SnowBank.Diagnostics.Contracts.Contract.GreaterThan(ratio, 0)"));
 
 	}
 }
