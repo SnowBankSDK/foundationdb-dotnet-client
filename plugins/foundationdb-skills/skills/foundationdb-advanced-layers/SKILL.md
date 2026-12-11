@@ -140,3 +140,4 @@ This is the same contract as Kafka's `OffsetOutOfRange` / DynamoDB Streams' `Tri
 - [ ] Liveness via **token change-detection + local inter-poll elapsed**, not version→duration math?
 - [ ] Unbounded logs/feeds have a **retention/GC** path, and consumers can **detect a gap and resync** (fencing)?
 - [ ] Transaction handlers still **idempotent** (no external side effects); resolved layer `State` confined to the transaction?
+- [ ] Fast test bed: the layer runs on FakeDb and FdbLite without a cluster (section 1b of the **`foundationdb-aspire`** skill), then on a real cluster before release?

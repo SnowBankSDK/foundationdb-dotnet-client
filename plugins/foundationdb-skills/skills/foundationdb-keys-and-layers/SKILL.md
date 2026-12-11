@@ -558,6 +558,8 @@ When in doubt, read the real implementations in `FoundationDB.Layers.Common/` â€
 
 For the transaction/retry-loop semantics these layers run inside (idempotency, the 5-second limit, conflicts, atomic ops), see the **`foundationdb-transactions`** skill.
 
+To test a layer without a cluster, run it on FakeDb or FdbLite: see section 1b of the **`foundationdb-aspire`** skill (the dual-backend fixtures).
+
 ---
 
 ## 10. Quick self-check before you commit key code

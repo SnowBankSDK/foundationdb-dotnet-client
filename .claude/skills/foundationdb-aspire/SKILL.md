@@ -11,17 +11,76 @@ The **`foundationdb-keys-and-layers`**, **`foundationdb-transactions`**, and **`
 
 ## 1. Getting an `IFdbDatabaseProvider`
 
-Application code resolves an **`IFdbDatabaseProvider`** (then `await provider.GetDatabase(ct)` or, more commonly, the retry-loop methods). Three ways to create one:
+Application code resolves an **`IFdbDatabaseProvider`** (then `await provider.GetDatabase(ct)` or, more commonly, the retry-loop methods). Five ways to create one:
 
 | Way | API | When |
 |---|---|---|
 | **Plain DI** | `services.AddFoundationDb(apiVersion, opt => …)` → `IFdbDatabaseProviderBuilder` (registers `IFdbDatabaseProvider`) | a regular host, you supply the cluster file via config |
 | **No DI** | `FdbDatabaseProvider.Create(new FdbDatabaseProviderOptions { ApiVersion = 730, … })` | tools/tests/standalone; call `provider.Start()` |
 | **Aspire client** | `builder.AddFoundationDb("fdb", settings, options)` | the connection string is injected by an Aspire AppHost (see §3) |
+| **FdbLite** | package `FoundationDB.FdbLite`: `services.AddFdbLite(730, path)` | no cluster: a single-process file or in-memory store for an edge node, a tool or local state (see §1b) |
+| **FakeDb** | package `FoundationDB.FakeDb`: `services.AddFakeDb(730)` or `AddFakeDb(store)` | tests without a cluster: an in-memory emulator (see §1b) |
 
 `apiVersion` selects the client API level and **caps the features you can use**: `730` ⇒ FoundationDB 7.3 semantics, `740` ⇒ 7.4, `800` ⇒ 8.0. The binding on this branch (8.0) supports **610 up to 800** (the 7.4.x packages stop at 740); `Fdb.GetMaxSafeApiVersion()` returns the highest level that both the binding and the loaded native client support. `Fdb.GetDefaultApiVersion()` (the public accessor) returns **730**, which is why 730 appears in most examples. API 800 removes the tenant APIs: `GetTenant`/`OpenTenant` throw `NotSupportedException` and are `[Obsolete]` (diagnostic `FDB0800`), so store each tenant under its own directory subspace instead. Pick the level whose semantics you actually rely on, not the newest available: raising it is a behavior change, and it must stay ≤ the highest level of the binding and of the native client (§6). The provider also carries a **root** `FdbPath` (a directory-layer partition); everything else resolves relative to it.
 
 Plain-DI / no-DI namespaces: `FoundationDB.DependencyInjection`. These all still need the **native client** loaded (§5).
+
+## 1b. Without a cluster: FdbLite and FakeDb
+
+Both providers run the regular `IFdbDatabaseProvider` API (retry loops, layers, watches) in the current process, with no native client and no Docker. Both share one emulator core (`FdbEmulatedDatabase`): read-your-writes, snapshot reads, conflict detection, atomic mutations, versionstamps, key selectors, watches, and the retry loop with its idempotency support. Only the storage differs.
+
+| | FdbLite | FakeDb |
+|---|---|---|
+| Package | `FoundationDB.FdbLite` (.NET 10+) | `FoundationDB.FakeDb` |
+| For | edge nodes, tools, local durable state | tests |
+| Storage | copy-on-write B+tree over a memory-mapped file, or a non-persistent in-memory store | in-memory only |
+| Durability | file store: crash-safe commits (two-flush protocol), survives restarts | none, the data dies with the store |
+| Old versions | keeps the current and the previous version, so the file stays bounded | keeps 5 seconds of versions by default, on the store's clock |
+| DI | `AddFdbLite(apiVersion, path, root, configure)`, `AddFdbLite(apiVersion, root, configure)` (in memory unless `configure` sets `Path`), `AddFdbLite(store, root, configure)` | `AddFakeDb(apiVersion, root, configure, time)`, `AddFakeDb(store, root, configure)` |
+| Shared store | `FdbLiteStore.OpenOrCreateFile(path, FdbLiteGeometry.Default, apiVersion: 730)` or `FdbLiteStore.CreateInMemory(FdbLiteGeometry.Default)` | `new FakeDbStore(730, time: ...)` |
+
+- `root` is the root directory path of the database (`FdbPath.Root` when omitted). `configure` receives `FdbLiteProviderOptions` (`Path`, `Geometry`, `Retention`, `Time`, read-only, transaction logging) or `FakeDbProviderOptions` (`Retention`, `Time`, plus the common `FdbDatabaseProviderOptions`).
+- **Sharing:** the overloads that take a store use it as is. The caller owns the store and disposes it. `Path`, `Geometry`, `Retention` and `Time` have no effect then: the creator of the store set them. Pass one `FakeDbStore` (or `FdbLiteStore`) to every host of a test, so that emulated processes see the same data. Starting a provider with an `apiVersion` above the store's fails.
+- **FdbLite file:** one process opens a given file at a time (the file is opened with `FileShare.Read`). The geometry (default: 32 KiB pages) is fixed at creation and an existing file keeps its own. A missing parent directory is created. There is no network, no replication and no multi-tenant isolation: a real cluster stays the target for shared data.
+- **API level:** the emulator supports 610 up to 730. A higher `apiVersion` fails when the store opens, and features of level 800 (for example the limit of `GetRangeSplitPoints`) throw `NotSupportedException`.
+
+**What is emulated, and what is not.** The FakeDb README states that the emulator cannot replicate a live cluster 1 to 1 and should only be used to test application logic: validate against a real cluster before concluding anything. Beyond that:
+- **Conflicts, retries, versionstamps, watches, automatic idempotency** (`AutomaticIdempotency`, `IdempotencyId`, from API 720): emulated, so a handler that is safe to run twice on a cluster is safe here, and one that is not fails here too. Watches may be spuriously fired or deferred under chaos (`store.Buggify.EnableChaos(name)`), and `store.Buggify.LoseNextCommitAck()` produces a `CommitUnknownResult`. Chaos is on by default in the dual-backend test harness of this repo.
+- **Read versions:** a read at a version older than the retention window throws `TransactionTooOld`, as a cluster does after about 5 seconds. FakeDb measures that window on the store's clock, so a test that never advances a fake clock never ages out a version.
+- **Not emulated** (no code path raises them): the key, value and transaction size limits (`KeyTooLarge`, `ValueTooLarge`, `TransactionTooLarge`) and the `Timeout` option (the value is stored and never read). A test cannot prove that a handler fits the 10 MB or 5-second budgets: design for them as the `foundationdb-transactions` skill says and check on a cluster.
+- **Performance and latency:** no network round trip, so timings, round-trip counts and contention differ from a cluster. Draw no benchmark conclusion from them.
+
+**A fresh store has no directories.** Business code that calls `location.Resolve(tr)` throws `InvalidOperationException` until a startup step has called `location.ResolveOrCreate(tr)` once (see the `foundationdb-keys-and-layers` skill, section 6). `TryResolve(tr)` returns `null`. This holds on a new cluster too, and shows up immediately on FdbLite and FakeDb because every test and every first start begins empty.
+
+**Virtual time and retry back-off.** Pass a `TimeProvider` (a `FakeTimeProvider`, or a test clock that is also one) as the `time` argument of `new FakeDbStore(730, time: clock)` or `AddFakeDb(730, time: clock)`, or as `Time` of `FdbLiteProviderOptions`. Without an explicit value, the `TimeProvider` registered in DI applies, then the system clock. The retention window, the retry back-off and watch timeouts then follow virtual time. `store.RetryDelayMaximum` is `TimeSpan.Zero` by default, so a retryable error retries at once. Raise it (and `RetryDelayInitial`, default 1 ms) only for a test of recovery timing: the exponential delay then follows the store's clock and costs no real time under a fake clock.
+
+**FdbLite sample** (adapted from `Sandbox/HelloWorld/HelloWorld.Agent`, an edge node with local state):
+
+```csharp
+// Program.cs: same IFdbDatabaseProvider as a cloud node gets from AddFoundationDb
+builder.Services.AddFdbLite(730, localStorePath); // e.g. <LocalApplicationData>/HelloWorld/Agent/<node>/state.fdblite
+
+// the state class: startup code creates the directory, readers use TryResolve
+var location = provider.Root["Agent"];
+await provider.WriteAsync(async tr =>
+{
+	var subspace = await location.ResolveOrCreate(tr); // a fresh file has no directories
+	tr.Set(subspace.Key(1), FdbValue.ToJson(config));
+}, ct);
+```
+
+**FakeDb sample** (adapted from `SnowBank.Sdk.Teleport.Tests`, two emulated hosts on one store with virtual time):
+
+```csharp
+var store = new FakeDbStore(730, time: clock as TimeProvider); // one store = one emulated cluster
+services1.AddFakeDb(store, FdbPath.Absolute("Tests"));        // host 1
+services2.AddFakeDb(store, FdbPath.Absolute("Tests"));        // host 2 sees the same data
+store.RetryDelayMaximum = TimeSpan.FromSeconds(1);            // only for a recovery-timing test
+```
+
+**Dual-backend layer tests.** A layer suite is written once as `abstract XxxFacts : FdbTest` in `FoundationDB.Layers.Tests`, with two thin fixtures that pick the backend: `XxxFakeDbFacts` (`FakeDbTestBackend`) and `XxxFdbLiteFacts` (`FdbLiteTestBackend`, in `FdbLiteLayerHeads.cs`) run without Docker, and `XxxRealClusterFacts` (`[Explicit]`, category `RealCluster`) validates on a cluster. Model a new layer suite on `FullText/FdbTextIndexFacts.cs` (fixtures `FdbTextIndexFakeDbFacts` and `FdbTextIndexRealClusterFacts`). Iterate on the emulator fixtures, then run the real-cluster fixture before trusting the result.
+
+---
 
 ---
 
@@ -195,4 +254,8 @@ For talking to **multiple** cluster versions from one process, FoundationDB's mu
 | Aspire AppHost integration | `FoundationDB.Aspire.Hosting/FdbAspireHostingExtensions.cs` (`AddFoundationDb`, `AddFoundationDbCluster`, `FdbVersionPolicy`) |
 | Aspire client integration | `FoundationDB.Aspire/FdbAspireComponentExtensions.cs` (`AddFoundationDb`), `FdbClientSettings.cs` |
 | Plain DI / no-DI provider | `FoundationDB.Client/DependencyInjection/FdbDatabaseServiceCollectionExtensions.cs`, `Implementation/FdbDatabaseProvider.cs` |
+| FdbLite provider and store | `FoundationDB.FdbLite/Provider/FdbLiteProvider.cs` (`AddFdbLite`, `FdbLiteProviderOptions`), `FdbLiteStore.cs` (`OpenOrCreateFile`, `CreateInMemory`), `FdbLiteBackend.cs` (behavior differences), `Storage/` (engine, geometry) |
+| FakeDb provider and store | `FoundationDB.FakeDb/FakeDbProvider.cs` (`AddFakeDb`, `FakeDbProviderOptions`), `FakeDbStore.cs` |
+| Shared emulator core | `FoundationDB.Client/Storage/FdbEmulatedDatabase.cs` (`RetryDelayMaximum`, `Buggify`, retention, idempotency), `FdbSnapshotRetention.cs` |
+| Dual-backend test fixtures | `FoundationDB.Layers.Tests/FakeDbTestBackend.cs`, `FdbLiteTestBackend.cs`, `FdbLiteLayerHeads.cs` |
 | Native client loader | `FoundationDB.Client.Native/` (`FdbClientNativeExtensions.cs` → `UseNativeClient`; `runtimes/` holds the shipped libs) |

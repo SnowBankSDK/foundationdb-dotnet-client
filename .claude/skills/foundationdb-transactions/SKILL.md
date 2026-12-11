@@ -238,3 +238,4 @@ Composing layers in one transaction is the core advantage: all writes commit tog
 - [ ] For counters/aggregates, am I using atomic ops (and fixed-LE values) instead of read-modify-write?
 - [ ] Are large ranges paged across transactions, and large values chunked?
 - [ ] Are resolved layer `State`s confined to the handler?
+- [ ] Testing without a cluster? The retry loop runs unchanged on FakeDb and FdbLite, with virtual time through a `TimeProvider`: see section 1b of the **`foundationdb-aspire`** skill (note that the size limits and the 5-second timeout are not enforced there).
