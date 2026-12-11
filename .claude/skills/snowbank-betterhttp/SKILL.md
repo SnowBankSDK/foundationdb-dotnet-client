@@ -41,7 +41,7 @@ The chain, bottom to top:
 This design gives two properties:
 
 - **Late binding**: the target host is resolved per request against the live `INetworkMap`, not captured when the handler is built. A long-lived client keeps working across topology changes (a restarted backend, a re-pointed VIP).
-- **No default chain rotation**: names are registered with an infinite handler lifetime, because the transport already bounds DNS staleness itself (`PooledConnectionLifetime` on the shared `SocketsHttpHandler`). To rebuild the chain periodically for a name, opt back in after registration: `services.AddHttpClient(name).SetHandlerLifetime(...)`.
+- **No default chain rotation**: names are registered with an infinite handler lifetime, because the transport already bounds DNS staleness itself (`PooledConnectionLifetime`, 5 minutes, on the `SocketsHttpHandler` of the name: each name builds its own transport and connection pool). To rebuild the chain periodically for a name, opt back in after registration: `services.AddHttpClient(name).SetHandlerLifetime(...)`.
 
 **Why the URI belongs at the call site, not in the registration.** `HttpClient.BaseAddress` is immutable after the first request, so an address baked in at registration time *cannot* follow a configuration change an admin makes at run time. The pooled transport, by contrast, is origin-agnostic (`SocketsHttpHandler` pools per-origin internally), so a call site that passes an absolute URI re-targets: the same client starts hitting the new origin's pool and the old connections idle out. Build the absolute URI from live configuration at the moment of the call.
 
@@ -73,11 +73,12 @@ services.AddBetterHttpClient("Catalog", options =>
 
 Notes:
 
-- `AddBetterHttpClientDefaults(configure)` is **the one mandatory call**. It installs a `ConfigureHttpClientDefaults` hook that routes every factory client (named, typed via `AddHttpClient<TClient>`, keyed, or a plain `AddHttpClient("x")`) through the map, so a stock client needs no enrollment and a distributed-test host sandboxes every factory client by construction. The global `configure` sets the baseline (transport, default headers, TLS trust, credentials) for every client.
+- `AddBetterHttpClientDefaults(configure)` is **the one mandatory call**. It registers a post-configure hook (`IPostConfigureOptions<HttpClientFactoryOptions>`) that routes every factory client (named, typed via `AddHttpClient<TClient>`, keyed, or a plain `AddHttpClient("x")`) through the map, so a stock client needs no enrollment and a distributed-test host sandboxes every factory client by construction. The global `configure` sets the baseline (transport, default headers, TLS trust, credentials) for every client.
 - `AddBetterHttpClient("name", configure)` adds a named client whose per-client options override that baseline. A client with **no** BetterHttp-specific policy does not need it: a plain `services.AddHttpClient("weather", c => c.Timeout = ...)` is already fully enrolled by the defaults hook.
 - Both are safe to call more than once: each `configure` composes (in order), and the defaults hook installs once.
 - Registering the same name twice composes: both configure callbacks run, so several call sites can contribute policies to one name.
 - The name `"SnowBank.Networking.Http.BetterHttpClient"` (`BetterHttpClientExtensions.DefaultClientName`) is reserved for the default client.
+- `ConfigurePrimaryHttpMessageHandler(...)` has no effect on a factory client: after it runs, the primary handler is replaced by the `INetworkMap` transport, without an error. Add wrappers with `options.Handlers` or `WithDelegatingHandler<THandler>()`, and tune the sockets with a `NetworkMap` subclass (section 5).
 - Inside a distributed test you do not wire `INetworkMap`: the framework registers the virtual network map in every simulated host (see section 9).
 
 **`AddBetterHttpClient(name, ...)` returns an `IBetterHttpClientBuilder`.** It derives from the native `IHttpClientBuilder`, so the standard registration extensions chain on, and BetterHttp-specific extensions target it:
@@ -146,6 +147,23 @@ var result = await client.SendAsync(
 
 `BetterHttpClientContext` carries `Request`, `Response`, the DI `Services`, the injected `Clock`, a per-request `State` bag (how stages coordinate), and helpers: `EnsureSuccessStatusCode()`, `ReadAsJsonAsync()` / `ReadAsJsonObjectAsync()` / `ReadAsJsonArrayAsync()` / `ReadAsJsonAsync<TResult>()`.
 
+**Trimmed and Native AoT applications.** `ReadAsJsonAsync<TResult>()` binds the type by reflection and carries `[RequiresUnreferencedCode]` and `[RequiresDynamicCode]`. Pass a generated converter instead (see the crystaljson skill), on both sides of the call:
+
+```csharp
+// request body: CrystalJsonContent (namespace SnowBank.Data.Json), with the generated serializer
+var request = client.CreatePostRequest("/api/catalog", CrystalJsonContent.Create(dto, AcmeSerializers.CatalogDto.Default));
+
+var result = await client.SendAsync(request, async (ctx) =>
+{
+    ctx.EnsureSuccessStatusCode();
+    return await ctx.ReadAsJsonAsync(AcmeSerializers.CatalogDto.Default);   // IJsonDeserializer<T>: no reflection
+}, ct);
+```
+
+- Response: `ReadAsJsonAsync<TResult>(IJsonDeserializer<TResult>)`, `ReadAsJsonAsync<TResult>(ICrystalJsonTypeResolver)` (for example `AcmeSerializers.GetResolver()`), and the DOM readers `ReadAsJsonObjectAsync` / `ReadAsJsonArrayAsync`. On a raw `HttpContent`: `ReadFromCrystalJsonAsync<T>(deserializer, ct)`.
+- Request: `CrystalJsonContent.Create<T>(value, IJsonSerializer<T>)` or `CrystalJsonContent.Create(JsonValue)`. The `Create*Request` builders take any `HttpContent`. `PostAsCrystalJsonAsync<TValue>` has no serializer overload, so it is reflection-only: build the request instead.
+- `RestHttpProtocol`: the `PostJsonAsync` / `PutJsonAsync` / `PatchJsonAsync` overloads that take an `IJsonSerializer<TRequest>`.
+
 Cancellation tokens are required across this stack, never optional: pass the caller's real token (`HttpContext.RequestAborted`, a `BackgroundService`'s `stoppingToken`, ...).
 
 > **What a plain `GetAsync` gets.** The in-chain `BetterHttpPipelineHandler` runs the name's request stage (credentials, hooks, default headers) even for a bare `client.GetAsync(...)`. So a signing credential on the name signs a plain `GetAsync` too. The `SendAsync(request, ctx => ...)` form adds the context callback, the `State` bag, and the JSON helpers, and lets you read the response while the stack still owns disposal, which is why the callback processes the response rather than returning it.
@@ -169,6 +187,52 @@ Useful `BetterHttpClientOptions` members:
   - `TrustServerCertificates(params X509Certificate2[] roots)` - pin known roots;
   - `AcceptSelfSignedServerCertificates()` - accept an otherwise-valid self-signed leaf (typical for appliances);
   - `DangerousAcceptAnyServerCertificate()` - accept everything; test/lab only, the name is the warning, and it is `[Obsolete]` so the call site must acknowledge it with a `#pragma`.
+- The three helpers set the same single `ServerCertificateCustomValidationCallback`, so the last call wins and nothing composes. The layers run in order (global configure, per-name configure, configuration `Defaults`, configuration `Clients:<name>`): a per-name helper replaces a global `TrustServerCertificates`, and a configured `Tls:Mode` replaces both. A second `TrustServerCertificates` call drops the roots of the first: pass every root in one call.
+
+**Timeout.** `Timeout` (`TimeSpan?`, default `null`) applies per name, inside the chain:
+
+- On expiry, the call throws `TaskCanceledException` with an inner `TimeoutException`, the same shape as `HttpClient.Timeout`.
+- The timer runs on the map's `TimeProvider`, so advancing a fake time source in a test makes it expire.
+- It covers one attempt, until the response headers arrive. A retry handler added with `AddHttpMessageHandler` sits above it, so each attempt gets the full timeout. Reading the body inside the `SendAsync` callback is not covered.
+- `HttpClient.Timeout` (100 seconds by default, real clock, whole call including retries) still applies on top: the shorter of the two wins.
+
+**Transport settings per name** (each name has its own `SocketsHttpHandler`):
+
+| Member | Type, default | Notes |
+|---|---|---|
+| `UseCookies`, `Cookies` | `bool?`, `CookieContainer?`, both `null` | With `UseCookies = true` and no container, a container is created for the name. `false` with a container throws `InvalidOperationException` |
+| `UseProxy`, `Proxy`, `DefaultProxyCredentials` | `bool?`, `IWebProxy?`, `ICredentials?`, all `null` | `UseProxy = true` without `Proxy` selects the system proxy. `false` with a proxy throws |
+| `SslProtocols` | `SslProtocols?`, `null` (system default) | |
+| `DefaultRequestVersion`, `DefaultVersionPolicy` | `Version` 1.1, `RequestVersionOrHigher` | applied to each `HttpClient` of the name |
+
+These are client policy: set them at startup on the name. `MaxConnectionsPerServer`, `PooledConnectionLifetime` and the other `SocketsHttpHandler` knobs are not options. To change them, subclass `NetworkMap` and adjust the handler that `CreateTransportHandler` returns:
+
+```csharp
+public sealed class TunedNetworkMap(IClock? clock = null, TimeProvider? time = null) : NetworkMap(clock, time)
+{
+    public override HttpMessageHandler CreateTransportHandler(BetterHttpClientOptions options)
+    {
+        var handler = base.CreateTransportHandler(options);
+        if (handler is BetterHttpClientHandler better) better.Sockets.MaxConnectionsPerServer = 32;
+        return handler;
+    }
+}
+
+services.TryAddSingleton<INetworkMap, TunedNetworkMap>();
+```
+
+The resolved options are the only input of the override: the client name is not passed. Leave `Sockets.ConnectCallback` alone: IP racing and `IBetterHttpHooks.OnSocketConnected` depend on it.
+
+**Tracing and packet capture.** With `AddBetterHttpInstrumentation()` (namespace `OpenTelemetry.Trace`) on a `TracerProviderBuilder`, the `SnowBank.Networking.Http` and `SnowBank.Data.Json` activity sources are exported. No meter exists yet: the `MeterProviderBuilder` overload has no effect.
+
+```csharp
+services.AddOpenTelemetry().WithTracing(t => t.AddBetterHttpInstrumentation());
+```
+
+Packet capture also works outside tests. After `services.AddPacketCapture(...)` (namespace `SnowBank.Networking.PacketCapture`), every pooled chain carries the capture handler, and the settings come from the `PacketCapture` configuration section (`Enabled`, `AllowedFields`, `Sinks`: `Memory`, `File`, `Console`, `Trace`, `Debug`). Two points to know:
+
+- Outbound requests go through the capture handler as soon as `AddPacketCapture` is called, whatever the value of `Enabled`.
+- The capture queue is drained once `PacketCaptureManager.Start()` has run. `Start()` is called by `app.UsePacketCapture()` (the inbound capture middleware) when `Enabled` is true. In a generic host without the ASP.NET Core pipeline, call `Start()` at startup.
 
 > **Retired scope:** the `BetterHttpShellOptions` override (passed to the old `factory.CreateClient(baseAddress, shell, name)`) is gone. Put policy on the name, or set it on the request itself.
 

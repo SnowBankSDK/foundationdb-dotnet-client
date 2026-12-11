@@ -77,6 +77,24 @@ Every variant has a **big-endian** twin (`FromInt32BE`, `FromFixed32BE`, …) an
 
 > ⚠️ **Naming differs between `Slice` and the writer/reader.** On `Slice` (standalone), `FromFixed32` = 4 bytes and `FromInt32` = minimal. On `SliceWriter`/`SliceReader` (streams), the fixed-width method is plain **`WriteInt32`/`ReadInt32`** (4 bytes LE; `*BE` for big-endian), and the varint is **`WriteVarInt32`/`ReadVarInt32`**. (`WriteFixed32`/`ReadFixed32` exist but are `[Obsolete]` — use `WriteInt32`/`ReadInt32`.)
 
+### Values written in a transaction: use `FdbValue`, not `Slice.From*`
+
+A `Slice` built only to be passed to `tr.Set(...)` costs one allocation for nothing: the transaction copies the bytes into its own buffer anyway. The `FdbValue` factories (namespace `FoundationDB.Client`) describe the value, and the transaction renders it straight into its buffer. The analyzer rule **FDB2001** reports `Slice.FromString*`, `Slice.FromFixed64`, `Slice.FromGuid` and `CrystalJson.ToSlice` in `Set`, `SetVersionStampedValue`, `AtomicAdd`, `AtomicMax` and `AtomicMin`, with a code fix.
+
+| Instead of | Write |
+|---|---|
+| `Slice.FromStringUtf8(s)`, `Slice.FromString(s)` | `FdbValue.ToTextUtf8(s)` |
+| `Slice.FromFixed32(n)`, `Slice.FromFixed64(n)` | `FdbValue.ToFixed32LittleEndian(n)`, `FdbValue.ToFixed64LittleEndian(n)` |
+| `Slice.FromGuid(g)` | `FdbValue.ToUuid128(g)` |
+| `CrystalJson.ToSlice(obj)` | `FdbValue.ToJson(obj)` |
+
+```csharp
+tr.Set(subspace.Key("name"), FdbValue.ToTextUtf8(name));
+tr.Set(subspace.Key("count"), FdbValue.ToFixed64LittleEndian(count));
+```
+
+Keep a `Slice` when the same bytes go to several writes, or when they outlive the transaction.
+
 ## 4. Reading values back
 
 ```csharp
