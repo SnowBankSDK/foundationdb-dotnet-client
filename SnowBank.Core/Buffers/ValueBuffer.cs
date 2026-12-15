@@ -236,13 +236,15 @@ namespace SnowBank.Buffers
 			// - double the buffer size
 			// - except the first chunk who is set to the initial capacity
 
+			const int ARRAY_MAX_LENGTH = 0x7FFFFFC7; // same as Array.MaxLength
 			int length = this.Buffer.Length;
 			long capacity = (long) length + required;
-			if (capacity > 1_000_000)
+			if (capacity > ARRAY_MAX_LENGTH)
 			{
 				throw new InvalidOperationException("Buffer cannot expand because it would exceed the maximum size limit.");
 			}
-			capacity = Math.Max(length != 0 ? length * 2 : 4, length + required);
+			// doubling stops at the largest array that the runtime allocates
+			capacity = Math.Min(Math.Max(length != 0 ? (long) length * 2 : 4, capacity), ARRAY_MAX_LENGTH);
 
 			// allocate a new buffer (note: may be bigger than requested)
 			var tmp = ArrayPool<T>.Shared.Rent((int) capacity);

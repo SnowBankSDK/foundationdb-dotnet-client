@@ -138,6 +138,23 @@ namespace SnowBank.Data.Json.Tests
 		// BMP. U+FFFF is not confused with end-of-stream, and astral characters round-trip as a UTF-16 surrogate pair.
 
 		[Test]
+		public void Test_Parse_String_Longer_Than_One_Million_Characters()
+		{
+			// the escaped quote at the start sends the in-memory readers to the slow path, which the stream readers always take
+			const int Length = 3_000_000;
+			string text = "\"" + new string('a', Length - 1);
+			string json = "{\"Result\":\"\\\"" + new string('a', Length - 1) + "\"}";
+			byte[] utf8 = Encoding.UTF8.GetBytes(json);
+
+			using var _ = Assert.EnterMultipleScope();
+			Assert.That(JsonValue.Parse(json)["Result"].As<string>(), Is.EqualTo(text), "string");
+			Assert.That(JsonValue.Parse(json.AsSpan())["Result"].As<string>(), Is.EqualTo(text), "ReadOnlySpan<char>");
+			Assert.That(JsonValue.Parse(utf8)["Result"].As<string>(), Is.EqualTo(text), "byte[]");
+			Assert.That(CrystalJson.ParseFrom(new MemoryStream(utf8))["Result"].As<string>(), Is.EqualTo(text), "Stream");
+			Assert.That(CrystalJson.ParseFrom(new StringReader(json))["Result"].As<string>(), Is.EqualTo(text), "TextReader");
+		}
+
+		[Test]
 		public void Test_Parse_String_Containing_U_FFFF_Is_Not_EndOfStream()
 		{
 			using var _ = Assert.EnterMultipleScope();
