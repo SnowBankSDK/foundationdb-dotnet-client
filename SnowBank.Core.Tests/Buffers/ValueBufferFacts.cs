@@ -33,6 +33,19 @@ namespace SnowBank.Buffers.Tests
 	{
 
 		[Test]
+		public void Test_Buffer_Grows_Past_One_Million_Items()
+		{
+			using var buffer = new ValueBuffer<char>(16);
+			for (int i = 0; i < 3_000_000; i++)
+			{
+				buffer.Add((char) ('a' + i % 26));
+			}
+
+			Assert.That(buffer.Count, Is.EqualTo(3_000_000));
+			Assert.That(buffer.Span[2_999_999], Is.EqualTo((char) ('a' + 2_999_999 % 26)));
+		}
+
+		[Test]
 		public void Test_Buffer_With_Initial_Capacity()
 		{
 			var buffer = new ValueBuffer<int>(7);
