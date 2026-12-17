@@ -1086,9 +1086,9 @@ namespace SnowBank.Data.Json
 			// note: we have already parsed the opening double-quote (")
 
 #if NET8_0_OR_GREATER
-			if (TryReadPlainString(ref reader, table, out string? plain))
+			if (TryReadString(ref reader, table, out string? decoded))
 			{
-				return plain;
+				return decoded;
 			}
 #endif
 			// the character loop lives in its own method, so that its scratch buffer is not zeroed on the fast path
@@ -1101,7 +1101,12 @@ namespace SnowBank.Data.Json
 			const int SIZE = 128;
 
 			Span<char> buf = stackalloc char[SIZE];
+#if NET8_0_OR_GREATER
+			// the filled segments stay in place, instead of being copied into a buffer twice as large at each growth
+			using var sb = new SegmentedValueBuffer<char>(buf);
+#else
 			using var sb = new ValueBuffer<char>(buf);
+#endif
 
 			while (true)
 			{
@@ -1143,6 +1148,27 @@ namespace SnowBank.Data.Json
 				return string.Empty;
 			}
 
+#if NET8_0_OR_GREATER
+			if (sb.TryGetSpan(out var span))
+			{
+				return table != null ? table.Add(span) : span.ToString();
+			}
+
+			int count = sb.Count;
+			if (table != null)
+			{
+				var tmp = ArrayPool<char>.Shared.Rent(count);
+				sb.CopyTo(tmp);
+				var interned = table.Add(tmp.AsSpan(0, count));
+				ArrayPool<char>.Shared.Return(tmp);
+				return interned;
+			}
+
+			// copy the segments into the final string directly, without an intermediate array
+			var result = new string('\0', count);
+			sb.CopyTo(System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(result.AsSpan()), count));
+			return result;
+#else
 			//TODO: table for single letter names ?
 			if (table != null)
 			{ // interning
@@ -1152,31 +1178,31 @@ namespace SnowBank.Data.Json
 			{
 				return sb.Span.ToString();
 			}
-
+#endif
 		}
 
 #if NET8_0_OR_GREATER
 
-		/// <summary>Reads the rest of a string literal in one scan, when the reader is in-memory and the literal has no escape sequence</summary>
-		/// <remarks>The literal is located with a vectorized search, then copied or interned in bulk. When the reader declines, nothing was consumed and the caller reads the literal character by character.</remarks>
+		/// <summary>Reads the rest of a string literal in bulk, when the reader is in-memory</summary>
+		/// <remarks>The literal is located with a vectorized search, then copied, decoded or interned in bulk, into a string of its exact length. On <see langword="false"/>, nothing was consumed and the caller reads the literal character by character.</remarks>
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
-		private static bool TryReadPlainString(ref CrystalJsonTokenizer<TReader> reader, StringTable? table, [MaybeNullWhen(false)] out string result)
+		private static bool TryReadString(ref CrystalJsonTokenizer<TReader> reader, StringTable? table, [MaybeNullWhen(false)] out string result)
 		{
 			if (typeof(TReader) == typeof(JsonUnmanagedReader))
 			{
-				return Unsafe.As<TReader, JsonUnmanagedReader>(ref reader.Source).TryReadPlainString(table, out result);
+				return Unsafe.As<TReader, JsonUnmanagedReader>(ref reader.Source).TryReadString(table, out result);
 			}
 			if (typeof(TReader) == typeof(JsonSliceReader))
 			{
-				return Unsafe.As<TReader, JsonSliceReader>(ref reader.Source).TryReadPlainString(table, out result);
+				return Unsafe.As<TReader, JsonSliceReader>(ref reader.Source).TryReadString(table, out result);
 			}
 			if (typeof(TReader) == typeof(JsonStringReader))
 			{
-				return Unsafe.As<TReader, JsonStringReader>(ref reader.Source).TryReadPlainString(table, out result);
+				return Unsafe.As<TReader, JsonStringReader>(ref reader.Source).TryReadString(table, out result);
 			}
 			if (typeof(TReader) == typeof(JsonCharReader))
 			{
-				return Unsafe.As<TReader, JsonCharReader>(ref reader.Source).TryReadPlainString(table, out result);
+				return Unsafe.As<TReader, JsonCharReader>(ref reader.Source).TryReadString(table, out result);
 			}
 			result = null;
 			return false;

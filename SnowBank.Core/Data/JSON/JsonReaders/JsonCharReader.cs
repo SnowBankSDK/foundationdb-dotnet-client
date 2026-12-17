@@ -70,22 +70,27 @@ namespace SnowBank.Data.Json
 
 
 #if NET8_0_OR_GREATER
-		/// <summary>Reads the rest of a string literal up to its closing quote, when it holds no escape sequence</summary>
+		/// <summary>Reads the rest of a string literal up to its closing quote, in bulk</summary>
 		/// <param name="table">Table used to intern the result, or <see langword="null"/> to allocate it</param>
-		/// <param name="result">Receives the literal (without the quotes)</param>
-		/// <returns><see langword="false"/> if the literal has an escape or no closing quote: nothing is consumed, the caller reads it character by character</returns>
-		internal bool TryReadPlainString(SnowBank.Text.StringTable? table, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out string result)
+		/// <param name="result">Receives the decoded literal (without the quotes)</param>
+		/// <returns><see langword="false"/> if the literal has an invalid escape sequence or no closing quote: nothing is consumed, the caller reads it character by character</returns>
+		internal bool TryReadString(SnowBank.Text.StringTable? table, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out string result)
 		{
 			var span = new ReadOnlySpan<char>(this.Cursor, (int) (this.End - this.Cursor));
 			int idx = span.IndexOfAny('"', '\\');
-			if (idx < 0 || span[idx] != '"')
+			if (idx >= 0 && span[idx] == '"')
+			{ // no escape sequence
+				var body = span[..idx];
+				this.Cursor += idx + 1;
+				result = body.Length == 0 ? string.Empty : table != null ? table.Add(body) : new string(body);
+				return true;
+			}
+			if (idx < 0 || !JsonStringDecoder.TryDecode(span, table, out result, out int consumed))
 			{
 				result = null;
 				return false;
 			}
-			var body = span[..idx];
-			this.Cursor += idx + 1;
-			result = body.Length == 0 ? string.Empty : table != null ? table.Add(body) : new string(body);
+			this.Cursor += consumed;
 			return true;
 		}
 #endif

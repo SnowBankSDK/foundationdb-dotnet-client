@@ -140,7 +140,7 @@ namespace SnowBank.Data.Json.Tests
 		[Test]
 		public void Test_Parse_String_Longer_Than_One_Million_Characters()
 		{
-			// the escaped quote at the start sends the in-memory readers to the slow path, which the stream readers always take
+			// the escaped quote at the start makes every reader decode the literal, instead of copying it as is
 			const int Length = 3_000_000;
 			string text = "\"" + new string('a', Length - 1);
 			string json = "{\"Result\":\"\\\"" + new string('a', Length - 1) + "\"}";
@@ -152,6 +152,102 @@ namespace SnowBank.Data.Json.Tests
 			Assert.That(JsonValue.Parse(utf8)["Result"].As<string>(), Is.EqualTo(text), "byte[]");
 			Assert.That(CrystalJson.ParseFrom(new MemoryStream(utf8))["Result"].As<string>(), Is.EqualTo(text), "Stream");
 			Assert.That(CrystalJson.ParseFrom(new StringReader(json))["Result"].As<string>(), Is.EqualTo(text), "TextReader");
+		}
+
+		private static readonly string[] StringParseForms = [ "string", "ReadOnlySpan<char>", "byte[]", "ReadOnlySpan<byte>", "Stream", "TextReader" ];
+
+		private static JsonValue ParseAs(string form, byte[] utf8, CrystalJsonSettings? settings)
+		{
+			string text = Encoding.UTF8.GetString(utf8);
+			return form switch
+			{
+				"string" => CrystalJson.Parse(text, settings),
+				"ReadOnlySpan<char>" => CrystalJson.Parse(text.AsSpan(), settings),
+				"byte[]" => CrystalJson.Parse(utf8, settings),
+				"ReadOnlySpan<byte>" => CrystalJson.Parse(utf8.AsSpan(), settings),
+				"Stream" => CrystalJson.ParseFrom(new MemoryStream(utf8), settings),
+				"TextReader" => CrystalJson.ParseFrom(new StringReader(text), settings),
+				_ => throw new ArgumentOutOfRangeException(nameof(form)),
+			};
+		}
+
+		private static IEnumerable<TestCaseData> EscapedStringCases() =>
+		[
+			// body of the literal, as written in the JSON text => decoded value
+			new TestCaseData(@"\""", "\"").SetName("Quote"),
+			new TestCaseData(@"a\\b\/c", "a\\b/c").SetName("Backslash and slash"),
+			new TestCaseData(@"\b\f\n\r\t", "\b\f\n\r\t").SetName("Control characters"),
+			new TestCaseData(@"caf\u00e9 caf\u00E9", "café café").SetName("Unicode escape"),
+			new TestCaseData(@"\uD83D\uDE00", "😀").SetName("Escaped surrogate pair"),
+			new TestCaseData(@"x\u0000y\uFFFF", "x\0y\uFFFF").SetName("Escaped U+0000 and U+FFFF"),
+			new TestCaseData("é日本😀\\n", "é日本😀\n").SetName("Non-ASCII and an escape"),
+			new TestCaseData("é日本😀", "é日本😀").SetName("Non-ASCII without escape"),
+			new TestCaseData(@"\""\""\""", "\"\"\"").SetName("Only escapes"),
+		];
+
+		[Test]
+		[TestCaseSource(nameof(EscapedStringCases))]
+		public void Test_Parse_Escaped_String_Gives_The_Same_Value_In_Every_Input_Form(string body, string expected)
+		{
+			// the long variants go past the stack buffers, and the interned variants go through the string tables
+			string longBody = string.Concat(Enumerable.Repeat(body, 300));
+			string longExpected = string.Concat(Enumerable.Repeat(expected, 300));
+			var interned = CrystalJsonSettings.Json.WithInterning(CrystalJsonSettings.StringInterning.IncludeValues);
+
+			using var _ = Assert.EnterMultipleScope();
+			foreach (var form in StringParseForms)
+			{
+				foreach (var (b, e, label) in new[] { (body, expected, "short"), (longBody, longExpected, "long") })
+				{
+					foreach (var settings in new[] { null, interned })
+					{
+						string context = $"{form}, {label}, {(settings == null ? "default" : "interned")}";
+
+						var value = ParseAs(form, Encoding.UTF8.GetBytes("{\"v\":\"" + b + "\",\"w\":1}"), settings);
+						Assert.That(value["v"].As<string>(), Is.EqualTo(e), $"value, {context}");
+						Assert.That(value["w"].As<int>(), Is.EqualTo(1), $"next field, {context}");
+
+						var key = ParseAs(form, Encoding.UTF8.GetBytes("{\"" + b + "\":1,\"w\":2}"), settings);
+						Assert.That(key.AsObject().ContainsKey(e), Is.True, $"key, {context}");
+						Assert.That(key["w"].As<int>(), Is.EqualTo(2), $"next field after key, {context}");
+					}
+				}
+			}
+		}
+
+		private static IEnumerable<TestCaseData> InvalidStringCases() =>
+		[
+			new TestCaseData(Encoding.UTF8.GetBytes(@"{""v"":""a\xb""}")).SetName("Unknown escape"),
+			new TestCaseData(Encoding.UTF8.GetBytes(@"{""v"":""a\u12""}")).SetName("Short unicode escape"),
+			new TestCaseData(Encoding.UTF8.GetBytes(@"{""v"":""a\u12G4""}")).SetName("Unicode escape with a non hexadecimal digit"),
+			new TestCaseData(Encoding.UTF8.GetBytes(@"{""v"":""a\""b")).SetName("No closing quote"),
+			new TestCaseData(Encoding.UTF8.GetBytes(@"{""v"":""ab\")).SetName("Truncated escape"),
+		];
+
+		[Test]
+		[TestCaseSource(nameof(InvalidStringCases))]
+		public void Test_Parse_Invalid_String_Fails_The_Same_Way_In_Every_Input_Form(byte[] utf8)
+		{
+			// the TextReader form reads the literal character by character, and gives the reference error
+			var reference = Assert.Catch(() => ParseAs("TextReader", utf8, null));
+			Log($"reference: {reference?.GetType().Name}: {reference?.Message}");
+
+			using var _ = Assert.EnterMultipleScope();
+			foreach (var form in StringParseForms)
+			{
+				Assert.That(() => ParseAs(form, utf8, null), Throws.TypeOf(reference!.GetType()), form);
+			}
+		}
+
+		[Test]
+		public void Test_Parse_Invalid_Utf8_In_String_Fails_In_Byte_Input_Forms()
+		{
+			// 0xFF never appears in UTF-8
+			byte[] utf8 = [ .. Encoding.UTF8.GetBytes("{\"v\":\"a"), 0xFF, .. Encoding.UTF8.GetBytes("\\n\"}") ];
+
+			using var _ = Assert.EnterMultipleScope();
+			Assert.That(() => CrystalJson.Parse(utf8), Throws.InstanceOf<InvalidDataException>(), "byte[]");
+			Assert.That(() => CrystalJson.Parse(utf8.AsSpan()), Throws.InstanceOf<InvalidDataException>(), "ReadOnlySpan<byte>");
 		}
 
 		[Test]

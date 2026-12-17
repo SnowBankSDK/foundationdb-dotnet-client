@@ -95,27 +95,27 @@ namespace SnowBank.Data.Json
 
 
 #if NET8_0_OR_GREATER
-		/// <summary>Reads the rest of a string literal up to its closing quote, when it holds only ASCII and no escape sequence</summary>
+		/// <summary>Reads the rest of a string literal up to its closing quote, in bulk</summary>
 		/// <param name="table">Table used to intern the result, or <see langword="null"/> to allocate it</param>
 		/// <param name="result">Receives the decoded literal (without the quotes)</param>
-		/// <returns><see langword="false"/> if the literal has an escape, a non-ASCII byte or no closing quote: nothing is consumed, the caller reads it character by character</returns>
-		internal bool TryReadPlainString(StringTable? table, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out string result)
+		/// <returns><see langword="false"/> if the literal has an invalid escape sequence, invalid UTF-8 or no closing quote: nothing is consumed, the caller reads it character by character</returns>
+		internal bool TryReadString(StringTable? table, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out string result)
 		{
 			var span = new ReadOnlySpan<byte>(this.Cursor, (int) (this.End - this.Cursor));
 			int idx = span.IndexOfAny((byte) '"', (byte) '\\');
-			if (idx < 0 || span[idx] != (byte) '"')
+			if (idx >= 0 && span[idx] == (byte) '"' && System.Text.Ascii.IsValid(span[..idx]))
+			{ // only ASCII and no escape sequence
+				var body = span[..idx];
+				this.Cursor += idx + 1;
+				result = body.Length == 0 ? string.Empty : table != null ? table.Add(body) : System.Text.Encoding.ASCII.GetString(body);
+				return true;
+			}
+			if (idx < 0 || !JsonStringDecoder.TryDecode(span, table, out result, out int consumed))
 			{
 				result = null;
 				return false;
 			}
-			var body = span[..idx];
-			if (!System.Text.Ascii.IsValid(body))
-			{
-				result = null;
-				return false;
-			}
-			this.Cursor += idx + 1;
-			result = body.Length == 0 ? string.Empty : table != null ? table.Add(body) : System.Text.Encoding.ASCII.GetString(body);
+			this.Cursor += consumed;
 			return true;
 		}
 #endif
