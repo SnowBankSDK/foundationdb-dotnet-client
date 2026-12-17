@@ -1162,34 +1162,23 @@ namespace SnowBank.Data.Json
 				return;
 			}
 
-			RealizeArrayIfRequired();
+			var before = RealizeArrayIfRequired();
 
-			// patch all changed items
-			foreach (var kv in patch)
-			{
-				if (kv.Key == "__patch") continue;
-				if (!int.TryParse(kv.Key, out var idx)) throw new ArgumentException($"Object is not a valid patch for an array: unexpected '{kv.Key}' field");
-				if (idx >= newSize) throw new ArgumentException($"Object is not a valid patch for an array: key '{kv.Key}' is greater than the final size");
+			// JsonArray.ApplyPatch defines the result: a null item stays in place as null, and the array takes the size of the patch.
+			// The deep copy keeps 'before' intact, because the patch mutates the mutable children in place.
+			var after = JsonArray.Copy(before, deep: true, readOnly: false);
+			after.ApplyPatch(patch, deepCopy);
 
-				switch (kv.Value)
-				{
-					case JsonObject subPatch:
-					{
-						this[idx].ApplyPatch(subPatch, deepCopy);
-						break;
-					}
-					case (JsonNull):
-					{
-						RemoveAt(idx);
-						break;
-					}
-					default:
-					{
-						Set(idx, deepCopy ? kv.Value.Copy() : kv.Value);
-						break;
-					}
-				}
+			if (this.Parent is not null)
+			{ // the setter records the change in the context as a patch of this node
+				Set(after);
+				return;
 			}
+
+			// a root node has no parent to record the change against, so the patch is recorded on the node itself
+			this.Json = after;
+			this.NotifyParent(this);
+			this.Context?.RecordPatch(this, JsonPathSegment.Empty, patch);
 		}
 
 		/// <summary>Returns the list of keys on this object</summary>

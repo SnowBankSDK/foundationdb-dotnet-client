@@ -340,6 +340,95 @@ namespace SnowBank.Data.Json.Tests
 			}
 		}
 
+		private static IEnumerable<TestCaseData> ArrayPatchCases() =>
+		[
+			new TestCaseData(JsonArray.Create(1, 2, 3), JsonArray.Create(1, null, 3)).SetName("Item set to null"),
+			new TestCaseData(JsonArray.Create(1, 2, 3), JsonArray.Create(1, 2)).SetName("Array truncated"),
+			new TestCaseData(JsonArray.Create(1, 2), JsonArray.Create(1, 2, null)).SetName("Null item appended"),
+			new TestCaseData(JsonArray.Create(1, 2), JsonArray.Create(1, 2, null, 4, null)).SetName("Items and nulls appended"),
+			new TestCaseData(JsonArray.Create(1, 2, 3), JsonArray.Create(1, 4)).SetName("Item changed and array truncated"),
+			new TestCaseData(
+				JsonArray.Create(JsonObject.Create([ ("a", 1) ]), JsonObject.Create([ ("b", 2) ])),
+				JsonArray.Create(JsonObject.Create([ ("a", 1), ("c", 3) ]), JsonObject.Create([ ("b", 2) ]))
+			).SetName("Child object patched"),
+		];
+
+		[Test]
+		[TestCaseSource(nameof(ArrayPatchCases))]
+		public void Test_Mutable_Array_ApplyPatch(JsonArray before, JsonArray after)
+		{
+			before = before.ToReadOnly();
+			after = after.ToReadOnly();
+			var patch = (JsonObject) before.ComputePatch(after, readOnly: true);
+			Log($"before: {before}");
+			Log($"after : {after}");
+			Log($"patch : {patch}");
+
+			// the reference result
+			var expected = before.ToMutable();
+			expected.ApplyPatch(patch);
+			Assert.That(expected, IsJson.EqualTo(after));
+
+			{ // untracked root array
+				var root = MutableJsonValue.Untracked(before);
+				root.ApplyPatch(patch);
+				var actual = root.ToJsonValue();
+				Log($"untracked root: {actual}");
+				Assert.That(actual, IsJson.EqualTo(after));
+				Assert.That(() => actual.ToReadOnly(), Throws.Nothing);
+			}
+
+			{ // tracked root array: the context records the patch on the root
+				var ctx = new FakeMutableContext() { Logged = true };
+				var root = ctx.FromJson(before);
+				root.ApplyPatch(patch);
+				Assert.That(root.ToJsonValue(), IsJson.EqualTo(after));
+				Assert.That(ctx.Changes, Is.Not.Empty);
+				Assert.That(Replay(before, ctx), IsJson.EqualTo(after));
+			}
+
+			{ // tracked array inside an object, patched through the patch of its parent
+				var ctx = new FakeMutableContext() { Logged = true };
+				var doc = JsonObject.ReadOnly.Create([ ("id", "x"), ("items", before) ]);
+				var root = ctx.FromJson(doc);
+				root.ApplyPatch(JsonObject.Create([ ("items", patch) ]));
+				Assert.That(root["items"].ToJsonValue(), IsJson.EqualTo(after));
+				Assert.That(root["id"].ToJsonValue(), IsJson.EqualTo("x"));
+				Assert.That(Replay(doc, ctx)["items"], IsJson.EqualTo(after));
+			}
+
+			// replays the recorded changes on a copy of the original value, the way a remote reader applies them
+			static JsonValue Replay(JsonValue original, FakeMutableContext ctx)
+			{
+				var result = original.ToMutable();
+				foreach (var (op, path, arg) in ctx.Changes)
+				{
+					Assert.That(op, Is.EqualTo("patch").Or.EqualTo("update"), $"unexpected {op} at {path}");
+					Assert.That(arg, Is.Not.Null);
+					if (path.IsEmpty())
+					{
+						result = op == "patch" && arg is JsonObject p && result is JsonArray arr
+							? ApplyArrayPatch(arr, p)
+							: arg!.ToMutable();
+						continue;
+					}
+					Assert.That(path.TryGetLastKey(out var key), Is.True, $"path {path}");
+					var obj = (JsonObject) result;
+					obj[key.ToString()] = op == "patch" && arg is JsonObject q && obj[key.ToString()] is JsonArray child
+						? ApplyArrayPatch(child, q)
+						: arg!.ToMutable();
+				}
+				return result;
+			}
+
+			static JsonArray ApplyArrayPatch(JsonArray array, JsonObject p)
+			{
+				var copy = array.ToMutable();
+				copy.ApplyPatch(p);
+				return copy;
+			}
+		}
+
 #if NET7_0_OR_GREATER // JsonWritableProxyArray<T> needs static abstract members in interfaces, same guard as the type itself
 		[Test]
 		public void Test_JsonWritableProxyArray_Count()
