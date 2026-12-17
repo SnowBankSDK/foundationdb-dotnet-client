@@ -5377,6 +5377,36 @@ namespace SnowBank.Data.Json.Tests
 		}
 
 		[Test]
+		public void Test_JsonArray_Patch_Appends_Null_Items()
+		{
+			// the patch omits a new item that is null, and the patched array must still hold JsonNull there
+			var before = JsonArray.Create(1, 2);
+			var after = JsonArray.Create(1, 2, null, 4, null);
+
+			var patch = before.ComputePatch(after);
+			Log($"patch : {patch}");
+			Assert.That(patch, Is.InstanceOf<JsonObject>());
+
+			var patched = before.Copy();
+			patched.ApplyPatch((JsonObject) patch);
+			Log($"merged: {patched}");
+
+			Assert.That(patched, Has.Count.EqualTo(5));
+			Assert.That(() => patched.ToReadOnly(), Throws.Nothing);
+			Assert.That(patched[2], Is.SameAs(JsonNull.Null));
+			Assert.That(patched[4], Is.SameAs(JsonNull.Null));
+			Assert.That(patched, IsJson.EqualTo(after));
+
+			// the same holds for a nested array, and for a read-only array copied before the patch
+			var doc = JsonObject.Create([ ("Items", JsonArray.Create("a")) ]).ToReadOnly();
+			var docAfter = JsonObject.Create([ ("Items", JsonArray.Create("a", null)) ]);
+			var docPatch = doc.ComputePatch(docAfter);
+			var docPatched = doc.ToMutable();
+			docPatched.ApplyPatch(docPatch);
+			Assert.That(docPatched.ToReadOnly(), IsJson.EqualTo(docAfter));
+		}
+
+		[Test]
 		public void Test_JsonObject_GetOrCreateArray()
 		{
 			var root = JsonObject.Create();
