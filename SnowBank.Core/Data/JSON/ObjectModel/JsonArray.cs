@@ -4582,6 +4582,8 @@ namespace SnowBank.Data.Json
 			if (newSize > size)
 			{
 				ResizeBuffer(newSize);
+				// a patch omits the new items that are null, so every new slot starts as JsonNull.Null
+				m_items.AsSpan(size, newSize - size).Fill(JsonNull.Null);
 			}
 			var items = m_items;
 
