@@ -3676,8 +3676,8 @@ namespace SnowBank.Data.Json
 						patch[kv.Key] = value;
 					}
 				}
-				else if (!p.Equals(kv.Value))
-				{ // update/patch
+				else if (!p.StrictEquals(kv.Value))
+				{ // update/patch (a loose comparison would match 1 with true, and drop the change)
 					switch (p, kv.Value)
 					{
 						case (JsonObject a, JsonObject b):
@@ -3710,8 +3710,8 @@ namespace SnowBank.Data.Json
 			}
 
 			if (readOnly)
-			{
-				patch.FreezeUnsafe();
+			{ // an empty patch freezes into a different instance
+				patch = patch.FreezeUnsafe();
 			}
 
 			return patch;

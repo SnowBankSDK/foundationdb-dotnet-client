@@ -1127,15 +1127,20 @@ namespace SnowBank.Data.Json
 		/// <summary>Applies a patch to the current node which is known to be an Object</summary>
 		private void ApplyPatchToObject(JsonObject patch, bool deepCopy)
 		{
-			RealizeObjectIfRequired();
+			var self = RealizeObjectIfRequired();
 
 			foreach (var kv in patch)
 			{
 				switch (kv.Value)
 				{
-					case JsonObject b:
-					{ // merge two objects together
+					case JsonObject b when self.TryGetValue(kv.Key, out var current) && (current is JsonObject || (current is JsonArray && b.ContainsKey("__patch"))):
+					{ // merge two objects together, or patch an array
 						this[kv.Key].ApplyPatch(b, deepCopy);
+						break;
+					}
+					case JsonObject b:
+					{ // an object replaces any other value, as in JsonObject.ApplyPatch
+						Set(kv.Key, deepCopy ? b.Copy() : b);
 						break;
 					}
 					case JsonNull:

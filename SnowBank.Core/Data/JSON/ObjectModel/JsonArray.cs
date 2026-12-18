@@ -4514,8 +4514,8 @@ namespace SnowBank.Data.Json
 				var left = i < size ? items[i] : JsonNull.Missing;
 				var right = after[i];
 
-				// skip items that are identical
-				if (left.Equals(right)) continue;
+				// skip items that are identical (a loose comparison would match 1 with true, and drop the change)
+				if (left.StrictEquals(right) || (left is JsonNull && right is JsonNull)) continue;
 
 				// changed value
 				switch (left, right)
