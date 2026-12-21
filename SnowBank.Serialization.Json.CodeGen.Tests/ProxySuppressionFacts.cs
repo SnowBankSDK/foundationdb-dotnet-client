@@ -299,7 +299,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 
 			var (_, diagnostics) = GeneratorProbeHarness.RunGenerator((CSharpCompilation) compilation);
 
-			Assert.That(Reported(diagnostics), Is.Empty, "<NoWarn> is a compilation option and needs no tree; it worked before the fix and must keep working");
+			Assert.That(Reported(diagnostics), Is.Empty, "<NoWarn> is a compilation option, and applies to a diagnostic with or without a syntax tree");
 		}
 
 	}

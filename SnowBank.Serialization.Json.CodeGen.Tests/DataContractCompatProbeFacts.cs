@@ -32,10 +32,6 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 
 	#region Probe types...
 
-	// note: a [DataContract] DTO cannot be registered here: the generator rejects it at build time (error
-	// CJSON0014, the interim constraint until generated containers learn the DataContract contract model),
-	// pinned by DataContractRegistrationDiagnosticFacts through the in-process harness
-
 	public sealed record ProbeDictDto
 	{
 		public Dictionary<string, int>? Counts { get; set; }
@@ -120,7 +116,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 
 	#endregion
 
-	/// <summary>Probes the DCJS-era output shapes that the SOURCE-GENERATED path shares with the reflection path (a [DataContract] type itself cannot be registered: CJSON0014)</summary>
+	/// <summary>Probes the DCJS-era output shapes that the SOURCE-GENERATED path shares with the reflection path</summary>
 	[TestFixture]
 	[Category("Core-SDK")]
 	[Category("Core-JSON")]
@@ -164,7 +160,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				Throws.InstanceOf<JsonBindingException>(), "an unrecognizable pair object must fail through the generated path as well");
 		}
 
-		#region The three-way acceptance gate: generated vs reflection vs live DCJS...
+		#region Generated output vs reflection output vs DataContractJsonSerializer...
 
 		private static string DcjsSerialize<T>(T dto)
 		{
@@ -204,7 +200,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			var reflection = CrystalJson.Serialize(dto, CrystalJsonSettings.JsonCompact);
 			var dcjs = DcjsSerialize(dto);
 
-			// the bar: same membership, same names, same values as the runtime path, which is what CJSON0014 existed to protect
+			// same membership, same names and same values as the reflection path
 			AssertSameMembers(generated, reflection, "generated vs the reflection path");
 
 			// ORDER is deliberately excluded from that comparison, and the divergence is pre-existing rather than new:

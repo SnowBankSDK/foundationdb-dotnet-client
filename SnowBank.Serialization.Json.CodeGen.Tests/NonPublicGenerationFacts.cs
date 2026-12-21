@@ -27,6 +27,7 @@
 namespace SnowBank.Serialization.Json.CodeGen.Tests
 {
 	using System.IO;
+	using System.Reflection;
 	using Microsoft.CodeAnalysis;
 	using Microsoft.CodeAnalysis.CSharp;
 
@@ -140,17 +141,15 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			Assert.That(diagnostics.Where(static d => d.Id == "CJSON0012"), Is.Empty, "an explicit signal pins the intent on both paths: nothing to nudge");
 		}
 
+#if CORE_NETSTANDARD_ENABLED
+
 		[Test]
 		public void Test_Downlevel_Targets_Fall_Back_To_Reflection_Accessors()
 		{
-			// a netstandard2.0 compilation has no [UnsafeAccessor]: the generator must emit the reflection
-			// flavor instead of rejecting (CJ3-6). Since Q9, the proxy surface (ToReadOnly/ToMutable, the
-			// ReadOnly/Writable proxy types) is gated off by SupportsJsonProxies when the consumer cannot
-			// see it, which is exactly the case here (the lite netstandard2.0 build of SnowBank.Core has no
-			// proxy interfaces): so the FULL generated output is expected to compile clean against the lite
-			// reference set, not just the reflection-accessor flavor selection pinned below.
-			var references = TryBuildNetStandard20References();
-			Assume.That(references, Is.Not.Null, "needs the netstandard2.0 reference pack in the nuget cache AND a SnowBank.Core netstandard2.0 build in artifacts (run the lite-target gate first)");
+			// a netstandard2.0 compilation has no [UnsafeAccessor], so the generated thunks use reflection accessors.
+			// The netstandard2.0 build of SnowBank.Core has no proxy interfaces either, so no proxy is generated
+			// (SupportsJsonProxies), and the whole generated output compiles against that build.
+			var references = GetNetStandard20References();
 
 			var parseOptions = new CSharpParseOptions(LanguageVersion.Latest);
 			var compilation = CSharpCompilation.Create(
@@ -158,6 +157,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				syntaxTrees:
 				[
 					CSharpSyntaxTree.ParseText(IncludeProbe, parseOptions),
+					CSharpSyntaxTree.ParseText(StructProbe, parseOptions),
 					// netstandard2.0 has no System.Text.Json: consumers declare the attribute lookalike, matched by name
 					CSharpSyntaxTree.ParseText("""
 						namespace System.Text.Json.Serialization
@@ -173,22 +173,65 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
 
 			var (output, diagnostics) = GeneratorProbeHarness.RunGenerator(compilation);
-			Assert.That(diagnostics.Where(static d => d.Severity >= DiagnosticSeverity.Warning), Is.Empty, "the downlevel flavor is a fallback, never a rejection (CJ3-6)");
+			Assert.That(diagnostics.Where(static d => d.Severity >= DiagnosticSeverity.Warning), Is.Empty, "the reflection accessors are a supported form, with no diagnostic");
 
-			var generated = string.Join("\n", output.SyntaxTrees.Skip(2).Select(static t => t.ToString()));
+			var generated = string.Join("\n", output.SyntaxTrees.Skip(3).Select(static t => t.ToString()));
 			Assert.That(generated, Does.Contain("TypeMapper"), "the generator must have produced the container code");
 			Assert.That(generated, Does.Contain("BindingFlags"), "no [UnsafeAccessor] in the core library: the thunks use reflection accessors");
-			Assert.That(generated, Does.Not.Contain("UnsafeAccessor"), "the zero-cost flavor must not be emitted where the attribute does not exist");
+			Assert.That(generated, Does.Not.Contain("UnsafeAccessor"), "[UnsafeAccessor] does not exist on this target");
 
-			// the CodeGen-level lite assertion: the FULL generated output (not just the accessor flavor) must
-			// actually compile against the lite netstandard2.0 build, proxy surface excluded
 			var errors = output.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error).ToList();
 			foreach (var diagnostic in errors)
 			{
 				Log(diagnostic.ToString());
 			}
-			Assert.That(errors, Is.Empty, "the full generated output must compile against the lite netstandard2.0 build of SnowBank.Core, with the proxy surface excluded");
+			Assert.That(errors, Is.Empty, "the whole generated output must compile against the netstandard2.0 build of SnowBank.Core");
+
+			// the reflection accessors of a struct work on a boxed copy, which must be written back to the instance
+			using var stream = new MemoryStream();
+			Assert.That(output.Emit(stream).Success, Is.True);
+			var assembly = Assembly.Load(stream.ToArray());
+			var result = (string) assembly.GetType("Probe.StructRunner")!.GetMethod("Run")!.Invoke(null, null)!;
+			Assert.That(result, Is.EqualTo("before:0/;after:4/hush"), "both callbacks, and the setter of the private member, change the instance that is returned");
 		}
+
+		private const string StructProbe = """
+			namespace Probe
+			{
+
+				public struct StructDto
+				{
+					public int Level { get; set; }
+
+					[System.Text.Json.Serialization.JsonInclude]
+					private string? Secret { get; set; }
+
+					public string? GetTrace() => this.Trace;
+
+					private string? Trace;
+
+					[System.Runtime.Serialization.OnDeserializing]
+					private void BeforeRead() => this.Trace = "before:" + this.Level + "/" + this.Secret;
+
+					[System.Runtime.Serialization.OnDeserialized]
+					private void AfterRead() => this.Trace += ";after:" + this.Level + "/" + this.Secret;
+				}
+
+				[SnowBank.Data.Json.CrystalJsonConverter]
+				[SnowBank.Data.CrystalSerializable(typeof(Probe.StructDto))]
+				public static partial class StructConverters
+				{
+				}
+
+				public static class StructRunner
+				{
+					public static string? Run() => StructConverters.StructDto.Deserialize("{ \"Level\": 4, \"Secret\": \"hush\" }").GetTrace();
+				}
+
+			}
+			""";
+
+#endif
 
 		private const string MetadataDtoSource = """
 			namespace Probe
@@ -271,15 +314,15 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			Assert.That(generated, Does.Not.Contain("Secret"), "a fully private member is invisible under the default import and cannot be generated at all");
 		}
 
-		// The Syracuse SDI shape: a [DataContract] DTO whose [DataMember] properties are settable only through
-		// non-public setters (or a no-op setter), plus one genuinely computed get-only member. It lives in a
-		// referenced assembly, so a normal consumer build sees the setters hidden by the default metadata import.
-		private const string SdiShapedDtoSource = """
+		// A [DataContract] DTO whose [DataMember] properties are settable only through non-public setters (or a no-op
+		// setter), plus one computed get-only member. It lives in a referenced assembly, so the default metadata
+		// import of a consumer build hides the setters.
+		private const string HiddenSetterDtoSource = """
 			namespace Probe
 			{
 
 				[System.Runtime.Serialization.DataContract]
-				public sealed class SdiShapedDto
+				public sealed class HiddenSetterDto
 				{
 					[System.Runtime.Serialization.DataMember]
 					public string PublicSet { get; set; } = "";
@@ -301,14 +344,14 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			}
 			""";
 
-		private const string SdiShapedContainerSource = """
+		private const string HiddenSetterContainerSource = """
 			namespace Probe
 			{
 
 				[SnowBank.Data.CrystalConverter]
 				[SnowBank.Data.Xml.CrystalXmlOutput(SnowBank.Data.Xml.CrystalXmlSerializerDefaults.DataContractCompat)]
-				[SnowBank.Data.CrystalSerializable(typeof(Probe.SdiShapedDto))]
-				public static partial class SdiConverters
+				[SnowBank.Data.CrystalSerializable(typeof(Probe.HiddenSetterDto))]
+				public static partial class HiddenSetterConverters
 				{
 				}
 
@@ -319,15 +362,14 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		public void Test_Cross_Assembly_Hidden_Setter_DataMembers_Are_Serialized()
 		{
 			// a [CrystalXmlOutput(DataContract)] container in assembly B enrolling a [DataContract] DTO from
-			// referenced assembly A, whose [DataMember] setters are non-public. Under the default import their
-			// setters are hidden, so before the fix every non-public-setter member (and the computed get-only one)
-			// was rejected with CXML0013. The write-only XML format serializes each from its getter.
-			var dtoReference = GeneratorProbeHarness.CompileToReference(SdiShapedDtoSource, "SdiDtoAssembly");
+			// referenced assembly A, whose [DataMember] setters are non-public. The default import hides these
+			// setters. The XML format is write-only, so each member is serialized from its getter, without CXML0013.
+			var dtoReference = GeneratorProbeHarness.CompileToReference(HiddenSetterDtoSource, "HiddenSetterDtoAssembly");
 
 			var parseOptions = new CSharpParseOptions(LanguageVersion.Latest);
 			var compilation = CSharpCompilation.Create(
-				"SdiConsumerAssembly",
-				syntaxTrees: [ CSharpSyntaxTree.ParseText(SdiShapedContainerSource, parseOptions) ],
+				"HiddenSetterConsumerAssembly",
+				syntaxTrees: [ CSharpSyntaxTree.ParseText(HiddenSetterContainerSource, parseOptions) ],
 				references: [ ..GeneratorProbeHarness.References, dtoReference ],
 				options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
 			var (output, diagnostics) = GeneratorProbeHarness.RunGenerator(compilation);
@@ -349,31 +391,24 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			Assert.That(errors, Is.Empty, "the generated write path reads getters only, so it compiles against the referenced DTO");
 		}
 
-		/// <summary>Builds a netstandard2.0 reference set (the SDK's bundled `ref/netstandard.dll` facade + the lite build of SnowBank.Core and its own dependency closure), or <see langword="null"/> when either is absent</summary>
-		/// <remarks>The whole output directory is referenced, not just <c>SnowBank.Core.dll</c>: its netstandard2.0 build pulls in <c>System.Memory</c>, <c>System.Buffers</c> and <c>System.Runtime.CompilerServices.Unsafe</c> (the BCL polyfill packages), and the generated code (spans, <c>ArrayPool</c>, <c>Unsafe</c>) resolves the same types from those assemblies exactly as a real consumer project would.</remarks>
-		private static IReadOnlyList<MetadataReference>? TryBuildNetStandard20References()
+		/// <summary>Returns the references of a netstandard2.0 consumer: the reference assemblies of netstandard2.0, and the netstandard2.0 build of SnowBank.Core with its dependencies</summary>
+		/// <remarks>The project file of this test project builds SnowBank.Core for netstandard2.0, which also restores the <c>NETStandard.Library</c> package.</remarks>
+		private static List<MetadataReference> GetNetStandard20References()
 		{
-			// the SDK bundles the flattened netstandard2.0 reference facade at sdk/<version>/ref/netstandard.dll;
-			// resolve the dotnet root from the running muxer, and take the highest SDK that carries the facade
-			var muxer = Environment.ProcessPath;
-			if (string.IsNullOrEmpty(muxer)) return null;
-			var sdkRoot = Path.Combine(Path.GetDirectoryName(muxer)!, "sdk");
-			if (!Directory.Exists(sdkRoot)) return null;
-			var facade = Directory.GetDirectories(sdkRoot)
-				.Select(static sdk => Path.Combine(sdk, "ref", "netstandard.dll"))
-				.Where(File.Exists)
-				.OrderByDescending(static x => x, StringComparer.OrdinalIgnoreCase)
-				.FirstOrDefault();
-			if (facade is null) return null;
+			var packageFolders = typeof(NonPublicGenerationFacts).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(static x => x.Key == "NuGetPackageFolders").Value!;
+			var frameworkDir = packageFolders.Split(';')
+				.Select(static folder => Path.Combine(folder, "netstandard.library"))
+				.Where(Directory.Exists)
+				.SelectMany(static folder => Directory.GetDirectories(folder, "2.0.*"))
+				.Select(static dir => Path.Combine(dir, "build", "netstandard2.0", "ref"))
+				.First(Directory.Exists);
 
 			// artifacts/bin/<TestProject>/debug_net10.0 -> artifacts/bin/SnowBank.Core/debug_netstandard2.0
-			var coreDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "SnowBank.Core", "debug_netstandard2.0"));
-			var corePath = Path.Combine(coreDir, "SnowBank.Core.dll");
-			if (!File.Exists(corePath)) return null;
+			var outputDir = new DirectoryInfo(AppContext.BaseDirectory);
+			var coreDir = Path.Combine(outputDir.Parent!.Parent!.FullName, "SnowBank.Core", outputDir.Name.Replace("_net10.0", "_netstandard2.0"));
+			Assert.That(Path.Combine(coreDir, "SnowBank.Core.dll"), Does.Exist);
 
-			var references = new List<MetadataReference> { MetadataReference.CreateFromFile(facade) };
-			references.AddRange(Directory.GetFiles(coreDir, "*.dll").Select(static path => (MetadataReference) MetadataReference.CreateFromFile(path)));
-			return references;
+			return [ ..Directory.GetFiles(frameworkDir, "*.dll").Concat(Directory.GetFiles(coreDir, "*.dll")).Select(static path => MetadataReference.CreateFromFile(path)) ];
 		}
 
 	}

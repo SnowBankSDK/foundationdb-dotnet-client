@@ -240,40 +240,29 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 	{
 
 		[Test]
-		public void Sandbox()
+		public void Test_Polymorphic_Types_Serialize_The_Same_Through_Every_Level()
 		{
 			var dog = new Dog() { Id = Guid.Parse("f512fdd2-c306-4158-9a0a-31d4c0c70f40"), Name = "Fido", LegCount = 4, IsGoodDog = true, };
 			var cat = new Cat() { Id = Guid.Parse("781b6235-f401-41a8-8d18-7a5b51e0465f"), Name = "Felix", LegCount = 4, RemainingLives = 7, };
 			var trex = new TRex() { Id = Guid.Parse("5697637d-cf3a-45a2-b052-a45ce7915e8c"), Name = "Marty", };
-			
-			Log("STJ:");
-			Log(System.Text.Json.JsonSerializer.Serialize(dog, SystemTextJsonGeneratedSerializers.Default.Animal));
-			Log(System.Text.Json.JsonSerializer.Serialize(dog, SystemTextJsonGeneratedSerializers.Default.Mammal));
-			Log(System.Text.Json.JsonSerializer.Serialize(dog, SystemTextJsonGeneratedSerializers.Default.Dog));
-			Log(System.Text.Json.JsonSerializer.Serialize(cat, SystemTextJsonGeneratedSerializers.Default.Animal));
-			Log(System.Text.Json.JsonSerializer.Serialize(cat, SystemTextJsonGeneratedSerializers.Default.Mammal));
-			Log(System.Text.Json.JsonSerializer.Serialize(cat, SystemTextJsonGeneratedSerializers.Default.Cat));
-			Log(System.Text.Json.JsonSerializer.Serialize(trex, SystemTextJsonGeneratedSerializers.Default.Animal));
-			Log(System.Text.Json.JsonSerializer.Serialize(trex, SystemTextJsonGeneratedSerializers.Default.Reptilian));
-			Log(System.Text.Json.JsonSerializer.Serialize(trex, SystemTextJsonGeneratedSerializers.Default.TRex));
-			//
-			Log("CodeGen:");
-			Log(GeneratedConverters.Animal.ToJsonText(dog));
-			Log(GeneratedConverters.Mammal.ToJsonText(dog));
-			Log(GeneratedConverters.Dog.ToJsonText(dog));
-			Log(GeneratedConverters.Animal.ToJsonText(cat));
-			Log(GeneratedConverters.Mammal.ToJsonText(cat));
-			Log(GeneratedConverters.Cat.ToJsonText(cat));
-			Log(GeneratedConverters.Animal.ToJsonText(trex));
-			Log(GeneratedConverters.Reptilian.ToJsonText(trex));
-			Log(GeneratedConverters.TRex.ToJsonText(trex));
 
-			var dog2 = GeneratedConverters.Animal.Deserialize("{ \"$type\": \"dog\", \"id\": \"f512fdd2-c306-4158-9a0a-31d4c0c70f40\", \"name\": \"Fido\", \"legCount\": 4, \"isGoodDog\": true }");
-			Assert.That(dog2, Is.InstanceOf<Dog>().And.EqualTo(dog));
-			var cat2 = GeneratedConverters.Animal.Deserialize("{ \"$type\": \"cat\", \"id\": \"781b6235-f401-41a8-8d18-7a5b51e0465f\", \"name\": \"Felix\", \"legCount\": 4, \"remainingLives\": 7 }");
-			Assert.That(cat2, Is.InstanceOf<Cat>().And.EqualTo(cat));
-			var trex2 = GeneratedConverters.Animal.Deserialize("{ \"$type\": \"trex\", \"id\": \"5697637d-cf3a-45a2-b052-a45ce7915e8c\", \"name\": \"Marty\", }");
-			Assert.That(trex2, Is.InstanceOf<TRex>().And.EqualTo(trex));
+			// the document that System.Text.Json writes for the root type of the hierarchy
+			static void Verify(Animal animal, string discriminator, params string[] actual)
+			{
+				var expected = JsonObject.Parse(System.Text.Json.JsonSerializer.Serialize(animal, SystemTextJsonGeneratedSerializers.Default.Animal));
+				Log($"expected: {expected:C}");
+				Assert.That(expected["$type"], IsJson.EqualTo(discriminator));
+				foreach (var json in actual)
+				{
+					Log($"actual  : {json}");
+					Assert.That(JsonObject.Parse(json), IsJson.EqualTo(expected));
+				}
+				Assert.That(GeneratedConverters.Animal.Deserialize(actual[0]), Is.EqualTo(animal).And.TypeOf(animal.GetType()));
+			}
+
+			Verify(dog, "dog", GeneratedConverters.Animal.ToJsonText(dog), GeneratedConverters.Mammal.ToJsonText(dog), GeneratedConverters.Dog.ToJsonText(dog));
+			Verify(cat, "cat", GeneratedConverters.Animal.ToJsonText(cat), GeneratedConverters.Mammal.ToJsonText(cat), GeneratedConverters.Cat.ToJsonText(cat));
+			Verify(trex, "trex", GeneratedConverters.Animal.ToJsonText(trex), GeneratedConverters.Reptilian.ToJsonText(trex), GeneratedConverters.TRex.ToJsonText(trex));
 		}
 
 		[Test]
@@ -535,12 +524,10 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				Log();
 
 				// byte[]
-				Log("# ToJsonBytes:");
-				var bytes = GeneratedConverters.Person.ToJsonSlice(person);
+				Log("# ToBytes:");
+				var bytes = CrystalJson.ToBytes(person, GeneratedConverters.Person.Default, CrystalJsonSettings.JsonCompact);
 				DumpHexa(bytes);
-				Assert.That(bytes[0], Is.EqualTo('{'));
-				Assert.That(slice[^1], Is.EqualTo('}'));
-				Assert.That(JsonObject.Parse(slice), IsJson.EqualTo(packed));
+				Assert.That(bytes, Is.EqualTo(slice.ToArray()));
 				Log();
 			}
 
@@ -581,12 +568,10 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				Log();
 
 				// byte[]
-				Log("# ToJsonBytes:");
-				var bytes = GeneratedConverters.Person.ToJsonSlice(person);
+				Log("# ToBytes:");
+				var bytes = CrystalJson.ToBytes(person, GeneratedConverters.Person.Default, CrystalJsonSettings.JsonCompact);
 				DumpHexa(bytes);
-				Assert.That(bytes[0], Is.EqualTo('{'));
-				Assert.That(slice[^1], Is.EqualTo('}'));
-				Assert.That(JsonObject.Parse(slice), IsJson.EqualTo(packed));
+				Assert.That(bytes, Is.EqualTo(slice.ToArray()));
 				Log();
 
 			}
@@ -688,6 +673,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			Assert.That(decoded.Type, Is.EqualTo(user.Type));
 			Assert.That(decoded.Metadata, Is.EqualTo(user.Metadata));
 			Assert.That(decoded.Roles, Is.EqualTo(user.Roles));
+			Assert.That(decoded.Items, Is.EqualTo(user.Items));
 			Assert.That(decoded.Devices, Is.EqualTo(user.Devices));
 			Assert.That(decoded.Extras, IsJson.EqualTo(user.Extras));
 
@@ -778,7 +764,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				Assert.That(parsed["id"], IsJson.EqualTo(dog.Id));
 				Assert.That(parsed["name"], IsJson.EqualTo(dog.Name));
 				Assert.That(parsed["legCount"], IsJson.EqualTo(dog.LegCount));
-				Assert.That(parsed["isGoodDog"], IsJson.EqualTo(dog.IsGoodDog)); //REVIEW: enum default as numbers or string ?
+				Assert.That(parsed["isGoodDog"], IsJson.EqualTo(dog.IsGoodDog));
 				Assert.That(parsed["$type"], IsJson.EqualTo("dog"));
 			});
 

@@ -26,8 +26,9 @@
 
 namespace SnowBank.Serialization.Json.CodeGen.Tests
 {
+	using Microsoft.CodeAnalysis;
 
-	/// <summary>Pins the fail-closed guard on author-written converter hooks: a method carrying one of the three reserved names is either called, or rejected with CJSON0024</summary>
+	/// <summary>Converter methods written by the author: a method with one of the three reserved names is either called, or reported with CJSON0024</summary>
 	/// <remarks>A hook that sits unused because of a typo would silently keep the generated member-based conversion, which is the failure this guard exists to prevent, so an unusable shape is an error and never a fallback.</remarks>
 	[TestFixture]
 	[Category("Core-SDK")]
@@ -65,7 +66,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		}
 
 		[Test]
-		public void Test_Well_Formed_Hooks_Are_Accepted()
+		public void Test_Hooks_With_The_Expected_Signature_Have_No_Diagnostic()
 		{
 			var ids = Run("""
 						public static void Serialize(SnowBank.Data.Json.CrystalJsonWriter writer, Probe.Cat? instance) { }
@@ -100,25 +101,31 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			Assert.That(ids, Does.Not.Contain("CJSON0024"), "a non-nullable instance parameter must be accepted");
 		}
 
-		[Test]
-		public void Test_Wrong_Parameter_Order_Is_Rejected()
+		[TestCase("public static void Serialize(Probe.Cat? instance, SnowBank.Data.Json.CrystalJsonWriter writer) { }", "Serialize(", TestName = "Test_A_Hook_With_Another_Signature_Is_An_Error(parameter order)")]
+		[TestCase("public static void Serialize(SnowBank.Data.Json.CrystalJsonWriter writer) { }", "Serialize(", TestName = "Test_A_Hook_With_Another_Signature_Is_An_Error(missing parameter)")]
+		[TestCase("public static void Serialize(SnowBank.Data.Json.CrystalJsonWriter writer, Probe.Cat? instance, int extra) { }", "Serialize(", TestName = "Test_A_Hook_With_Another_Signature_Is_An_Error(extra parameter)")]
+		[TestCase("public static void Serialize(SnowBank.Data.Json.CrystalJsonWriter writer, ref Probe.Cat? instance) { }", "Serialize(", TestName = "Test_A_Hook_With_Another_Signature_Is_An_Error(by reference)")]
+		[TestCase("public static int Serialize(SnowBank.Data.Json.CrystalJsonWriter writer, Probe.Cat? instance) => 0;", "Serialize(", TestName = "Test_A_Hook_With_Another_Signature_Is_An_Error(Serialize with a result)")]
+		[TestCase("public static string Pack(Probe.Cat? instance, SnowBank.Data.Json.CrystalJsonSettings? settings, SnowBank.Data.Json.ICrystalJsonTypeResolver? resolver) => \"\";", "static JsonValue Pack(Cat instance, CrystalJsonSettings? settings, ICrystalJsonTypeResolver? resolver)", TestName = "Test_A_Hook_With_Another_Signature_Is_An_Error(another result type)")]
+		[TestCase("public static void Pack(Probe.Cat? instance, SnowBank.Data.Json.CrystalJsonSettings? settings, SnowBank.Data.Json.ICrystalJsonTypeResolver? resolver) { }", "Pack(", TestName = "Test_A_Hook_With_Another_Signature_Is_An_Error(Pack without a result)")]
+		[TestCase("public static Probe.Cat Unpack<T>(SnowBank.Data.Json.JsonValue value, SnowBank.Data.Json.ICrystalJsonTypeResolver? resolver) => new();", "Unpack(", TestName = "Test_A_Hook_With_Another_Signature_Is_An_Error(generic)")]
+		public void Test_A_Hook_With_Another_Signature_Is_An_Error(string hook, string expectedSignature)
 		{
-			var ids = Run("""
-						public static void Serialize(Probe.Cat? instance, SnowBank.Data.Json.CrystalJsonWriter writer) { }
-			""");
+			var compilation = GeneratorProbeHarness.Compile(Probe(hook));
+			var (_, diagnostics) = GeneratorProbeHarness.RunGenerator(compilation);
+			foreach (var diagnostic in diagnostics) { Log($"generator: {diagnostic}"); }
 
-			Assert.That(ids, Does.Contain("CJSON0024"), "swapped parameters must be rejected, not silently ignored");
+			var error = diagnostics.Single(static d => d.Id == "CJSON0024");
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(error.Severity, Is.EqualTo(DiagnosticSeverity.Error));
+				Assert.That(error.GetMessage(), Does.Contain("Probe.Host.Cat." + hook[(hook.IndexOf('(') is var p ? hook.LastIndexOf(' ', p) + 1 : 0)..p]), "the message has the name of the method");
+				Assert.That(error.GetMessage(), Does.Contain(expectedSignature), "the message has the expected signature");
+				Assert.That(error.Location.SourceTree?.ToString().Substring(error.Location.SourceSpan.Start), Does.StartWith(expectedSignature.Contains(' ') ? "Pack" : expectedSignature[..^1]), "the diagnostic is on the method");
+			}
 		}
 
-		[Test]
-		public void Test_Wrong_Return_Type_Is_Rejected()
-		{
-			var ids = Run("""
-						public static string Pack(Probe.Cat? instance, SnowBank.Data.Json.CrystalJsonSettings? settings, SnowBank.Data.Json.ICrystalJsonTypeResolver? resolver) => "";
-			""");
 
-			Assert.That(ids, Does.Contain("CJSON0024"), "a wrong return type must be rejected");
-		}
 
 		/// <summary>A method one level deeper than the scope is not a hook, and carries none of the reserved names' obligations</summary>
 		/// <remarks>This is also as close as a probe can get to a NON-STATIC hook. The scope is declared <c>static partial</c> by the generator, so an author's part must be static too (CS0262 otherwise) and can hold no instance method: the <c>IsStatic</c> arm of the signature check is unreachable from source, and stays as a guard against a future scope shape.</remarks>
@@ -156,43 +163,8 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			Assert.That(diagnostics.Select(static d => d.Id), Does.Not.Contain("CJSON0024"), "only the scope's own members are hooks");
 		}
 
-		[Test]
-		public void Test_Generic_Hook_Is_Rejected()
-		{
-			var ids = Run("""
-						public static Probe.Cat Unpack<T>(SnowBank.Data.Json.JsonValue value, SnowBank.Data.Json.ICrystalJsonTypeResolver? resolver) => new();
-			""");
 
-			Assert.That(ids, Does.Contain("CJSON0024"), "a generic method cannot be called as a hook");
-		}
 
-		[Test]
-		public void Test_Ref_Parameter_Is_Rejected()
-		{
-			var ids = Run("""
-						public static void Serialize(SnowBank.Data.Json.CrystalJsonWriter writer, ref Probe.Cat? instance) { }
-			""");
-
-			Assert.That(ids, Does.Contain("CJSON0024"), "a by-reference parameter cannot be called as a hook");
-		}
-
-		[Test]
-		public void Test_Rejection_Names_The_Expected_Signature()
-		{
-			var compilation = GeneratorProbeHarness.Compile(Probe("""
-						public static string Pack(Probe.Cat? instance, SnowBank.Data.Json.CrystalJsonSettings? settings, SnowBank.Data.Json.ICrystalJsonTypeResolver? resolver) => "";
-			"""));
-
-			var (_, diagnostics) = GeneratorProbeHarness.RunGenerator(compilation);
-			var message = diagnostics.Single(static d => d.Id == "CJSON0024").GetMessage();
-			Log($"message: {message}");
-
-			using (Assert.EnterMultipleScope())
-			{
-				Assert.That(message, Does.Contain("static JsonValue Pack(Cat instance, CrystalJsonSettings? settings, ICrystalJsonTypeResolver? resolver)"), "the message must name the signature the author has to write");
-				Assert.That(message, Does.Contain("Probe.Host.Cat.Pack"), "the message must name the offending method");
-			}
-		}
 
 		[Test]
 		public void Test_A_Type_Without_A_Scope_Declaration_Has_No_Hooks()

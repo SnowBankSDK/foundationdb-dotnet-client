@@ -221,7 +221,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests.Acme
 
 	}
 
-	/// <summary>The member's enum vocabulary held against a member whose value is a COLLECTION (or a dictionary) of enums</summary>
+	/// <summary>The member's enum attributes, on a member whose value is a COLLECTION (or a dictionary) of enums</summary>
 	public sealed record Route
 	{
 
@@ -264,7 +264,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests.Acme
 
 	}
 
-	/// <summary>The per-member overrides of the null rule, in the JSON vocabulary the XML format reuses as-is</summary>
+	/// <summary>The per-member overrides of the null rule, with the JSON attributes that the XML format reuses as-is</summary>
 	public sealed record Flags
 	{
 
@@ -417,7 +417,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests.Acme
 
 	}
 
-	/// <summary>A polymorphic hierarchy whose DERIVED type declares <c>[OnSerializing]</c>: the Q2 x Q7 interaction under the BASE dispatch switch</summary>
+	/// <summary>A polymorphic hierarchy whose derived type declares <c>[OnSerializing]</c>, reached through the dispatch switch of the base type</summary>
 	/// <remarks>The base dispatch switch is what has to reach the derived type's own body, and that body carries its own lifecycle
 	/// bracket: a dispatch that forwarded to the member without also honoring the bracket would silently drop the callback for
 	/// every instance whose runtime type is a subclass.</remarks>
@@ -822,7 +822,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			string xml = AcmeSerializers.Route.ToXmlText(route);
 			Log($"XML : {xml}");
 
-			// [JsonProperty(EnumFormat = Number)] is MEMBER vocabulary, and the member here is the COLLECTION, not its items:
+			// [JsonProperty(EnumFormat = Number)] is an attribute of the member, and the member here is the COLLECTION, not its items:
 			// an item (or a dictionary value) carries none of it, so it keeps the label form
 			Assert.That(xml, Is.EqualTo("<route><hops><hop>on-foot</hop><hop>Bike</hop></hops><legs><first>Bike</first></legs></route>"));
 		}
@@ -954,7 +954,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		[Test]
 		public void Test_A_Derived_Types_OnSerializing_Callback_Fires_Once_Through_The_Base_Dispatch_Switch()
 		{
-			// Q2 x Q7: the runtime type is the DERIVED Amplifier, reached only through Appliance's base dispatch switch, and
+			// the runtime type is the derived Amplifier, reached only through Appliance's base dispatch switch, and
 			// its own [OnSerializing] callback has to fire from there, exactly once
 			var amplifier = new Amplifier { Model = "A1", Watts = 100 };
 

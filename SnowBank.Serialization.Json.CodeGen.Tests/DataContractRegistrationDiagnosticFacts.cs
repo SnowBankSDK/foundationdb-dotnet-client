@@ -31,9 +31,6 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 
 	/// <summary>Pins that a <c>[DataContract]</c> type IS registered in a generated container, and that the generated converter applies the DataContract contract model rather than the plain-DTO one</summary>
 	/// <remarks>
-	/// <para>This fixture replaces the interim <c>CJSON0014</c> rejection. That diagnostic existed because generated converters
-	/// did not implement the DataContract membership model, so registering such a type would have produced an output that silently
-	/// differed from the reflection path. The model is implemented now, so the rejection is retired and its absence is pinned here.</para>
 	/// <para>The behavioural comparison (generated vs reflection vs the live legacy serializer) lives in
 	/// <see cref="DataContractCompatProbeFacts"/>; this fixture only covers what the BUILD reports.</para>
 	/// </remarks>
@@ -79,7 +76,6 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 					}
 				""");
 			Assert.That(diagnostics.Where(static d => d.Severity >= DiagnosticSeverity.Warning), Is.Empty, "registering a [DataContract] type is supported and reports nothing");
-			Assert.That(diagnostics.Where(static d => d.Id == "CJSON0014"), Is.Empty, "the interim rejection is retired");
 		}
 
 		[Test]
@@ -118,7 +114,6 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 					}
 				""");
 			Assert.That(diagnostics.Where(static d => d.Severity >= DiagnosticSeverity.Warning), Is.Empty, "self-serialization of a [DataContract] type is supported too");
-			Assert.That(diagnostics.Where(static d => d.Id == "CJSON0014"), Is.Empty, "the interim rejection is retired on this route as well");
 		}
 
 		[Test]

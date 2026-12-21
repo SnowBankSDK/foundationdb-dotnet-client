@@ -26,8 +26,9 @@
 
 namespace SnowBank.Serialization.Json.CodeGen.Tests
 {
+	using Microsoft.CodeAnalysis;
 
-	/// <summary>Pins that a registered type the compiler could not resolve is reported cleanly (CJSON0021 on the attribute), instead of surfacing as an internal emitter crash (CJSON0003)</summary>
+	/// <summary>A registered type that the compiler could not resolve is reported on its registration (CJSON0021), and not as an internal error of the generator (CJSON0003)</summary>
 	[TestFixture]
 	[Category("Core-SDK")]
 	[Category("Core-JSON")]
@@ -47,24 +48,21 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			""";
 
 		[Test]
-		public void Test_Unresolved_Registered_Type_Is_Reported_Cleanly()
+		public void Test_Unresolved_Registered_Type_Is_Reported_On_Its_Registration()
 		{
 			var compilation = GeneratorProbeHarness.Compile(ProbeSource);
 
 			var (_, generatorDiagnostics) = GeneratorProbeHarness.RunGenerator(compilation);
 			foreach (var diagnostic in generatorDiagnostics) { Log($"generator: {diagnostic}"); }
 
-			// the clean diagnostic points at the unresolved registration, so the author fixes the real compile error...
-			Assert.That(
-				generatorDiagnostics.Select(static d => d.Id),
-				Does.Contain("CJSON0021"),
-				"an unresolved registered type must be reported cleanly on the attribute");
-
-			// ... and the emitter must not have crashed reporting an internal exception (CJSON0003) instead
-			Assert.That(
-				generatorDiagnostics.Select(static d => d.Id),
-				Does.Not.Contain("CJSON0003"),
-				"the emitter must not crash on an unresolved registered type");
+			Assert.That(generatorDiagnostics.Select(static d => d.Id), Is.EqualTo(new[] { "CJSON0021", "CJSON0002" }), "the container has no other type, and there is no internal error (CJSON0003)");
+			var error = generatorDiagnostics[0];
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(error.Severity, Is.EqualTo(DiagnosticSeverity.Error));
+				Assert.That(error.GetMessage(), Does.Contain("NotAThing").And.Contain("BrokenHost"));
+				Assert.That(error.Location.SourceTree?.ToString().Substring(error.Location.SourceSpan.Start), Does.StartWith("SnowBank.Data.CrystalSerializable(typeof(NotAThing))"));
+			}
 		}
 
 	}

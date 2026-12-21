@@ -478,9 +478,8 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests.AcmeLegacy
 	/// <para>The flag governs how INCOMING JSON names are matched; the XML side is write-only, so it has nothing to act
 	/// on and CXML0001 does not reject the container. This one exists so that claim is executed, not just asserted on the
 	/// parser's metadata: its documents must be the ones <see cref="LegacySerializers"/> writes, character for character.</para>
-	/// <para>The JSON profile is the STANDARD one, with the compat XML format asked for explicitly: this predates
-	/// XW-Q11, which later narrowed CJSON0013 so the DataContractCompat JSON profile itself also tolerates the flag
-	/// alone (see <see cref="LegacyCaseInsensitiveOutputSerializers"/> and <see cref="LegacyCaseInsensitiveDualSerializers"/>).</para>
+	/// <para>The JSON profile is the standard one, with the compat XML format requested explicitly. The flag is also
+	/// allowed next to the DataContractCompat JSON profile (see <see cref="LegacyCaseInsensitiveOutputSerializers"/> and <see cref="LegacyCaseInsensitiveDualSerializers"/>).</para>
 	/// </remarks>
 	// Namespace-free too: its facts compare its documents to the ones LegacySerializers writes, character for character
 	[CrystalConverter]
@@ -492,12 +491,12 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests.AcmeLegacy
 	{
 	}
 
-	/// <summary>The compat OUTPUT itself (not just the derived XML format) declared next to <c>PropertyNameCaseInsensitive</c>, with no XML output at all (XW-Q11)</summary>
+	/// <summary>The compat OUTPUT itself (not just the derived XML format) declared next to <c>PropertyNameCaseInsensitive</c>, with no XML output at all</summary>
 	/// <remarks>
 	/// <para>Strict on output, lenient on input: <c>PropertyNameCaseInsensitive</c> is a READ-side tolerance for
 	/// incoming member names, and changes nothing about what the DataContractCompat format WRITES. CJSON0013 rejects
-	/// a NAMING POLICY next to the profile (that changes the written names, a genuine contradiction), but no longer
-	/// rejects this flag. This container exists so that claim is executed, not just asserted on the parser's
+	/// a NAMING POLICY next to the profile (that changes the written names, a genuine contradiction), but not
+	/// this flag. This container exists so that claim is executed, not just asserted on the parser's
 	/// metadata: its JSON must be the one <see cref="LegacySerializers"/> writes, character for character.</para>
 	/// </remarks>
 	[CrystalJsonConverter(CrystalJsonSerializerDefaults.DataContractCompat, PropertyNameCaseInsensitive = true)]
@@ -507,10 +506,9 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests.AcmeLegacy
 	{
 	}
 
-	/// <summary>The natural dual-format container XW-Q11 unlocks: the compat format, case-insensitive reads, AND its derived XML output, all in one container</summary>
+	/// <summary>One container with the compat format, case-insensitive reads, and the derived XML output</summary>
 	/// <remarks>
-	/// Before XW-Q11 this container was rejected at build time by CJSON0013 (the flag alone, with no naming policy,
-	/// tripped the same trigger as a genuine naming-policy contradiction). Both its JSON and its derived DataContract
+	/// CJSON0013 applies to a naming policy next to the profile, not to this flag. Both the JSON and the derived DataContract
 	/// XML must be byte-identical to <see cref="LegacySerializers"/>, which carries the same types without the flag.
 	/// </remarks>
 	// Namespace-free too, for the same reason: its XML facts compare its documents to the ones LegacySerializers writes
@@ -591,13 +589,13 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 
 		#endregion
 
-		#region PropertyNameCaseInsensitive next to the compat OUTPUT itself (the narrowed CJSON0013, XW-Q11)...
+		#region PropertyNameCaseInsensitive next to the compat output itself...
 
 		[Test]
 		public void Test_Case_Insensitive_Names_Leave_The_Compat_Output_Untouched_On_The_Json_Side()
 		{
-			// the container compiled at all, which is half the claim (CJSON0013 no longer rejects the flag alone
-			// when it is not paired with a naming policy); the other half is that the flag changed nothing about
+			// the container compiled at all, which is half the claim (CJSON0013 is not reported for the flag
+			// when no naming policy is set); the other half is that the flag changed nothing about
 			// what gets written: strict on output, lenient on input
 			var shelf = new Shelf { Label = "novels" };
 			var scalars = new ScalarProbe { TrueBool = true, Decimal = 12.50m, Long = -9007199254740993L, Char = 'A', SpecialChars = "<&>", Uri = new("https://example.org/x") };
@@ -612,8 +610,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		[Test]
 		public void Test_The_Dual_Output_Container_Compiles_And_Matches_Both_Outputs_Byte_For_Byte()
 		{
-			// the natural container from the owner's question: the compat format, PropertyNameCaseInsensitive, AND
-			// its derived XML output, all on one container - rejected before XW-Q11, now compiles with no diagnostic
+			// the compat format, PropertyNameCaseInsensitive and the derived XML output, all on one container
 			var shelf = new Shelf { Label = "novels" };
 			var scalars = new ScalarProbe { TrueBool = true, Decimal = 12.50m, Long = -9007199254740993L, Char = 'A', SpecialChars = "<&>", Uri = new("https://example.org/x") };
 

@@ -11,6 +11,7 @@
 		<Nullable>enable</Nullable>
 		<RootNamespace>SnowBank.Serialization.Json.CodeGen.Tests</RootNamespace>
 		<EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+		<DefineConstants Condition="'$(CoreSdkNetStandardEnabled)' == 'true'">$(DefineConstants);CORE_NETSTANDARD_ENABLED</DefineConstants>
 	</PropertyGroup>
 
 	<Import Project="..\Common\VersionInfo.props" />
@@ -47,6 +48,9 @@
 	<ItemGroup>
 		<ProjectReference Include="..\SnowBank.Testing.Common\SnowBank.Testing.Common.csproj" />
 		<ProjectReference Include="..\SnowBank.Core\SnowBank.Core.csproj" />
+		<AssemblyMetadata Include="NuGetPackageFolders" Value="$(NuGetPackageFolders)" />
+		<!-- only builds the netstandard2.0 SnowBank.Core: NonPublicGenerationFacts compiles generated code against it, from its output folder -->
+		<ProjectReference Include="..\SnowBank.Core\SnowBank.Core.csproj" Condition="'$(CoreSdkNetStandardEnabled)' == 'true'" SetTargetFramework="TargetFramework=netstandard2.0" SkipGetTargetFrameworkProperties="true" ReferenceOutputAssembly="false" Private="false" />
 		<!-- both the analyzer (generates code for THIS project) and a plain reference (the facts instantiate the generator in-process) -->
 		<ProjectReference Include="..\SnowBank.Serialization.Json.CodeGen.Roslyn4.12\SnowBank.Serialization.Json.CodeGen.Roslyn4.12.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="true" />
 	</ItemGroup>

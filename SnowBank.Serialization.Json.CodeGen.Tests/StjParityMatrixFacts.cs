@@ -70,13 +70,17 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		public int Count { get; init; }
 	}
 
-	// note: a [DataContract] DTO cannot appear in this matrix: registering one is rejected at build time (error
-	// CJSON0014, the interim constraint until generated containers learn the DataContract contract model), so
-	// there is no generated output to compare - the STJ-vs-reflection divergence for [DataContract] types stays
-	// pinned by the Core.Tests DCJS parity fixtures, and the rejection by DataContractRegistrationDiagnosticFacts.
-	// A [DataMember] + unconditional [STJ.JsonIgnore] pair cannot be declared here either: rejected at build
-	// time on both paths (error CJSON0008 / a contract-build throw), pinned by IgnoreConflictDiagnosticFacts
-	// and the Core.Tests DataContractCompat facts
+	// note: a [DataMember] next to an unconditional [JsonIgnore] cannot be declared here, since it is a build error (CJSON0008)
+
+	/// <summary>Only the <c>[DataMember]</c> properties are serialized by CrystalJson; System.Text.Json does not read these attributes</summary>
+	[DataContract]
+	public sealed record MxDataContractDto
+	{
+		[DataMember(Name = "id")]
+		public string? Id { get; init; }
+
+		public int NotAMember { get; init; }
+	}
 
 	public sealed record MxStjRenameDto
 	{
@@ -134,7 +138,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		public DayOfWeek Day { get; init; }
 	}
 
-	/// <summary>Rung 2 of the D-21 ladder: ONE converter class valid for BOTH serializers (STJ facet + CrystalJson facets)</summary>
+	/// <summary>One converter class valid for both serializers (STJ facet + CrystalJson facets)</summary>
 	public sealed class MxDualShapeBitConverter : STJ.JsonConverter<bool>, IJsonMemberConverter<bool>
 	{
 		// the CrystalJson facets
@@ -197,6 +201,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 	[CrystalJsonConverter]
 	[CrystalSerializable(typeof(MxIgnoreDto))]
 	[CrystalSerializable(typeof(MxIgnoreConditionsDto))]
+	[CrystalSerializable(typeof(MxDataContractDto))]
 	[CrystalSerializable(typeof(MxStjRenameDto))]
 	[CrystalSerializable(typeof(MxSnowRenameDto))]
 	[CrystalSerializable(typeof(MxNewtonsoftRenameDto))]
@@ -217,14 +222,14 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 
 	#endregion
 
-	/// <summary>The STJ-parity non-regression matrix (D-23): for every attribute of the member-converter wave, pins the System.Text.Json
-	/// oracle output inline (documentation-grade), asserts CrystalJson parity or the explicitly-ruled divergence side by side, and asserts
-	/// the three CrystalJson routes (reflection text, DOM, source-generated) agree byte-for-byte.</summary>
+	/// <summary>Compares CrystalJson with System.Text.Json, one row per attribute: each row states the output of System.Text.Json and the
+	/// output of CrystalJson (equal, or different on purpose), and the three CrystalJson routes (reflection text, DOM, source-generated)
+	/// must produce the same bytes.</summary>
 	/// <remarks>
-	/// <para>Escalation ladder for a type facing BOTH serializers (D-21, amended): (1) attributes coexist cleanly (each serializer
-	/// ignores the other's) - one type; (2) a conflict resolvable with a dual-shape converter - one type; (3) attributes conflict and are
-	/// NOT cleanly ignored - DUPLICATE the type, one DTO per serializer, never contort one type to serve both. Rung-3 pairs are exactly
-	/// the rows below where the STJ oracle THROWS because of an attribute we honor: see <see cref="Test_Rung3_Pairs_Are_Exactly_The_Flagged_Ones"/>.</para>
+	/// <para>A type serialized by both serializers is in one of three cases, called rungs below: (1) each serializer ignores the attributes
+	/// of the other, and one type is enough; (2) one converter class valid for both serializers resolves the conflict, and one type is
+	/// enough; (3) System.Text.Json throws because of a CrystalJson attribute, and each serializer needs its own type. The rows of the
+	/// third case are listed in <see cref="Test_Rung3_Pairs_Are_Exactly_The_Flagged_Ones"/>.</para>
 	/// </remarks>
 	[TestFixture]
 	[Category("Core-SDK")]
@@ -237,13 +242,13 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			public required string Id { get; init; }
 			/// <summary>The output System.Text.Json produces for this DTO (the oracle), or <see langword="null"/> when STJ throws (see <see cref="StjThrows"/>)</summary>
 			public string? StjOutput { get; init; }
-			/// <summary>The output CrystalJson produces (reflection text and DOM routes); equal to <see cref="StjOutput"/> for parity rows, deliberately different for ruled divergences</summary>
+			/// <summary>The output CrystalJson produces (reflection text and DOM routes); equal to <see cref="StjOutput"/> for parity rows, different for the rows where the two serializers differ on purpose</summary>
 			public required string CjOutput { get; init; }
-			/// <summary>The output the source-generated converter produces, when it deliberately differs from <see cref="CjOutput"/> (documented path divergences); otherwise it must equal <see cref="CjOutput"/></summary>
-			public string? CjGeneratedOutput { get; init; }
+			/// <summary>The two serializers write different documents for this DTO, on purpose</summary>
+			public bool Differs { get; init; }
 			/// <summary>STJ cannot serialize this DTO at all (a rung-3 pair, or an STJ limitation)</summary>
 			public bool StjThrows { get; init; }
-			/// <summary>Rung 3 of the D-21 ladder: our attribute poisons the type for STJ; such a type must be duplicated per serializer</summary>
+			/// <summary>Rung 3: System.Text.Json throws on this type because of a CrystalJson attribute, so each serializer needs its own type</summary>
 			public bool Rung3 { get; init; }
 			public required Func<string> RunStj { get; init; }
 			public required Func<string> RunCjText { get; init; }
@@ -251,6 +256,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			public required Func<string> RunCjGenerated { get; init; }
 			public (string Output, object Expected)[] Reads { get; init; } = [ ];
 			public required Func<string, object> Bind { get; init; }
+			public required Func<string, object> BindGenerated { get; init; }
 
 			public override string ToString() => this.Id;
 		}
@@ -261,7 +267,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			IJsonConverter<T> generated,
 			string? stjOutput,
 			string cjOutput,
-			string? cjGeneratedOutput = null,
+			bool differs = false,
 			CrystalJsonSettings? cjSettings = null,
 			System.Text.Json.JsonSerializerOptions? stjOptions = null,
 			bool stjThrows = false,
@@ -275,7 +281,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				Id = id,
 				StjOutput = stjOutput,
 				CjOutput = cjOutput,
-				CjGeneratedOutput = cjGeneratedOutput,
+				Differs = differs,
 				StjThrows = stjThrows,
 				Rung3 = rung3,
 				RunStj = () => System.Text.Json.JsonSerializer.Serialize(dto, stjOptions),
@@ -284,6 +290,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				RunCjGenerated = () => CrystalJson.Serialize(dto, generated, cj),
 				Reads = reads,
 				Bind = output => CrystalJson.Deserialize<T>(output)!,
+				BindGenerated = output => generated.Unpack(JsonValue.Parse(output), null),
 			};
 		}
 
@@ -308,7 +315,8 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				dto: new MxNewtonsoftIgnoreDto { Hidden = "boo", Kept = 1 },
 				generated: ParityHost.MxNewtonsoftIgnoreDto.Default,
 				stjOutput: """{"Hidden":"boo","Kept":1}""",
-				cjOutput: """{"Kept":1}""");
+				cjOutput: """{"Kept":1}""",
+				differs: true);
 
 			yield return Case(
 				id: "jsonignore-conditions",
@@ -317,15 +325,17 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				stjOutput: """{"Pinned":0}""",
 				cjOutput: """{"Pinned":0}""");
 
-			// (the former "datamember-plus-jsonignore" row is gone: that pair is now rejected at build time on
-			// both paths - a ruled divergence from STJ, which silently lets [JsonIgnore] win)
+			// ---- DataContract ----
 
-			// ---- DataContract interplay ----
-			// STJ does not know DataContract (all public members, C# names); CrystalJson reflection honors the
-			// [DataMember] opt-in and rename; and the source generator rejects a registered [DataContract] type at
-			// build time (CJSON0014, the interim constraint - the former matrix divergence D1 is no longer
-			// reachable), so there is no generated output to compare here: a legacy [DataContract] DTO stays on the
-			// reflection path until it is modernized, and the rejection is pinned by DataContractRegistrationDiagnosticFacts.
+			// System.Text.Json writes every public member under its C# name; both CrystalJson paths apply the [DataMember] opt-in and rename
+			yield return Case(
+				id: "datacontract-optin-and-rename",
+				dto: new MxDataContractDto { Id = "X", NotAMember = 1 },
+				generated: ParityHost.MxDataContractDto.Default,
+				stjOutput: """{"Id":"X","NotAMember":1}""",
+				cjOutput: """{"id":"X"}""",
+				differs: true,
+				reads: [ ("""{"id":"X","NotAMember":1}""", new MxDataContractDto { Id = "X" }) ]);
 
 			// ---- renames ----
 
@@ -342,7 +352,8 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				dto: new MxSnowRenameDto { Original = "X" },
 				generated: ParityHost.MxSnowRenameDto.Default,
 				stjOutput: """{"Original":"X"}""",
-				cjOutput: """{"sb_name":"X"}""");
+				cjOutput: """{"sb_name":"X"}""",
+				differs: true);
 
 			// a member carrying ONLY a Newtonsoft [JsonProperty] name: the reflection path honors it as a naming
 			// fallback, and the generated converter must agree (STJ ignores the foreign attribute and emits the raw name)
@@ -351,9 +362,10 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				dto: new MxNewtonsoftRenameDto { Original = "X" },
 				generated: ParityHost.MxNewtonsoftRenameDto.Default,
 				stjOutput: """{"Original":"X"}""",
-				cjOutput: """{"nj_name":"X"}""");
+				cjOutput: """{"nj_name":"X"}""",
+				differs: true);
 
-			// ---- enums (D-19: strings by default, deliberately diverging from STJ's numeric default) ----
+			// ---- enums (strings by default, where STJ writes numbers) ----
 
 			yield return Case(
 				id: "enum-default",
@@ -361,6 +373,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				generated: ParityHost.MxEnumDto.Default,
 				stjOutput: """{"Day":5}""",
 				cjOutput: """{"Day":"Friday"}""",
+				differs: true,
 				reads: [ ("""{"Day":5}""", new MxEnumDto { Day = DayOfWeek.Friday }), ("""{"Day":"Friday"}""", new MxEnumDto { Day = DayOfWeek.Friday }), ("""{"Day":"friday"}""", new MxEnumDto { Day = DayOfWeek.Friday }), ("""{"Day":"5"}""", new MxEnumDto { Day = DayOfWeek.Friday }) ]);
 
 			yield return Case(
@@ -398,13 +411,14 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				stjOptions: StjEnumStrings(),
 				reads: [ ("""{"Kind":"C"}""", new MxStjTokenDto { Kind = MxStjTokenKind.Paper }), ("""{"Kind":"Paper"}""", new MxStjTokenDto { Kind = MxStjTokenKind.Paper }), ("""{"Kind":0}""", new MxStjTokenDto { Kind = MxStjTokenKind.Paper }) ]);
 
-			// enum tokens, DataContract spelling: STJ does not read [EnumMember], CrystalJson does (D-4)
+			// enum tokens, DataContract spelling: STJ does not read [EnumMember], CrystalJson does
 			yield return Case(
 				id: "enum-token-enummember-spelling",
 				dto: new MxEmTokenDto { Kind = ProbeCourierKind.Paper },
 				generated: ParityHost.MxEmTokenDto.Default,
 				stjOutput: """{"Kind":"Paper"}""",
 				cjOutput: """{"Kind":"C"}""",
+				differs: true,
 				stjOptions: StjEnumStrings(),
 				reads: [ ("""{"Kind":"C"}""", new MxEmTokenDto { Kind = ProbeCourierKind.Paper }), ("""{"Kind":"Paper"}""", new MxEmTokenDto { Kind = ProbeCourierKind.Paper }) ]);
 
@@ -416,7 +430,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				stjOutput: """{"Day":5}""",
 				cjOutput: """{"Day":5}""");
 
-			// ---- converters and the D-21 ladder ----
+			// ---- converters (rungs 1 to 3) ----
 
 			// rung 2: ONE dual-shape converter class, valid for both serializers, same output
 			yield return Case(
@@ -445,6 +459,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				generated: ParityHost.MxNativeDto.Default,
 				stjOutput: """{"Flag":true}""",
 				cjOutput: """{"Flag":"1"}""",
+				differs: true,
 				reads: [ ("""{"Flag":"1"}""", new MxNativeDto { Flag = true }), ("""{"Flag":true}""", new MxNativeDto { Flag = true }) ]);
 
 			yield return Case(
@@ -453,6 +468,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				generated: ParityHost.MxBoolLiteralsDto.Default,
 				stjOutput: """{"Flag":true}""",
 				cjOutput: """{"Flag":"1"}""",
+				differs: true,
 				reads: [ ("""{"Flag":"1"}""", new MxBoolLiteralsDto { Flag = true }), ("""{"Flag":true}""", new MxBoolLiteralsDto { Flag = true }) ]);
 
 			// ---- naming policy ----
@@ -473,7 +489,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			// (a) the System.Text.Json oracle: what STJ does with the same DTO, pinned inline
 			if (pc.StjThrows)
 			{
-				Assert.That(() => pc.RunStj(), Throws.InstanceOf<Exception>(), $"[{pc.Id}] STJ is expected to REJECT this type (rung 3 when caused by an attribute we honor)");
+				Assert.That(() => pc.RunStj(), Throws.InvalidOperationException, $"[{pc.Id}] System.Text.Json does not support this type");
 			}
 			else
 			{
@@ -482,33 +498,34 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		}
 
 		[TestCaseSource(nameof(Cases))]
-		public void Test_CrystalJson_Parity_Or_Ruled_Divergence(ParityCase pc)
+		public void Test_CrystalJson_Output_Is_The_Stated_One(ParityCase pc)
 		{
-			// (b) CrystalJson output equals the STJ oracle, or the explicitly-pinned ruled divergence
-			var actual = pc.RunCjText();
-			Assert.That(actual, Is.EqualTo(pc.CjOutput), $"[{pc.Id}] CrystalJson output");
-			if (!pc.StjThrows && pc.CjOutput != pc.StjOutput)
+			// (b) CrystalJson output equals the STJ oracle, except on the rows that declare a difference
+			Assert.That(pc.RunCjText(), Is.EqualTo(pc.CjOutput), $"[{pc.Id}] CrystalJson output");
+			if (!pc.StjThrows)
 			{
-				// divergence rows: the difference must be deliberate; this assert just keeps the side-by-side honest
-				Assert.That(pc.StjOutput, Is.Not.Null.And.Not.EqualTo(pc.CjOutput), $"[{pc.Id}] this row claims a ruled divergence");
+				Assert.That(pc.CjOutput != pc.StjOutput, Is.EqualTo(pc.Differs), $"[{pc.Id}] a row whose two outputs differ must say so");
 			}
 		}
 
 		[TestCaseSource(nameof(Cases))]
 		public void Test_Cross_Route_Agreement(ParityCase pc)
 		{
-			// (c) the three CrystalJson routes agree byte-for-byte (or pin their own documented divergence)
+			// (c) the three CrystalJson routes agree byte-for-byte
 			Assert.That(pc.RunCjDom(), Is.EqualTo(pc.CjOutput), $"[{pc.Id}] the DOM route must agree with the text route");
-			Assert.That(pc.RunCjGenerated(), Is.EqualTo(pc.CjGeneratedOutput ?? pc.CjOutput), $"[{pc.Id}] the generated route must agree (or match its own documented divergence)");
+			Assert.That(pc.RunCjGenerated(), Is.EqualTo(pc.CjOutput), $"[{pc.Id}] the generated route must agree with the text route");
 		}
 
-		[TestCaseSource(nameof(Cases))]
+		public static IEnumerable<ParityCase> CasesWithReads() => Cases().Where(static c => c.Reads.Length > 0);
+
+		[TestCaseSource(nameof(CasesWithReads))]
 		public void Test_Tolerant_Reads(ParityCase pc)
 		{
-			// where reads are tolerant, BOTH the STJ-shaped output and ours bind to the same value
+			// the output of either serializer binds to the same value, on both CrystalJson paths
 			foreach (var (output, expected) in pc.Reads)
 			{
-				Assert.That(pc.Bind(output), Is.EqualTo(expected), $"[{pc.Id}] reading {output}");
+				Assert.That(pc.Bind(output), Is.EqualTo(expected), $"[{pc.Id}] reading {output} by reflection");
+				Assert.That(pc.BindGenerated(output), Is.EqualTo(expected), $"[{pc.Id}] reading {output} with the generated converter");
 			}
 		}
 

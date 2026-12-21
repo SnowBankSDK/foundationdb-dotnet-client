@@ -26,8 +26,9 @@
 
 namespace SnowBank.Serialization.Json.CodeGen.Tests
 {
+	using Microsoft.CodeAnalysis;
 
-	/// <summary>Pins that an registration resolving to a static class is rejected (CJSON0026), instead of generating a converter whose every signature names a type that cannot appear in one</summary>
+	/// <summary>A registration that resolves to a static class is an error (CJSON0026), because a static class cannot be the type of a parameter or of a result in a converter</summary>
 	/// <remarks>The case that reaches this in practice: a per-type scope is named after the type it serves, so once an author declares their hook part, an unqualified <c>typeof(Cat)</c> inside the container binds to the SCOPE rather than to the serialized type.</remarks>
 	[TestFixture]
 	[Category("Core-SDK")]
@@ -78,38 +79,24 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			""";
 
 		[Test]
-		public void Test_Registration_Shadowed_By_The_Scope_Is_Rejected()
+		public void Test_Registration_Shadowed_By_The_Scope_Is_An_Error()
 		{
 			var compilation = GeneratorProbeHarness.Compile(ShadowedSource);
 
 			var (_, diagnostics) = GeneratorProbeHarness.RunGenerator(compilation);
 			foreach (var diagnostic in diagnostics) { Log($"generator: {diagnostic}"); }
 
-			Assert.That(
-				diagnostics.Select(static d => d.Id),
-				Does.Contain("CJSON0026"),
-				"an registration that resolved to the generated scope must be rejected, not turned into a converter for a static class");
-		}
-
-		[Test]
-		public void Test_Rejection_Names_The_Qualification_Remedy()
-		{
-			var compilation = GeneratorProbeHarness.Compile(ShadowedSource);
-
-			var (_, diagnostics) = GeneratorProbeHarness.RunGenerator(compilation);
-			var message = diagnostics.Single(static d => d.Id == "CJSON0026").GetMessage();
-			Log($"message: {message}");
-
+			var error = diagnostics.Single(static d => d.Id == "CJSON0026");
 			using (Assert.EnterMultipleScope())
 			{
-				Assert.That(message, Does.Contain("Probe.Host.Cat"), "the message must name what the registration actually resolved to");
-				Assert.That(message, Does.Contain("static class"), "the message must state why it cannot be serialized");
-				Assert.That(message, Does.Contain("qualified"), "the message must name the remedy, since the one-word cause is invisible in the resulting compiler errors");
+				Assert.That(error.Severity, Is.EqualTo(DiagnosticSeverity.Error));
+				Assert.That(error.GetMessage(), Does.Contain("Probe.Host.Cat").And.Contain("static class").And.Contain("qualified"), "the message has the resolved type, the cause and the fix");
+				Assert.That(error.Location.SourceTree?.ToString().Substring(error.Location.SourceSpan.Start), Does.StartWith("SnowBank.Data.CrystalSerializable(typeof(Cat))"));
 			}
 		}
 
 		[Test]
-		public void Test_The_Rejected_Type_Generates_Nothing()
+		public void Test_A_Static_Class_Has_No_Generated_Converter()
 		{
 			var compilation = GeneratorProbeHarness.Compile(ShadowedSource);
 
@@ -119,11 +106,11 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			Assert.That(
 				containers.TryGetValue("Host", out var metadata) ? metadata.IncludedTypes.Select(static t => t.Name).ToArray() : [ ],
 				Does.Not.Contain("Cat"),
-				"a rejected registration must not reach the emitter");
+				"a static class must not reach the emitter");
 		}
 
 		[Test]
-		public void Test_A_Qualified_Registration_Is_Accepted()
+		public void Test_A_Qualified_Registration_Has_No_Diagnostic()
 		{
 			var compilation = GeneratorProbeHarness.Compile(QualifiedSource);
 
@@ -131,9 +118,9 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			foreach (var diagnostic in diagnostics) { Log($"generator: {diagnostic}"); }
 
 			Assert.That(
-				diagnostics.Select(static d => d.Id),
-				Does.Not.Contain("CJSON0026"),
-				"the documented remedy must produce no diagnostic");
+				diagnostics.Select(static d => d.Id).Except([ "CJSON0025" ]),
+				Is.Empty,
+				"the only diagnostic is about the proxies, which a type with its own Serialize method does not have");
 		}
 
 	}

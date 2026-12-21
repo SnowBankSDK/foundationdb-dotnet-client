@@ -29,7 +29,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 	using System.Collections.Immutable;
 	using Microsoft.CodeAnalysis;
 
-	/// <summary>Pins how the generator reads the MEMBER-level XML vocabulary: <c>[XmlProperty]</c> (including the <c>@</c> name sugar), the DCS ordering and default-emission flags of <c>[DataMember]</c>, the data contract's own name values, and the member-level rejections (<c>CXML0003</c> to <c>CXML0009</c>)</summary>
+	/// <summary>Pins how the generator reads the XML attributes of a member: <c>[XmlProperty]</c> (including the <c>@</c> name sugar), the DCS ordering and default-emission flags of <c>[DataMember]</c>, the data contract's own name values, and the member-level rejections (<c>CXML0003</c> to <c>CXML0009</c>)</summary>
 	/// <remarks>Parsing, plus the two shapes whose rejection is only visible in what the emitter does NOT write: every assertion reads the metadata the parser resolved (through the driver's tracked steps), the diagnostics it reported, or the emitted source itself.</remarks>
 	[TestFixture]
 	[Category("Core-SDK")]
@@ -51,7 +51,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				[SnowBank.Data.Xml.CrystalXmlOutput]
 			""";
 
-		/// <summary>The container attributes of a probe that produces NO XML at all (where the whole XML vocabulary must stay inert)</summary>
+		/// <summary>The container attributes of a probe that produces NO XML at all (where every XML attribute must stay inert)</summary>
 		private const string JsonOnlyContainer = """
 				[SnowBank.Data.Json.CrystalJsonConverter]
 			""";
@@ -298,7 +298,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		[Test]
 		public void Test_A_DictionaryFormat_On_A_Self_Writing_Member_Is_Reported_As_Inert()
 		{
-			// same reason, other half of the content vocabulary: the shape of what goes inside the element is the type's
+			// same reason, other half of the content attributes: the shape of what goes inside the element is the type's
 			// business, and a member-level shape cannot reach past its WriteXml
 			AssertInert(
 				Probe("""
@@ -361,7 +361,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		[Test]
 		public void Test_The_Inert_Note_Does_Not_Fire_On_A_Json_Only_Container()
 		{
-			// no XML is produced at all, so the XML vocabulary is inert WHOLESALE, which CXML0002 and the container-level
+			// no XML is produced at all, so every XML attribute is inert, which CXML0002 and the container-level
 			// rules already answer for: repeating it per member would be noise on a shape nobody is being misled by
 			AssertNotReported(
 				Probe(
@@ -389,7 +389,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			using (Assert.EnterMultipleScope())
 			{
 				Assert.That(member.CrystalXmlName, Is.EqualTo("identifier"));
-				Assert.That(member.Name, Is.EqualTo("Id"), "the JSON name is never touched by the XML vocabulary");
+				Assert.That(member.Name, Is.EqualTo("Id"), "the JSON name is never changed by the XML attributes");
 				Assert.That(member.XmlIsAttribute, Is.False, "a plain name projects an element");
 			}
 		}
@@ -452,7 +452,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		[Test]
 		public void Test_A_Member_Without_XmlProperty_Carries_No_Xml_Metadata()
 		{
-			// the whole vocabulary is per-member opt-in: an un-annotated member of an XML container carries nothing,
+			// these attributes are per-member opt-in: an un-annotated member of an XML container carries nothing,
 			// and everything it needs is derived downstream from its JSON name
 			var member = MemberOf(Probe("""
 						public int Id { get; set; }
@@ -933,7 +933,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 
 		#endregion
 
-		#region CXML0004: the member-level XML vocabulary on a DataContract-profile container...
+		#region CXML0004: the XML attributes of a member on a DataContract-profile container...
 
 		[Test]
 		public void Test_At_Sugar_On_A_DataContract_Container_Is_A_Build_Error()
@@ -1499,7 +1499,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		[Test]
 		public void Test_An_Attribute_Projected_Member_With_A_Converter_Is_Not_Reported_On_A_Json_Only_Container()
 		{
-			// no XML format, no XML projection: the whole member-level vocabulary is inert there
+			// no XML format, no XML projection: every XML attribute of a member is inert there
 			AssertNotReported(ConverterProbe(BothFacets, JsonOnlyContainer, AttributeProjection), "CXML0009");
 		}
 
@@ -1601,7 +1601,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		[Test]
 		public void Test_A_CollectionDataContract_Member_On_A_General_Container_Is_Not_Reported()
 		{
-			// the general format never reads that attribute in the first place: its names come from the member vocabulary
+			// the general format never reads that attribute in the first place: its names come from the attributes of the member
 			AssertNotReported(
 				Probe(
 					"""

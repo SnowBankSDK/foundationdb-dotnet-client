@@ -146,7 +146,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		[Test]
 		public void Test_Json_Alias_And_Neutral_Marker_Produce_The_Same_Code()
 		{
-			// "alias" is a promise about the generated code, not about the vocabulary: the two spellings must be indistinguishable
+			// an alias produces the same generated code as the attributes it stands for
 			var viaAlias = GenerateOf("""
 					[SnowBank.Data.Json.CrystalJsonConverter(SnowBank.Data.Json.CrystalJsonSerializerDefaults.Web)]
 				""");
@@ -162,7 +162,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		[Test]
 		public void Test_Neutral_Marker_With_Xml_Output_Generates_Xml_Only()
 		{
-			// the row this whole wave exists for: an XML-only container carries no JSON surface at all
+			// an XML-only container has no JSON entry point
 			var generated = GenerateOf("""
 					[SnowBank.Data.CrystalConverter]
 					[SnowBank.Data.Xml.CrystalXmlOutput]
@@ -290,7 +290,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			Assert.That(rejection!.Severity, Is.EqualTo(DiagnosticSeverity.Error));
 			using (Assert.EnterMultipleScope())
 			{
-				// the message lists the concrete options, so the reader never has to go looking for the vocabulary
+				// the message names the output attributes to choose from
 				Assert.That(rejection.GetMessage(), Does.Contain("[CrystalJsonOutput]"));
 				Assert.That(rejection.GetMessage(), Does.Contain("[CrystalXmlOutput]"));
 				Assert.That(rejection.GetMessage(), Does.Contain("[CrystalJsonConverter]"));

@@ -61,7 +61,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 
 	#endregion
 
-	/// <summary>Pins the container-level <c>DataContractCompat</c> profile: the baked default format, the pass-through of explicit settings, the loud incompatibility failure, and the dual-container pattern</summary>
+	/// <summary>Pins the container-level <c>DataContractCompat</c> profile: the baked default format, the pass-through of explicit settings, the build error for an incompatible naming policy, and the dual-container pattern</summary>
 	[TestFixture]
 	[Category("Core-SDK")]
 	[Category("Core-JSON")]
@@ -127,8 +127,8 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		[Test]
 		public void Test_Combining_The_Profile_With_A_Naming_Option_Is_A_Build_Error()
 		{
-			// the DCJS output has no naming policy: [CrystalJsonConverter(DataContractCompat)] next to a camelCase
-			// or case-insensitive naming option is a contradiction, rejected at generation time (CJ3-3)
+			// the DataContractJsonSerializer format has no naming policy, so the DataContractCompat profile next to one
+			// is a build error. PropertyNameCaseInsensitive only changes how names are read, and is allowed.
 			var compilation = GeneratorProbeHarness.Compile("""
 				namespace Probe
 				{
@@ -155,20 +155,18 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		}
 
 		[Test]
-		public void Test_Passed_Naming_Settings_Are_Honored_Not_Silently_Ignored()
+		public void Test_Explicitly_Passed_Naming_Settings_Win_Over_The_Profile()
 		{
-			// the no-silent-wrong-output doctrine, in the direction that exists in this design: the emitted names
-			// carry both casings, so a camelCase request against a profiled container is HONORED at runtime (the
-			// settings replace the profile entirely, names included) - never silently answered with the baked
-			// casing. The only true conflict (baking the profile AND a naming option into one container) is a
-			// build error, pinned separately.
+			// the generated names exist in both casings, and the settings of the call replace the whole profile, names
+			// included: a camelCase call on a profiled container writes camelCase names. Only the profile and a naming
+			// policy on the same container conflict, which is the build error of the test above.
 			var json = LegacyConverters.ProfiledOrder.ToJsonText(MakeSample(), CrystalJsonSettings.Json.CamelCased());
 			Log(json);
 			var obj = CrystalJson.Parse(json).AsObject();
 			using (Assert.EnterMultipleScope())
 			{
-				Assert.That(obj.ContainsKey("kind"), Is.True, "the camelCase request is honored by the generated names");
-				Assert.That(obj.ContainsKey("Kind"), Is.False, "no silent fallback to the declared casing");
+				Assert.That(obj.ContainsKey("kind"), Is.True, "the camelCase setting of the call applies to the generated names");
+				Assert.That(obj.ContainsKey("Kind"), Is.False, "the declared casing is not written");
 				Assert.That(obj["kind"], Is.InstanceOf<JsonString>(), "and the explicit settings replaced the profile's value formats entirely");
 			}
 		}

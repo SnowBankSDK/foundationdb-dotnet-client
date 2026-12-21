@@ -82,13 +82,12 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			}
 		}
 
-		[Test]
-		public void Test_DataMember_Plus_Unconditional_JsonIgnore_Is_A_Build_Error()
+		[TestCase("")]
+		[TestCase("[System.Runtime.Serialization.DataContract]")]
+		public void Test_DataMember_Plus_Unconditional_JsonIgnore_Is_A_Build_Error(string typeAttribute)
 		{
-			// the probe deliberately has NO type-level [DataContract]: on a [DataContract] type the whole
-			// registration is rejected first (CJSON0014, pinned by DataContractRegistrationDiagnosticFacts), so the
-			// member-level conflict is only reachable on a plain DTO carrying a stray [DataMember]
-			var diagnostics = RunOn("""
+			var diagnostics = RunOn(typeAttribute + """
+
 					public sealed record ProbeDto
 					{
 						[System.Runtime.Serialization.DataMember]
@@ -145,12 +144,12 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			AssertRejectedAsError(diagnostics, "DataMember");
 		}
 
-		[Test]
-		public void Test_Conditional_JsonIgnore_Is_Not_A_Conflict()
+		[TestCase("")]
+		[TestCase("[System.Runtime.Serialization.DataContract]")]
+		public void Test_Conditional_JsonIgnore_Is_Not_A_Conflict(string typeAttribute)
 		{
-			// no type-level [DataContract] here: it would trip the CJSON0014 registration rejection and the member
-			// would never be parsed, making this assertion vacuous
-			var diagnostics = RunOn("""
+			var diagnostics = RunOn(typeAttribute + """
+
 					public sealed record ProbeDto
 					{
 						[System.Runtime.Serialization.DataMember(EmitDefaultValue = false)]
@@ -164,8 +163,8 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		[Test]
 		public void Test_IgnoreDataMember_Pair_Stays_A_Warning()
 		{
-			// the sibling shape ([IgnoreDataMember] next to an include signal) is NOT part of the ruled escalation:
-			// it keeps the historical warning (on a [DataContract] type, DCJS's own precedence lets [DataMember] govern)
+			// [IgnoreDataMember] next to an include signal is a warning, not an error: on a [DataContract] type,
+			// DataContractJsonSerializer lets [DataMember] win
 			var diagnostics = RunOn("""
 					public sealed record ProbeDto
 					{
@@ -176,7 +175,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				""");
 			var conflict = diagnostics.SingleOrDefault(static d => d.Id == "CJSON0008");
 			Assert.That(conflict, Is.Not.Null, "the contradictory intent is still surfaced");
-			Assert.That(conflict!.Severity, Is.EqualTo(DiagnosticSeverity.Warning), "but it is not part of the ruled error escalation");
+			Assert.That(conflict!.Severity, Is.EqualTo(DiagnosticSeverity.Warning), "only [JsonIgnore] next to an include signal is an error");
 		}
 
 	}

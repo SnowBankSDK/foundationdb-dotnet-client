@@ -90,7 +90,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		[Test]
 		public void Test_Absent_Attribute_Leaves_The_Container_Without_Any_Xml_Output()
 		{
-			// the XML vocabulary is strictly opt-in: a container that never mentions it is untouched
+			// XML output is strictly opt-in: a container that never mentions it is untouched
 			var metadata = RunOnSingleContainer(Probe("""
 					[SnowBank.Data.Json.CrystalJsonConverter]
 				"""));
@@ -369,7 +369,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		{
 			// DictionaryFormat picks between the general profile's dictionary shapes. The compat format has exactly ONE
 			// (KeyValueOfKV), so the option is read, resolved, and then never consulted: the member-level twin of this
-			// is already a hard rejection (CXML0004), and the container level deserves at least to be said out loud.
+			// is already a hard rejection (CXML0004), and the container level has a diagnostic as well.
 			var (containers, diagnostics) = RunOn(Probe("""
 					[SnowBank.Data.CrystalConverter]
 					[SnowBank.Data.Json.CrystalJsonOutput(SnowBank.Data.Json.CrystalJsonSerializerDefaults.DataContractCompat)]

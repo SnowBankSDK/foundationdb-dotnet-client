@@ -28,7 +28,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 {
 	using Microsoft.CodeAnalysis;
 
-	/// <summary>Pins how a generated converter constructs a type that has no parameterless constructor: the primary constructor of a positional record, the single public constructor of a class, or the one marked <c>[JsonConstructor]</c>, with each parameter bound to the serialized member of the same name</summary>
+	/// <summary>How a generated converter constructs a type that has no parameterless constructor: the primary constructor of a positional record, the single public constructor of a class, or the one marked <c>[JsonConstructor]</c>, with each parameter bound to the serialized member of the same name</summary>
 	[TestFixture]
 	[Category("Core-SDK")]
 	[Category("Core-JSON")]
@@ -62,23 +62,6 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			}
 			""";
 
-		private const string AmbiguousConstructorsSource = """
-			namespace Probe
-			{
-				public sealed class Bowl
-				{
-					public Bowl(string material) { this.Material = material; }
-					public Bowl(string material, int capacity) { this.Material = material; this.Capacity = capacity; }
-					public string Material { get; }
-					public int Capacity { get; }
-				}
-
-				[SnowBank.Data.Json.CrystalJsonConverter]
-				[SnowBank.Data.CrystalSerializable(typeof(Probe.Bowl))]
-				public static partial class Host { }
-			}
-			""";
-
 		/// <summary>The attribute is matched by name, so a consumer's own <c>JsonConstructorAttribute</c> works as well as the System.Text.Json one</summary>
 		private const string MarkedConstructorSource = """
 			namespace Acme.Serialization
@@ -96,21 +79,6 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 					public Bowl(string material, int capacity) { this.Material = material; this.Capacity = capacity; }
 					public string Material { get; }
 					public int Capacity { get; }
-				}
-
-				[SnowBank.Data.Json.CrystalJsonConverter]
-				[SnowBank.Data.CrystalSerializable(typeof(Probe.Bowl))]
-				public static partial class Host { }
-			}
-			""";
-
-		private const string UnmatchedParameterSource = """
-			namespace Probe
-			{
-				public sealed class Bowl
-				{
-					public Bowl(string material, int weightInGrams) { this.Material = material; }
-					public string Material { get; }
 				}
 
 				[SnowBank.Data.Json.CrystalJsonConverter]
@@ -157,15 +125,71 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			}
 		}
 
-		[Test]
-		public void Test_Several_Matching_Constructors_Are_Rejected()
+		[TestCase("public Bowl(string material) { } public Bowl(string material, int capacity) { }", "2 constructors have parameters that all match", TestName = "Test_Unusable_Constructors_Are_An_Error(several match)")]
+		[TestCase("public Bowl(string material, int weightInGrams) { }", "'weightInGrams'", TestName = "Test_Unusable_Constructors_Are_An_Error(no member with this name)")]
+		[TestCase("public Bowl(string material, long capacity) { }", "'capacity'", TestName = "Test_Unusable_Constructors_Are_An_Error(another type)")]
+		[TestCase("public Bowl(string material, ref int capacity) { }", "'capacity'", TestName = "Test_Unusable_Constructors_Are_An_Error(by reference)")]
+		[TestCase("private Bowl(string material) { }", "no constructor is reachable", TestName = "Test_Unusable_Constructors_Are_An_Error(private)")]
+		[TestCase("[JsonConstructor] public Bowl(string material) { } [JsonConstructor] public Bowl(string material, int capacity) { }", "[JsonConstructor] is on 2 constructors", TestName = "Test_Unusable_Constructors_Are_An_Error(several marked)")]
+		[TestCase("public Bowl(string material) { } [JsonConstructor] public Bowl(string material, int weightInGrams) { }", "marked [JsonConstructor] has a parameter 'weightInGrams'", TestName = "Test_Unusable_Constructors_Are_An_Error(marked, no member with this name)")]
+		public void Test_Unusable_Constructors_Are_An_Error(string constructors, string reason)
 		{
-			var (_, _, diagnostics) = Run(AmbiguousConstructorsSource);
+			var (_, errors, diagnostics) = Run($$"""
+				using System.Text.Json.Serialization;
 
-			var rejection = diagnostics.SingleOrDefault(static d => d.Id == "CJSON0027");
-			Assert.That(rejection, Is.Not.Null, "two public constructors both match the members: the generator cannot pick one");
-			Assert.That(rejection!.Severity, Is.EqualTo(DiagnosticSeverity.Error));
-			Assert.That(rejection.GetMessage(), Does.Contain("JsonConstructor"), "the message names the remedy");
+				namespace Probe
+				{
+					public sealed class Bowl
+					{
+						{{constructors}}
+						public string? Material { get; set; }
+						public int Capacity { get; set; }
+					}
+
+					[SnowBank.Data.Json.CrystalJsonConverter]
+					[SnowBank.Data.CrystalSerializable(typeof(Probe.Bowl))]
+					public static partial class Host { }
+				}
+				""");
+
+			Assert.That(diagnostics.Select(static d => d.Id), Is.EqualTo(new[] { "CJSON0027" }));
+			var diagnostic = diagnostics[0];
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(diagnostic.Severity, Is.EqualTo(DiagnosticSeverity.Error));
+				Assert.That(diagnostic.GetMessage(), Does.Contain("Probe.Bowl").And.Contain(reason).And.Contain("[JsonConstructor]"));
+				Assert.That(diagnostic.Location.SourceTree?.ToString().Substring(diagnostic.Location.SourceSpan.Start), Does.StartWith("Bowl"), "the diagnostic is on the type");
+				Assert.That(errors, Is.Empty, "the diagnostic is the only error: the generated code compiles");
+			}
+		}
+
+		[TestCase("internal Bowl(string material) { }")]
+		[TestCase("public Bowl(string material) { } private Bowl(string material, int capacity) { }")]
+		[TestCase("public Bowl(string MATERIAL) { }")]
+		public void Test_The_Single_Reachable_Constructor_Is_Called(string constructors)
+		{
+			var (generated, errors, diagnostics) = Run($$"""
+				namespace Probe
+				{
+					public sealed class Bowl
+					{
+						{{constructors}}
+						public string? Material { get; set; }
+						public int Capacity { get; set; }
+					}
+
+					[SnowBank.Data.Json.CrystalJsonConverter]
+					[SnowBank.Data.CrystalSerializable(typeof(Probe.Bowl))]
+					public static partial class Host { }
+				}
+				""");
+
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(diagnostics, Is.Empty);
+				Assert.That(errors, Is.Empty);
+				Assert.That(generated, Does.Match(@"(?m)^\s*Capacity = /\*").And.Not.Match(@"(?m)^\s*Material = /\*"), "Material is an argument, and Capacity is in the object initializer");
+			}
 		}
 
 		[Test]
@@ -182,15 +206,6 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			}
 		}
 
-		[Test]
-		public void Test_A_Parameter_That_Matches_No_Member_Is_Rejected()
-		{
-			var (_, _, diagnostics) = Run(UnmatchedParameterSource);
-
-			var rejection = diagnostics.SingleOrDefault(static d => d.Id == "CJSON0027");
-			Assert.That(rejection, Is.Not.Null, "weightInGrams matches no serialized member, so no constructor can be called from the document");
-			Assert.That(rejection!.GetMessage(), Does.Contain("Probe.Bowl"));
-		}
 
 	}
 

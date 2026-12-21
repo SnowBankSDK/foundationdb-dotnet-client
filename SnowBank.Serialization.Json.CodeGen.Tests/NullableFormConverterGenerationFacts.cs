@@ -146,7 +146,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		[Test]
 		public void Test_NullableForm_Converter_On_NonNullable_Member_Stays_Rejected()
 		{
-			// the generator side of the loud edge: a T?-shaped converter cannot serve a non-nullable member
+			// the same error in the generator: a T?-shaped converter cannot serve a non-nullable member
 			var (_, diagnostics) = RunOn("""
 					public sealed record ProbeDto
 					{
