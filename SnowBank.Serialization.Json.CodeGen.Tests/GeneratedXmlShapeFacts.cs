@@ -79,6 +79,14 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		public string? Extra { get; set; }
 	}
 
+	/// <summary>Member that can contain a value of any type</summary>
+	[DataContract(Namespace = "")]
+	public sealed class XmlAnyValue
+	{
+		[DataMember]
+		public object? Value { get; set; }
+	}
+
 	[CrystalConverter]
 	[CrystalXmlOutput]
 	[CrystalSerializable(typeof(XmlSimilarNames))]
@@ -88,6 +96,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 	[CrystalConverter]
 	[CrystalXmlOutput(CrystalXmlSerializerDefaults.DataContractCompat)]
 	[CrystalSerializable(typeof(XmlSimilarContractNames))]
+	[CrystalSerializable(typeof(XmlAnyValue))]
 	[CrystalSerializable(typeof(XmlOpenType))]
 	public static partial class XmlShapeCompatSerializers;
 
@@ -110,6 +119,28 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			var compat = XmlShapeCompatSerializers.XmlSimilarContractNames.ToXmlText(new XmlSimilarContractNames() { Dash = "1", Dot = "2", Underscore = "3", Accent = "4" });
 			Log(compat);
 			Assert.That(compat, Does.Contain(CONTENT));
+		}
+
+		[Test]
+		public void Test_Values_In_An_Object_Member_Are_Escaped()
+		{
+			object[] values = [ "a<b&c", new Uri("http://localhost/?a=1&b=2"), 'x', 123, true, 1.5, new byte[] { 1, 2, 3 }, Array.Empty<byte>(), Guid.Empty ];
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var value in values)
+				{
+					var instance = new XmlAnyValue() { Value = value };
+					using var stream = new System.IO.MemoryStream();
+					new DataContractSerializer(typeof(XmlAnyValue)).WriteObject(stream, instance);
+					var expected = System.Xml.Linq.XElement.Parse(System.Text.Encoding.UTF8.GetString(stream.ToArray()));
+
+					var xml = XmlShapeCompatSerializers.XmlAnyValue.ToXmlText(instance);
+					Log($"{value.GetType().Name}: {xml}");
+					var actual = System.Xml.Linq.XDocument.Parse(xml).Root!;
+					Assert.That(actual.Value, Is.EqualTo(expected.Value), $"{value.GetType().Name}");
+					Assert.That(actual.Name, Is.EqualTo(expected.Name));
+				}
+			}
 		}
 
 		[Test]
