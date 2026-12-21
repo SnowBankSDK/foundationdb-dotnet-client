@@ -119,6 +119,121 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		public required JsonValue Value { get; init; }
 	}
 
+	/// <summary>Hierarchy with integer discriminators, and an abstract type between the root and a leaf</summary>
+	[STJ.JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
+	[STJ.JsonDerivedType(typeof(ShapeCat), 1)]
+	[STJ.JsonDerivedType(typeof(ShapePet), 2)]
+	[STJ.JsonDerivedType(typeof(ShapeDog), 3)]
+	public abstract record ShapeAnimal
+	{
+		public string? Name { get; init; }
+	}
+
+	public sealed record ShapeCat : ShapeAnimal
+	{
+		public int Lives { get; init; }
+	}
+
+	public abstract record ShapePet : ShapeAnimal
+	{
+		public string? Owner { get; init; }
+	}
+
+	public sealed record ShapeDog : ShapePet
+	{
+		public bool Barks { get; init; }
+	}
+
+	public sealed record ShapeZoo
+	{
+		public ShapeAnimal? Star { get; init; }
+
+		public ShapePet? Mascot { get; init; }
+
+		public List<ShapeAnimal>? Animals { get; init; }
+
+		public Dictionary<string, ShapeAnimal>? ByName { get; init; }
+	}
+
+	/// <summary>Members that are left out because of their accessibility, and members that are included by an attribute</summary>
+	public sealed record ShapeAccess
+	{
+		public const string KIND = "access";
+
+		public static string? Shared { get; set; } = "shared";
+
+		public string? Name { get; set; }
+
+		public string? PrivateGetter { private get; set; }
+
+		[STJ.JsonInclude]
+		public string? IncludedPrivateGetter { private get; set; }
+
+		public string? PrivateSetter { get; private set; }
+
+		[STJ.JsonInclude]
+		public string? IncludedPrivateSetter { get; private set; }
+
+		public string? ReadIncluded() => this.IncludedPrivateGetter;
+
+		public static ShapeAccess Create() => new() { Name = "a", PrivateGetter = "b", IncludedPrivateGetter = "c", PrivateSetter = "d", IncludedPrivateSetter = "e" };
+	}
+
+	/// <summary>Each condition of <c>[JsonIgnore]</c>, on a reference type, a value type and a nullable value type</summary>
+	public sealed record ShapeConditions
+	{
+		[STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.Never)]
+		public string? NeverText { get; init; }
+
+		[STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.Never)]
+		public int NeverNumber { get; init; }
+
+		[STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.Never)]
+		public int? NeverNullable { get; init; }
+
+		[STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.WhenWritingNull)]
+		public string? NullText { get; init; }
+
+		[STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.WhenWritingNull)]
+		public int? NullNullable { get; init; }
+
+		[STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.WhenWritingDefault)]
+		public string? DefaultText { get; init; }
+
+		[STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.WhenWritingDefault)]
+		public int DefaultNumber { get; init; }
+
+		[STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.WhenWritingDefault)]
+		public int? DefaultNullable { get; init; }
+	}
+
+	public sealed record ShapeCamelItem
+	{
+		public string? FirstName { get; init; }
+	}
+
+	/// <summary>A type of the container in each kind of collection, where the naming policy only applies if the generated converter of the item is used</summary>
+	public sealed record ShapeCamel
+	{
+		public ShapeCamelItem? Single { get; init; }
+
+		public ShapeCamelItem[]? Array { get; init; }
+
+		public List<ShapeCamelItem>? List { get; init; }
+
+		public Dictionary<string, ShapeCamelItem>? ByName { get; init; }
+
+		public Dictionary<int, ShapeCamelItem>? ByNumber { get; init; }
+
+		public int lower { get; init; }
+	}
+
+	// the same type is registered twice, and has a single converter
+	[CrystalJsonConverter(CrystalJsonSerializerDefaults.Web)]
+	[CrystalSerializable(typeof(ShapeCamel))]
+	[CrystalSerializable(typeof(ShapeCamel))]
+	public static partial class ShapeCamelConverters;
+
 	/// <summary>One member per scalar type that both paths support, in its plain and nullable forms</summary>
 	public sealed record ShapeScalars
 	{
@@ -311,6 +426,10 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 
 	[CrystalJsonConverter]
 	[CrystalSerializable(typeof(ShapeScalars))]
+	[CrystalSerializable(typeof(ShapeAnimal))]
+	[CrystalSerializable(typeof(ShapeZoo))]
+	[CrystalSerializable(typeof(ShapeAccess))]
+	[CrystalSerializable(typeof(ShapeConditions))]
 	[CrystalSerializable(typeof(ShapeRequired))]
 	[CrystalSerializable(typeof(ShapeOptional))]
 	[CrystalSerializable(typeof(ShapeStruct))]
@@ -540,6 +659,72 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 
 			// an explicit null reads as the default value of the parameter in the generated converter, and as the default value of its type through reflection
 			VerifyParity(ShapeConverters.ShapeDefaults.Default, new ShapeDefaults("bar", "t", true, 'z', 1, 2, 3, 4, 5, ShapeColor.Green, 6, ShapeColor.Blue, "some"), withNulls: false);
+		}
+
+		[Test]
+		public void Test_Polymorphic_Types_With_Integer_Discriminators()
+		{
+			var cat = new ShapeCat() { Name = "Felix", Lives = 9 };
+			var dog = new ShapeDog() { Name = "Rex", Owner = "Bob", Barks = true };
+
+			VerifyParity<ShapeAnimal>(ShapeConverters.ShapeAnimal.Default, cat);
+			VerifyParity<ShapeAnimal>(ShapeConverters.ShapeAnimal.Default, dog);
+			VerifyParity(ShapeConverters.ShapeCat.Default, cat);
+			VerifyParity(ShapeConverters.ShapeDog.Default, dog);
+			Assert.That(ShapeConverters.ShapeAnimal.ToJsonText(dog, CrystalJsonSettings.JsonCompact), Does.StartWith("{\"kind\":3,"));
+
+			var zoo = new ShapeZoo() { Star = cat, Mascot = dog, Animals = [ dog, cat ], ByName = new() { ["f"] = cat } };
+			VerifyParity(ShapeConverters.ShapeZoo.Default, zoo);
+			var decoded = ShapeConverters.ShapeZoo.Unpack(ShapeConverters.ShapeZoo.Pack(zoo));
+			Assert.That(decoded.Animals, Is.EqualTo(new ShapeAnimal[] { dog, cat }), "each item has its own type");
+		}
+
+		[Test]
+		public void Test_Accessibility_Of_Members()
+		{
+			var value = ShapeAccess.Create();
+			var expected = JsonObject.Create([ ("Name", "a"), ("IncludedPrivateGetter", "c"), ("PrivateSetter", "d"), ("IncludedPrivateSetter", "e") ]);
+
+			Assert.That(JsonValue.FromValue(value), Is.EqualTo(expected), "reflection");
+			Assert.That(ShapeConverters.ShapeAccess.Pack(value), Is.EqualTo(expected), "Pack");
+			Assert.That(JsonValue.Parse(ShapeConverters.ShapeAccess.ToJsonText(value)), Is.EqualTo(expected), "Serialize");
+
+			var reflected = expected.Required<ShapeAccess>();
+			var decoded = ShapeConverters.ShapeAccess.Unpack(expected);
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(decoded, Is.EqualTo(reflected));
+				Assert.That(decoded.ReadIncluded(), Is.EqualTo("c"));
+				Assert.That(decoded.IncludedPrivateSetter, Is.EqualTo("e"));
+			}
+		}
+
+		[Test]
+		public void Test_Conditions_On_Members()
+		{
+			foreach (var settings in new[] { CrystalJsonSettings.JsonCompact, CrystalJsonSettings.JsonCompact.WithNullMembers(), CrystalJsonSettings.JsonCompact.WithoutDefaultValues() })
+			{
+				var empty = new ShapeConditions();
+				Assert.That(ShapeConverters.ShapeConditions.ToJsonText(empty, settings), Is.EqualTo("""{"NeverText":null,"NeverNumber":0,"NeverNullable":null}"""), $"{settings}");
+				Assert.That(CrystalJson.Serialize(empty, settings), Is.EqualTo("""{"NeverText":null,"NeverNumber":0,"NeverNullable":null}"""), $"{settings}");
+				Assert.That(ShapeConverters.ShapeConditions.Pack(empty, settings).ToJsonText(CrystalJsonSettings.JsonCompact.WithNullMembers()), Is.EqualTo("""{"NeverText":null,"NeverNumber":0,"NeverNullable":null}"""), $"{settings}");
+			}
+
+			VerifyParity(ShapeConverters.ShapeConditions.Default, new ShapeConditions() { NeverText = "a", NeverNumber = 1, NeverNullable = 0, NullText = "b", NullNullable = 0, DefaultText = "", DefaultNumber = 2, DefaultNullable = 0 });
+		}
+
+		[Test]
+		public void Test_The_Naming_Policy_Applies_Inside_Collections()
+		{
+			ShapeCamelItem a = new() { FirstName = "a" }, b = new() { FirstName = "b" };
+			var value = new ShapeCamel() { Single = a, Array = [ a, b ], List = [ b ], ByName = new() { ["Key"] = a }, ByNumber = new() { [7] = b }, lower = 1 };
+			const string EXPECTED = """{"single":{"firstName":"a"},"array":[{"firstName":"a"},{"firstName":"b"}],"list":[{"firstName":"b"}],"byName":{"Key":{"firstName":"a"}},"byNumber":{"7":{"firstName":"b"}},"lower":1}""";
+
+			Assert.That(ShapeCamelConverters.ShapeCamel.ToJsonText(value, CrystalJsonSettings.JsonCompact), Is.EqualTo(EXPECTED));
+			Assert.That(ShapeCamelConverters.ShapeCamel.Pack(value).ToJsonText(CrystalJsonSettings.JsonCompact), Is.EqualTo(EXPECTED));
+
+			var decoded = ShapeCamelConverters.ShapeCamel.Deserialize(EXPECTED);
+			Assert.That(ShapeCamelConverters.ShapeCamel.ToJsonText(decoded, CrystalJsonSettings.JsonCompact), Is.EqualTo(EXPECTED), "each item is read with the names that were written");
 		}
 
 		[Test]

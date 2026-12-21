@@ -1,0 +1,131 @@
+#region Copyright (c) 2023-2026 SnowBank SAS, (c) 2005-2023 Doxense SAS
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+// 	* Redistributions of source code must retain the above copyright
+// 	  notice, this list of conditions and the following disclaimer.
+// 	* Redistributions in binary form must reproduce the above copyright
+// 	  notice, this list of conditions and the following disclaimer in the
+// 	  documentation and/or other materials provided with the distribution.
+// 	* Neither the name of SnowBank nor the
+// 	  names of its contributors may be used to endorse or promote products
+// 	  derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+// ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL SNOWBANK SAS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+#endregion
+
+
+namespace SnowBank.Serialization.Json.CodeGen.Tests
+{
+	using System.Runtime.Serialization;
+	using SnowBank.Data;
+	using SnowBank.Data.Xml;
+
+	/// <summary>Names that differ only by characters that a C# identifier cannot have, in the general format</summary>
+	public sealed class XmlSimilarNames
+	{
+		[XmlProperty("a-b")]
+		public string? Dash { get; set; }
+
+		[XmlProperty("a.b")]
+		public string? Dot { get; set; }
+
+		[XmlProperty("a_b")]
+		public string? Underscore { get; set; }
+
+		[XmlProperty("aéb")]
+		public string? Accent { get; set; }
+	}
+
+	/// <summary>The same names in the DataContract format</summary>
+	[DataContract(Namespace = "")]
+	public sealed class XmlSimilarContractNames
+	{
+		[DataMember(Name = "a-b", Order = 1)]
+		public string? Dash { get; set; }
+
+		[DataMember(Name = "a.b", Order = 2)]
+		public string? Dot { get; set; }
+
+		[DataMember(Name = "a_b", Order = 3)]
+		public string? Underscore { get; set; }
+
+		[DataMember(Name = "aéb", Order = 4)]
+		public string? Accent { get; set; }
+	}
+
+	/// <summary>Type that can have a subclass, and declares none</summary>
+	[DataContract(Namespace = "")]
+	public class XmlOpenType
+	{
+		[DataMember]
+		public string? Name { get; set; }
+	}
+
+	[DataContract(Namespace = "")]
+	public sealed class XmlUnknownSubclass : XmlOpenType
+	{
+		[DataMember]
+		public string? Extra { get; set; }
+	}
+
+	[CrystalConverter]
+	[CrystalXmlOutput]
+	[CrystalSerializable(typeof(XmlSimilarNames))]
+	[CrystalSerializable(typeof(XmlOpenType))]
+	public static partial class XmlShapeGeneralSerializers;
+
+	[CrystalConverter]
+	[CrystalXmlOutput(CrystalXmlSerializerDefaults.DataContractCompat)]
+	[CrystalSerializable(typeof(XmlSimilarContractNames))]
+	[CrystalSerializable(typeof(XmlOpenType))]
+	public static partial class XmlShapeCompatSerializers;
+
+	/// <summary>Shapes that need a specific case in the generated XML writers of both formats</summary>
+	[TestFixture]
+	[Category("Core-SDK")]
+	[Category("Core-XML")]
+	public sealed class GeneratedXmlShapeFacts : SimpleTest
+	{
+
+		[Test]
+		public void Test_Names_That_Map_To_The_Same_Identifier_Are_Distinct_In_The_Output()
+		{
+			const string CONTENT = "<a-b>1</a-b><a.b>2</a.b><a_b>3</a_b><aéb>4</aéb>";
+
+			var general = XmlShapeGeneralSerializers.XmlSimilarNames.ToXmlText(new XmlSimilarNames() { Dash = "1", Dot = "2", Underscore = "3", Accent = "4" });
+			Log(general);
+			Assert.That(general, Does.Contain(CONTENT));
+
+			var compat = XmlShapeCompatSerializers.XmlSimilarContractNames.ToXmlText(new XmlSimilarContractNames() { Dash = "1", Dot = "2", Underscore = "3", Accent = "4" });
+			Log(compat);
+			Assert.That(compat, Does.Contain(CONTENT));
+		}
+
+		[Test]
+		public void Test_An_Instance_Of_An_Unknown_Subclass_Throws()
+		{
+			// the members of the subclass are not known, and an output without them would be incomplete
+			var value = new XmlUnknownSubclass() { Name = "foo", Extra = "bar" };
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(() => XmlShapeGeneralSerializers.XmlOpenType.ToXmlText(value), Throws.InstanceOf<CrystalXmlUnknownTypeException>());
+				Assert.That(() => XmlShapeCompatSerializers.XmlOpenType.ToXmlText(value), Throws.InstanceOf<CrystalXmlUnknownTypeException>());
+				Assert.That(XmlShapeGeneralSerializers.XmlOpenType.ToXmlText(new XmlOpenType() { Name = "foo" }), Does.Contain("<Name>foo</Name>"));
+				Assert.That(XmlShapeCompatSerializers.XmlOpenType.ToXmlText(new XmlOpenType() { Name = "foo" }), Does.Contain("<Name>foo</Name>"));
+			}
+		}
+
+	}
+
+}
