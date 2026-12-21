@@ -174,9 +174,31 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		[STJ.JsonInclude]
 		public string? IncludedPrivateSetter { get; private set; }
 
+		private string? PrivateField;
+
+		[STJ.JsonInclude]
+		private string? IncludedPrivateField;
+
 		public string? ReadIncluded() => this.IncludedPrivateGetter;
 
-		public static ShapeAccess Create() => new() { Name = "a", PrivateGetter = "b", IncludedPrivateGetter = "c", PrivateSetter = "d", IncludedPrivateSetter = "e" };
+		public string? ReadIncludedField() => this.IncludedPrivateField;
+
+		public string? ReadPrivateField() => this.PrivateField;
+
+		public static ShapeAccess Create() => new() { Name = "a", PrivateGetter = "b", IncludedPrivateGetter = "c", PrivateSetter = "d", IncludedPrivateSetter = "e", PrivateField = "f", IncludedPrivateField = "g" };
+	}
+
+	/// <summary>A constructor without parameters is used before a constructor that matches the members</summary>
+	public sealed record ShapeTwoConstructors
+	{
+		public ShapeTwoConstructors() { }
+
+		public ShapeTwoConstructors(string? name) { this.Name = name; this.Origin = "parameters"; }
+
+		public string? Name { get; set; }
+
+		[STJ.JsonIgnore]
+		public string Origin { get; } = "empty";
 	}
 
 	/// <summary>Each condition of <c>[JsonIgnore]</c>, on a reference type, a value type and a nullable value type</summary>
@@ -429,6 +451,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 	[CrystalSerializable(typeof(ShapeAnimal))]
 	[CrystalSerializable(typeof(ShapeZoo))]
 	[CrystalSerializable(typeof(ShapeAccess))]
+	[CrystalSerializable(typeof(ShapeTwoConstructors))]
 	[CrystalSerializable(typeof(ShapeConditions))]
 	[CrystalSerializable(typeof(ShapeRequired))]
 	[CrystalSerializable(typeof(ShapeOptional))]
@@ -683,7 +706,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		public void Test_Accessibility_Of_Members()
 		{
 			var value = ShapeAccess.Create();
-			var expected = JsonObject.Create([ ("Name", "a"), ("IncludedPrivateGetter", "c"), ("PrivateSetter", "d"), ("IncludedPrivateSetter", "e") ]);
+			var expected = JsonObject.Create([ ("Name", "a"), ("IncludedPrivateGetter", "c"), ("PrivateSetter", "d"), ("IncludedPrivateSetter", "e"), ("IncludedPrivateField", "g") ]);
 
 			Assert.That(JsonValue.FromValue(value), Is.EqualTo(expected), "reflection");
 			Assert.That(ShapeConverters.ShapeAccess.Pack(value), Is.EqualTo(expected), "Pack");
@@ -696,6 +719,52 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				Assert.That(decoded, Is.EqualTo(reflected));
 				Assert.That(decoded.ReadIncluded(), Is.EqualTo("c"));
 				Assert.That(decoded.IncludedPrivateSetter, Is.EqualTo("e"));
+				Assert.That(decoded.ReadIncludedField(), Is.EqualTo("g"));
+				Assert.That(decoded.ReadPrivateField(), Is.Null);
+			}
+		}
+
+		[Test]
+		public void Test_The_Constructor_Without_Parameters_Comes_First()
+		{
+			var expected = new ShapeTwoConstructors() { Name = "a" };
+			var document = JsonObject.Create([ ("Name", "a") ]);
+			Assert.That(document.Required<ShapeTwoConstructors>(), Is.EqualTo(expected), "reflection");
+			Assert.That(ShapeConverters.ShapeTwoConstructors.Unpack(document), Is.EqualTo(expected), "generated");
+		}
+
+		[Test]
+		public void Test_The_Definition_Of_Each_Type_Matches_The_Reflection_Path()
+		{
+			var resolver = ShapeConverters.GetResolver();
+			// each generated scope has the name of its type
+			var types = typeof(ShapeConverters).GetNestedTypes().Select(static t => typeof(ShapeConverters).Assembly.GetType($"{typeof(ShapeConverters).Namespace}.{t.Name}")).OfType<Type>().Where(t => resolver.TryGetConverterFor(t, out _)).ToArray();
+			Assert.That(types, Does.Contain(typeof(ShapeScalars)).And.Contain(typeof(ShapeRequired)));
+
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var type in types)
+				{
+					Assert.That(resolver.TryResolveTypeDefinition(type, out var generated), Is.True, type.Name);
+					Assert.That(CrystalJson.DefaultResolver.TryResolveTypeDefinition(type, out var reflected), Is.True, type.Name);
+
+					Assert.That(generated!.Members.Select(static m => m.Name), Is.EquivalentTo(reflected!.Members.Select(static m => m.Name)), type.Name);
+					foreach (var actual in generated.Members)
+					{
+						var expected = reflected.Members.FirstOrDefault(m => m.Name == actual.Name);
+						if (expected is null) continue;
+						var name = $"{type.Name}.{actual.Name}";
+						Assert.That(actual.Type, Is.EqualTo(expected.Type), name);
+						Assert.That(actual.OriginalName, Is.EqualTo(expected.OriginalName), name);
+						Assert.That(actual.EncodedName.Value, Is.EqualTo(expected.EncodedName.Value), name);
+						Assert.That(actual.NullableOfType, Is.EqualTo(expected.NullableOfType), name);
+						Assert.That(actual.DefaultValue, Is.EqualTo(expected.DefaultValue), name);
+						// the generated converter calls the constructor itself, and does not need to flag its members
+						const CrystalJsonMemberFlags IGNORED = CrystalJsonMemberFlags.SourceGenerated | CrystalJsonMemberFlags.ConstructorBound;
+						Assert.That(actual.Flags & ~IGNORED, Is.EqualTo(expected.Flags & ~IGNORED), name);
+						Assert.That(actual.Setter is null, Is.EqualTo(actual.IsReadOnly || actual.IsInitOnly), $"setter of {name}");
+					}
+				}
 			}
 		}
 
@@ -708,6 +777,13 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				Assert.That(ShapeConverters.ShapeConditions.ToJsonText(empty, settings), Is.EqualTo("""{"NeverText":null,"NeverNumber":0,"NeverNullable":null}"""), $"{settings}");
 				Assert.That(CrystalJson.Serialize(empty, settings), Is.EqualTo("""{"NeverText":null,"NeverNumber":0,"NeverNullable":null}"""), $"{settings}");
 				Assert.That(ShapeConverters.ShapeConditions.Pack(empty, settings).ToJsonText(CrystalJsonSettings.JsonCompact.WithNullMembers()), Is.EqualTo("""{"NeverText":null,"NeverNumber":0,"NeverNullable":null}"""), $"{settings}");
+			}
+
+			// the runtime writes the items of a list from the definition of the type
+			foreach (var settings in new[] { CrystalJsonSettings.JsonCompact, CrystalJsonSettings.JsonCompact.WithNullMembers() })
+			{
+				var list = new List<ShapeConditions>() { new() };
+				Assert.That(CrystalJson.Serialize(list, settings, ShapeConverters.GetResolver()), Is.EqualTo("""[{"NeverText":null,"NeverNumber":0,"NeverNullable":null}]"""), $"{settings}");
 			}
 
 			VerifyParity(ShapeConverters.ShapeConditions.Default, new ShapeConditions() { NeverText = "a", NeverNumber = 1, NeverNullable = 0, NullText = "b", NullNullable = 0, DefaultText = "", DefaultNumber = 2, DefaultNullable = 0 });

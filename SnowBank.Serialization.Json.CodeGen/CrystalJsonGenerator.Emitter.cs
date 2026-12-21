@@ -2170,6 +2170,13 @@ namespace SnowBank.Serialization.Json.CodeGen
 					if (member.IsInitOnly) flags.Add(KnownTypeSymbols.CrystalJsonMemberFlagsFullName + ".InitOnly");
 					if (member.IsRequired) flags.Add(KnownTypeSymbols.CrystalJsonMemberFlagsFullName + ".Required");
 					if (member.IsKey) flags.Add(KnownTypeSymbols.CrystalJsonMemberFlagsFullName + ".Key");
+					if (member.IsRequiredPresence) flags.Add(KnownTypeSymbols.CrystalJsonMemberFlagsFullName + ".RequiredPresence");
+					switch (member.IgnoreCondition)
+					{
+						case "Never": flags.Add(KnownTypeSymbols.CrystalJsonMemberFlagsFullName + ".AlwaysEmit"); break;
+						case "WhenWritingNull": flags.Add(KnownTypeSymbols.CrystalJsonMemberFlagsFullName + ".OmitNullValues"); break;
+						case "WhenWritingDefault": flags.Add(KnownTypeSymbols.CrystalJsonMemberFlagsFullName + ".OmitDefaultValues"); break;
+					}
 
 					sb.AppendLine("new()");
 					sb.EnterBlock(comment: member.MemberName);
