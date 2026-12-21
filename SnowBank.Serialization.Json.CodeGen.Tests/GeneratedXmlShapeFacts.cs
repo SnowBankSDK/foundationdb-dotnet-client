@@ -87,8 +87,22 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		public object? Value { get; set; }
 	}
 
+	/// <summary>Dictionary in each format that supports keys with special characters</summary>
+	public sealed class XmlSpecialKeys
+	{
+		[XmlProperty(DictionaryFormat = CrystalXmlDictionaryFormat.KeyValueElements)]
+		public Dictionary<string, string>? Elements { get; set; }
+
+		[XmlProperty(DictionaryFormat = CrystalXmlDictionaryFormat.KeyAttribute)]
+		public Dictionary<string, string>? KeyAttributes { get; set; }
+
+		[XmlProperty(DictionaryFormat = CrystalXmlDictionaryFormat.KeyValueAttributes)]
+		public Dictionary<string, string>? Attributes { get; set; }
+	}
+
 	[CrystalConverter]
 	[CrystalXmlOutput]
+	[CrystalSerializable(typeof(XmlSpecialKeys))]
 	[CrystalSerializable(typeof(XmlSimilarNames))]
 	[CrystalSerializable(typeof(XmlOpenType))]
 	public static partial class XmlShapeGeneralSerializers;
@@ -139,6 +153,26 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 					var actual = System.Xml.Linq.XDocument.Parse(xml).Root!;
 					Assert.That(actual.Value, Is.EqualTo(expected.Value), $"{value.GetType().Name}");
 					Assert.That(actual.Name, Is.EqualTo(expected.Name));
+				}
+			}
+		}
+
+		[Test]
+		public void Test_Keys_And_Values_Of_A_Dictionary_Are_Escaped()
+		{
+			const string KEY = "k<1>&\"2\"";
+			const string VALUE = "v<3>&\"4\"";
+			var xml = XmlShapeGeneralSerializers.XmlSpecialKeys.ToXmlText(new XmlSpecialKeys() { Elements = new() { [KEY] = VALUE }, KeyAttributes = new() { [KEY] = VALUE }, Attributes = new() { [KEY] = VALUE } });
+			Log(xml);
+
+			var root = System.Xml.Linq.XDocument.Parse(xml).Root!;
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var name in new[] { "Elements", "KeyAttributes", "Attributes" })
+				{
+					var member = root.Element(name)!;
+					var texts = member.Descendants().SelectMany(static e => e.Attributes().Select(static a => a.Value).Concat(e.Nodes().OfType<System.Xml.Linq.XText>().Select(static t => t.Value)));
+					Assert.That(texts, Is.EquivalentTo([ KEY, VALUE ]), name);
 				}
 			}
 		}

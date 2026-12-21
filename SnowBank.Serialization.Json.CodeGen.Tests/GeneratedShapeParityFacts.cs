@@ -28,6 +28,7 @@
 namespace SnowBank.Serialization.Json.CodeGen.Tests
 {
 	using System.Collections.ObjectModel;
+	using System.ComponentModel.DataAnnotations;
 	using System.Globalization;
 	using System.Net;
 	using System.Runtime.Serialization;
@@ -179,13 +180,17 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		[STJ.JsonInclude]
 		private string? IncludedPrivateField;
 
+		private string? PrivateProperty { get; set; }
+
 		public string? ReadIncluded() => this.IncludedPrivateGetter;
 
 		public string? ReadIncludedField() => this.IncludedPrivateField;
 
 		public string? ReadPrivateField() => this.PrivateField;
 
-		public static ShapeAccess Create() => new() { Name = "a", PrivateGetter = "b", IncludedPrivateGetter = "c", PrivateSetter = "d", IncludedPrivateSetter = "e", PrivateField = "f", IncludedPrivateField = "g" };
+		public string? ReadPrivateProperty() => this.PrivateProperty;
+
+		public static ShapeAccess Create() => new() { Name = "a", PrivateGetter = "b", IncludedPrivateGetter = "c", PrivateSetter = "d", IncludedPrivateSetter = "e", PrivateField = "f", IncludedPrivateField = "g", PrivateProperty = "h" };
 	}
 
 	/// <summary>A constructor without parameters is used before a constructor that matches the members</summary>
@@ -446,6 +451,53 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		public string? Id { get; init; }
 	}
 
+	/// <summary>Members that can be changed, with a key, a declared default, and custom boolean literals</summary>
+	public sealed record ShapeEditable
+	{
+		[Key]
+		public string Id { get; set; } = "";
+
+		[JsonProperty(DefaultValue = 7)]
+		public int Level { get; set; } = 7;
+
+		[JsonProperty(DefaultValue = "none")]
+		public string Label { get; set; } = "none";
+
+		[JsonBooleanLiterals("0", "1")]
+		public bool Flag { get; set; }
+
+		public string? Note { get; set; }
+
+		public long Big { get; set; }
+
+		public bool Active { get; set; }
+
+		public int? Maybe { get; set; }
+
+		public Guid Token { get; set; }
+
+		public DateTime Date { get; set; }
+
+		public DateTimeOffset Instant { get; set; }
+
+		public ShapeColor Color { get; set; }
+
+		public List<int> Numbers { get; set; } = [ ];
+
+		public ShapePart? Part { get; set; }
+	}
+
+	/// <summary>Member that must be present in the document</summary>
+	[DataContract]
+	public sealed record ShapeContract
+	{
+		[DataMember(IsRequired = true)]
+		public string? Needed { get; set; }
+
+		[DataMember]
+		public string? Optional { get; set; }
+	}
+
 	[CrystalJsonConverter]
 	[CrystalSerializable(typeof(ShapeScalars))]
 	[CrystalSerializable(typeof(ShapeAnimal))]
@@ -460,6 +512,8 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 	[CrystalSerializable(typeof(ShapePrivateAccessors))]
 	[CrystalSerializable(typeof(ShapeDefaults))]
 	[CrystalSerializable(typeof(ShapeIdLast))]
+	[CrystalSerializable(typeof(ShapeEditable))]
+	[CrystalSerializable(typeof(ShapeContract))]
 	public static partial class ShapeConverters
 	{
 		// generated code goes here!
@@ -721,6 +775,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				Assert.That(decoded.IncludedPrivateSetter, Is.EqualTo("e"));
 				Assert.That(decoded.ReadIncludedField(), Is.EqualTo("g"));
 				Assert.That(decoded.ReadPrivateField(), Is.Null);
+				Assert.That(decoded.ReadPrivateProperty(), Is.Null);
 			}
 		}
 
@@ -748,7 +803,12 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 					Assert.That(resolver.TryResolveTypeDefinition(type, out var generated), Is.True, type.Name);
 					Assert.That(CrystalJson.DefaultResolver.TryResolveTypeDefinition(type, out var reflected), Is.True, type.Name);
 
-					Assert.That(generated!.Members.Select(static m => m.Name), Is.EquivalentTo(reflected!.Members.Select(static m => m.Name)), type.Name);
+					Assert.That(generated!.Type, Is.EqualTo(type), type.Name);
+					Assert.That(generated.TypeDiscriminatorProperty?.Value, Is.EqualTo(reflected!.TypeDiscriminatorProperty?.Value), $"discriminator property of {type.Name}");
+					Assert.That(generated.TypeDiscriminatorValue, Is.EqualTo(reflected.TypeDiscriminatorValue), $"discriminator value of {type.Name}");
+					Assert.That(generated.DerivedTypeMap?.Select(static kv => $"{kv.Key}:{kv.Value.Name}"), reflected.DerivedTypeMap is null ? Is.Null : Is.EquivalentTo(reflected.DerivedTypeMap.Select(static kv => $"{kv.Key}:{kv.Value.Name}")), $"derived types of {type.Name}");
+
+					Assert.That(generated.Members.Select(static m => m.Name), Is.EquivalentTo(reflected.Members.Select(static m => m.Name)), type.Name);
 					foreach (var actual in generated.Members)
 					{
 						var expected = reflected.Members.FirstOrDefault(m => m.Name == actual.Name);
@@ -764,6 +824,64 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 						Assert.That(actual.Flags & ~IGNORED, Is.EqualTo(expected.Flags & ~IGNORED), name);
 						Assert.That(actual.Setter is null, Is.EqualTo(actual.IsReadOnly || actual.IsInitOnly), $"setter of {name}");
 					}
+				}
+			}
+		}
+
+		[Test]
+		public void Test_The_Accessors_Of_A_Definition_Match_The_Reflection_Path()
+		{
+			var resolver = ShapeConverters.GetResolver();
+			Assert.That(resolver.TryResolveTypeDefinition<ShapeEditable>(out var generated), Is.True);
+			Assert.That(CrystalJson.DefaultResolver.TryResolveTypeDefinition<ShapeEditable>(out var reflected), Is.True);
+
+			var source = new ShapeEditable()
+			{
+				Id = "a", Level = 3, Label = "b", Flag = true, Note = "c", Big = 4_000_000_000L, Active = true, Maybe = 5,
+				Token = Guid.Parse("6ae8a5b5-0d7c-4b7d-8a57-0d0f7d6b2c11"), Date = new(2024, 2, 3, 4, 5, 6, DateTimeKind.Utc), Instant = new(2024, 2, 3, 4, 5, 6, TimeSpan.FromHours(2)),
+				Color = ShapeColor.Blue, Numbers = [ 1, 2 ], Part = MakePart("d"),
+			};
+			var json = (JsonObject) JsonValue.FromValue(source);
+
+			var target = new ShapeEditable();
+			var filled = new ShapeEditable();
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var actual in generated!.Members)
+				{
+					var expected = reflected!.Members.Single(m => m.Name == actual.Name);
+					Assert.That(actual.Getter(source), Is.EqualTo(expected.Getter(source)), $"getter of {actual.Name}");
+
+					if (actual.Name != nameof(ShapeEditable.Flag))
+					{ // the custom literals are read by the converter of the member
+						Assert.That(actual.Binder(json[actual.Name], actual.Type, CrystalJson.DefaultResolver), Is.EqualTo(expected.Binder(json[actual.Name], expected.Type, CrystalJson.DefaultResolver)), $"binder of {actual.Name}");
+					}
+
+					actual.Setter!(filled, actual.Getter(source));
+
+					// a null value gives the default of the member
+					actual.Setter(target, actual.Getter(source));
+					actual.Setter(target, null);
+				}
+
+				Assert.That(filled with { Numbers = source.Numbers }, Is.EqualTo(source));
+				Assert.That(filled.Numbers, Is.EqualTo(source.Numbers));
+				Assert.That(target with { Numbers = source.Numbers }, Is.EqualTo(new ShapeEditable() { Numbers = source.Numbers }));
+				Assert.That(target.Numbers, Is.Empty);
+			}
+		}
+
+		[Test]
+		public void Test_Custom_Boolean_Literals_Are_Written_For_Both_Values()
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var (flag, literal) in new[] { (false, "0"), (true, "1") })
+				{
+					var value = new ShapeEditable() { Flag = flag };
+					Assert.That(ShapeConverters.ShapeEditable.Pack(value)["Flag"], Is.EqualTo(JsonString.Return(literal)));
+					Assert.That(JsonValue.Parse(ShapeConverters.ShapeEditable.ToJsonText(value))["Flag"], Is.EqualTo(JsonString.Return(literal)));
+					Assert.That(JsonValue.FromValue(value)["Flag"], Is.EqualTo(JsonString.Return(literal)));
 				}
 			}
 		}
