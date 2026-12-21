@@ -1325,7 +1325,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		{
 			// the two formats disagree on purpose where the two PROFILES disagree: the DCJS JSON writes an enum as a number
 			// and a date in the Microsoft form, while the XML of the same value writes the enum's label and the ISO form.
-			// The char is the opposite case: both formats spell it as its code point, so it happens to agree.
+			// The char differs too: the DCJS JSON writes it as a string, and the XML writes its code point.
 			var probe = new ScalarProbe { EnumValue = Medium.Digital, Char = 'A' };
 
 			string json = LegacySerializers.ScalarProbe.ToJsonText(probe);
@@ -1336,8 +1336,8 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			{
 				Assert.That(json, Does.Contain("\"EnumValue\": 2"), "the DCJS JSON writes an enum as a number");
 				Assert.That(xml, Does.Contain("<EnumValue>Digital</EnumValue>"), "the DCS XML writes its label");
-				Assert.That(json, Does.Contain("\"Char\": 65"), "both formats spell a char as its code point");
-				Assert.That(xml, Does.Contain("<Char>65</Char>"));
+				Assert.That(json, Does.Contain("\"Char\": \"A\""), "the DCJS JSON writes a char as a string");
+				Assert.That(xml, Does.Contain("<Char>65</Char>"), "the DCS XML writes its code point");
 				Assert.That(json, Does.Contain("\"DateUtc\": \"\\/Date("), "the DCJS JSON writes a date in the Microsoft form");
 				Assert.That(xml, Does.Contain("<DateUtc>0001-01-01T00:00:00</DateUtc>"), "the DCS XML writes it in the ISO form");
 			}

@@ -2949,6 +2949,64 @@ namespace SnowBank.Data.Json.Tests
 		}
 
 		[Test]
+		public void Test_JsonValue_ReadOnly_FromValue_Dictionary_Is_Read_Only()
+		{
+			static void Verify<T>(T value) where T : notnull
+			{
+				using (Assert.EnterMultipleScope())
+				{
+					Assert.That(JsonValue.ReadOnly.FromValue(value), IsJson.ReadOnly, typeof(T).GetFriendlyName());
+					Assert.That(JsonValue.ReadOnly.FromValue((object) value), IsJson.ReadOnly, typeof(T).GetFriendlyName());
+					Assert.That(JsonValue.FromValue(value, CrystalJsonSettings.JsonReadOnly), IsJson.ReadOnly, typeof(T).GetFriendlyName());
+					Assert.That(JsonValue.FromValue(value), IsJson.Mutable, typeof(T).GetFriendlyName());
+				}
+			}
+
+			Verify(new Dictionary<string, string> { ["a"] = "b" });
+			Verify(new Dictionary<string, object?> { ["a"] = new Dictionary<string, object?> { ["b"] = 1 } });
+			Verify(new Dictionary<int, string[]> { [1] = [ "b" ] });
+			Verify(new Dictionary<string, Dictionary<string, int>> { ["a"] = new() { ["b"] = 1 } });
+		}
+
+		[Test]
+		public void Test_JsonWriter_WriteField_Char()
+		{
+			static string Write(Action<CrystalJsonWriter> handler, CrystalJsonSettings settings)
+			{
+				var writer = new CrystalJsonWriter(0, settings, CrystalJson.DefaultResolver);
+				var state = writer.BeginObject();
+				handler(writer);
+				writer.EndObject(state);
+				return writer.GetString();
+			}
+
+			var name = new JsonEncodedPropertyName("c");
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(Write((w) => w.WriteField("c", 'z'), CrystalJsonSettings.JsonCompact), Is.EqualTo("""{"c":"z"}"""));
+				Assert.That(Write((w) => w.WriteField(name, 'z'), CrystalJsonSettings.JsonCompact), Is.EqualTo("""{"c":"z"}"""));
+				Assert.That(Write((w) => w.WriteField("c", (char?) 'z'), CrystalJsonSettings.JsonCompact), Is.EqualTo("""{"c":"z"}"""));
+				Assert.That(Write((w) => w.WriteField(name, (char?) 'z'), CrystalJsonSettings.JsonCompact), Is.EqualTo("""{"c":"z"}"""));
+				Assert.That(Write((w) => w.WriteField("c", default(char?)), CrystalJsonSettings.JsonCompact), Is.EqualTo("{}"));
+				Assert.That(Write((w) => w.WriteField(name, default(char?)), CrystalJsonSettings.JsonCompact.WithNullMembers()), Is.EqualTo("""{"c":null}"""));
+				Assert.That(Write((w) => w.WriteField("c", '\0'), CrystalJsonSettings.JsonCompact.WithoutDefaultValues()), Is.EqualTo("{}"));
+			}
+		}
+
+		[Test]
+		public void Test_JsonWriter_Arrays_Of_Uuids_Are_Arrays_Of_Strings()
+		{
+			var guid = Guid.Parse("781b6235-f401-41a8-8d18-7a5b51e0465f");
+			var writer = new CrystalJsonWriter(0, CrystalJsonSettings.JsonCompact, CrystalJson.DefaultResolver);
+			writer.WriteArray([ guid, guid ]);
+			Assert.That(writer.GetString(), Is.EqualTo("""["781b6235-f401-41a8-8d18-7a5b51e0465f","781b6235-f401-41a8-8d18-7a5b51e0465f"]"""));
+
+			writer = new CrystalJsonWriter(0, CrystalJsonSettings.JsonCompact, CrystalJson.DefaultResolver);
+			writer.WriteArray([ (Uuid128) guid ]);
+			Assert.That(writer.GetString(), Is.EqualTo("""["781b6235-f401-41a8-8d18-7a5b51e0465f"]"""));
+		}
+
+		[Test]
 		public void Test_JsonValue_FromValue_KeyValuePair()
 		{
 			// KeyValuePair<K, V> instances, outside a dictionary, will be serialized as the array '[KEY, VALUE]', instead of '{ "Key": KEY, "Value": VALUE }', because it is more compact.

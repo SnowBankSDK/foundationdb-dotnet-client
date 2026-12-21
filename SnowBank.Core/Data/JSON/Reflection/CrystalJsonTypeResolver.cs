@@ -2835,7 +2835,7 @@ namespace SnowBank.Data.Json
 							throw CrystalJson.Errors.Parsing_FieldIsNullOrMissing(obj, member.Name, null);
 						}
 						// the parameter's own default value wins over the member's, and both over the type's default
-						arguments[i] = parameter.HasDefaultValue ? parameter.DefaultValue : member.HasDefaultValue ? member.DefaultValue : member.Type.GetDefaultValue();
+						arguments[i] = parameter.HasDefaultValue ? GetParameterDefaultValue(parameter) : member.HasDefaultValue ? member.DefaultValue : member.Type.GetDefaultValue();
 						continue;
 					}
 					if (child.IsNull)
@@ -2859,6 +2859,14 @@ namespace SnowBank.Data.Json
 					throw JsonBindingException.FailedToConstructTypeInstanceErrorOccurred(obj, type, e.InnerException);
 				}
 			};
+		}
+
+		/// <summary>Returns the default value of a constructor parameter, in a form that can be passed to the constructor</summary>
+		/// <remarks>Reflection returns the default value of a nullable enum as its underlying integer, which cannot be converted back when the constructor is invoked.</remarks>
+		private static object? GetParameterDefaultValue(ParameterInfo parameter)
+		{
+			var value = parameter.DefaultValue;
+			return value is not null && Nullable.GetUnderlyingType(parameter.ParameterType) is { IsEnum: true } enumType ? Enum.ToObject(enumType, value) : value;
 		}
 
 		/// <summary>Binds each parameter of <paramref name="constructor"/> to the serialized member of the same name (case-insensitive) and type</summary>

@@ -3404,6 +3404,54 @@ namespace SnowBank.Data.Json
 
 		#endregion
 
+		#region WriteField(..., char)
+
+		public void WriteField(string name, char value)
+		{
+			if (value != '\0' || !m_discardDefaults)
+			{
+				WriteName(name);
+				WriteValue(value);
+			}
+		}
+
+		public void WriteField(string name, char? value)
+		{
+			if (value.HasValue)
+			{
+				WriteName(name);
+				WriteValue(value.Value);
+			}
+			else
+			{
+				WriteFieldNull(name);
+			}
+		}
+
+		public void WriteField(JsonEncodedPropertyName name, char value)
+		{
+			if (value != '\0' || !m_discardDefaults)
+			{
+				WriteName(name);
+				WriteValue(value);
+			}
+		}
+
+		public void WriteField(JsonEncodedPropertyName name, char? value)
+		{
+			if (value.HasValue)
+			{
+				WriteName(name);
+				WriteValue(value.Value);
+			}
+			else
+			{
+				WriteFieldNull(name);
+			}
+		}
+
+		#endregion
+
 		#region WriteField(..., int)
 
 		public void WriteField(string name, int value)
@@ -6268,12 +6316,12 @@ namespace SnowBank.Data.Json
 			var state = BeginArray();
 
 			WriteHeadSeparator();
-			m_buffer.Write(array[0]);
+			WriteValue(array[0]);
 
 			for(int i = 1; i < array.Length; i++)
 			{
 				WriteTailSeparator();
-				m_buffer.Write(array[i]);
+				WriteValue(array[i]);
 			}
 
 			EndArray(state);
@@ -6302,12 +6350,12 @@ namespace SnowBank.Data.Json
 			var state = BeginArray();
 
 			WriteHeadSeparator();
-			m_buffer.Write(array[0]);
+			WriteValue(array[0]);
 
 			for(int i = 1; i < array.Length; i++)
 			{
 				WriteTailSeparator();
-				m_buffer.Write(array[i]);
+				WriteValue(array[i]);
 			}
 
 			EndArray(state);

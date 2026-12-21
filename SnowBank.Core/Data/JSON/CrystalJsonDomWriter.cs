@@ -736,6 +736,11 @@ namespace SnowBank.Data.Json
 			}
 			Leave(ref context, value);
 
+			if (m_readOnly)
+			{
+				obj.Freeze();
+			}
+
 			result = obj;
 			return true;
 		}
@@ -790,6 +795,11 @@ namespace SnowBank.Data.Json
 				);
 			}
 			Leave(ref context, value);
+
+			if (m_readOnly)
+			{
+				obj.Freeze();
+			}
 
 			result = obj;
 			return true;
