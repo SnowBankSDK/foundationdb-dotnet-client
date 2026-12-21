@@ -1254,7 +1254,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 									}
 								}
 							}
-							else if (member.Type.IsEnumerable(out var elemType))
+							else if (!IsReadOnlyDictionary(member.Type) && member.Type.IsEnumerable(out var elemType))
 							{
 								if (HasLocalProxy(elemType, out target))
 								{
@@ -2189,6 +2189,8 @@ namespace SnowBank.Serialization.Json.CodeGen
 					}
 					//TODO: Attributes? is it needed?
 					string typedInstance = $"(({typeDef.Type.FullyQualifiedName}) instance)";
+					// a cast copies a boxed struct, and the setter must change the instance itself
+					string unboxedInstance = $"global::System.Runtime.CompilerServices.Unsafe.Unbox<{typeDef.Type.FullyQualifiedName}>(instance)";
 					if (!member.NeedsGetterThunk)
 					{
 						sb.AppendLine($"Getter = (instance) => {typedInstance}.{member.MemberName},");
@@ -2233,15 +2235,15 @@ namespace SnowBank.Serialization.Json.CodeGen
 						}
 						if (!member.NeedsSetterThunk)
 						{
-							sb.AppendLine($"Setter = (instance, value) => {typedInstance}.{member.MemberName} = {valueExpr} /* {tag} */,");
+							sb.AppendLine($"Setter = (instance, value) => {(typeDef.Type.IsValueType() ? unboxedInstance : typedInstance)}.{member.MemberName} = {valueExpr} /* {tag} */,");
 						}
 						else if (!typeDef.Type.IsValueType())
 						{
 							sb.AppendLine($"Setter = (instance, value) => __set_{member.MemberName}({typedInstance}, {valueExpr}) /* {tag} */,");
 						}
 						else
-						{ // same boxed-copy semantics as the direct struct assignment above
-							sb.AppendLine($"Setter = (instance, value) => {{ var typed = ({typeDef.Type.FullyQualifiedName}) instance; __set_{member.MemberName}(ref typed, {valueExpr}); }} /* {tag} */,");
+						{
+							sb.AppendLine($"Setter = (instance, value) => __set_{member.MemberName}(ref {unboxedInstance}, {valueExpr}) /* {tag} */,");
 						}
 					}
 
@@ -2698,7 +2700,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				if (typeDef.OnDeserializing != null)
 				{ // [OnDeserializing] must observe a constructed, unpopulated instance, which an object initializer cannot offer: the members are written as statements
 					sb.AppendLine($"var instance = new {typeDef.Type.FullyQualifiedName}({constructorArgs});");
-					EmitCallbackInvocation(sb, typeDef.OnDeserializing, "instance", "obj");
+					EmitCallbackInvocation(sb, typeDef, typeDef.OnDeserializing, "instance", "obj");
 					sb.NewLine();
 					foreach (var (member, expr) in assignments)
 					{
@@ -2707,7 +2709,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 							: $"instance.{member.MemberName} = {expr};");
 					}
 					sb.NewLine();
-					EmitCallbackInvocation(sb, typeDef.OnDeserialized, "instance", "obj");
+					EmitCallbackInvocation(sb, typeDef, typeDef.OnDeserialized, "instance", "obj");
 					sb.AppendLine("return instance;");
 				}
 				else
@@ -2728,7 +2730,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 						{
 							if (member.NeedsSetterThunk) sb.AppendLine($"__set_{member.MemberName}({instanceArg}, {expr});");
 						}
-						EmitCallbackInvocation(sb, typeDef.OnDeserialized, "instance", "obj");
+						EmitCallbackInvocation(sb, typeDef, typeDef.OnDeserialized, "instance", "obj");
 						sb.AppendLine("return instance;");
 					}
 				}
@@ -2791,7 +2793,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 			/// <summary>Emits the call to one lifecycle callback, or nothing when the type does not declare it</summary>
 			/// <param name="documentExpr">Expression yielding the document being bound, for the deserialize pair; <see langword="null"/> on the serialize side, which has no document</param>
 			/// <remarks>The parameter shapes were validated at parse time (CJSON0015), so the emitted call needs no runtime test.</remarks>
-			private static void EmitCallbackInvocation(CSharpCodeBuilder sb, CrystalJsonCallbackMetadata? callback, string instanceExpr, string? documentExpr)
+			private static void EmitCallbackInvocation(CSharpCodeBuilder sb, CrystalJsonTypeMetadata typeDef, CrystalJsonCallbackMetadata? callback, string instanceExpr, string? documentExpr)
 			{
 				if (callback is null) return;
 
@@ -2804,7 +2806,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				};
 
 				sb.AppendLine(callback.IsNonPublic
-					? $"__cb_{callback.MethodName}({instanceExpr}{(arg != null ? ", " + arg : "")});"
+					? $"__cb_{callback.MethodName}({(typeDef.Type.IsValueType() ? "ref " : "")}{instanceExpr}{(arg != null ? ", " + arg : "")});"
 					: $"{instanceExpr}.{callback.MethodName}({arg ?? ""});");
 			}
 
@@ -2849,7 +2851,10 @@ namespace SnowBank.Serialization.Json.CodeGen
 					{ // no [UnsafeAccessor] on this target: reflection, same shape as the member accessors
 						var types = argType != null ? $"[ typeof({argType}) ]" : "global::System.Type.EmptyTypes";
 						sb.AppendLine($"private static readonly global::System.Reflection.MethodInfo __mi_{cb.MethodName} = typeof({typeFullName}).GetMethod({CSharpCodeBuilder.Constant(cb.MethodName)}, global::System.Reflection.BindingFlags.Instance | global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.NonPublic, null, {types}, null)!;");
-						sb.AppendLine($"private static void __cb_{cb.MethodName}({instanceParam}{argParam}) => __mi_{cb.MethodName}.Invoke(instance, {(argType != null ? "[ document ]" : "null")});");
+						var invokeArgs = argType != null ? "[ document ]" : "null";
+						sb.AppendLine(isStruct
+							? $"private static void __cb_{cb.MethodName}({instanceParam}{argParam}) {{ object boxed = instance; __mi_{cb.MethodName}.Invoke(boxed, {invokeArgs}); instance = ({typeFullName}) boxed; }}"
+							: $"private static void __cb_{cb.MethodName}({instanceParam}{argParam}) => __mi_{cb.MethodName}.Invoke(instance, {invokeArgs});");
 					}
 					sb.NewLine();
 				}
@@ -3117,7 +3122,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					sb.NewLine();
 				}
 
-				EmitCallbackInvocation(sb, typeDef.OnSerializing, "instance", null);
+				EmitCallbackInvocation(sb, typeDef, typeDef.OnSerializing, "instance", null);
 				sb.NewLine();
 
 				foreach (var member in typeDef.Members)
@@ -3156,7 +3161,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					}
 					sb.NewLine();
 				}
-				EmitCallbackInvocation(sb, typeDef.OnSerialized, "instance", null);
+				EmitCallbackInvocation(sb, typeDef, typeDef.OnSerialized, "instance", null);
 
 				sb.AppendLine(typeDef.Type.IsValueType() ? "context.Leave();" : "context.Leave(instance);");
 				sb.AppendLine($"return settings.IsReadOnly() ? {KnownTypeSymbols.CrystalJsonMarshallFullName}.FreezeTopLevel(obj) : obj;");
@@ -3324,7 +3329,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					}
 				}
 
-				EmitCallbackInvocation(sb, typeDef.OnSerializing, "instance", null);
+				EmitCallbackInvocation(sb, typeDef, typeDef.OnSerializing, "instance", null);
 
 				foreach (var member in typeDef.Members)
 				{
@@ -3332,7 +3337,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				}
 				sb.NewLine();
 
-				EmitCallbackInvocation(sb, typeDef.OnSerialized, "instance", null);
+				EmitCallbackInvocation(sb, typeDef, typeDef.OnSerialized, "instance", null);
 
 				sb.AppendLine("writer.EndObject(state);");
 				sb.AppendLine("writer.LeaveDepth();");
@@ -3525,10 +3530,6 @@ namespace SnowBank.Serialization.Json.CodeGen
 						{
 							return $"/* local-string-dict */ {GetLocalSerializerRef(target)}.PackObject(ref context, {getterExpr})";
 						}
-						if (!valueType.IsValueType())
-						{
-							return $"/* fallback-string-dict */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.PackEnumerable({getterExpr}, settings, resolver)";
-						}
 					}
 					else if (keyType.IsInt32())
 					{
@@ -3543,15 +3544,10 @@ namespace SnowBank.Serialization.Json.CodeGen
 								return $"/* local-int-dict-of-array */ {this.GetLocalSerializerRef(target)}.PackObject(ref context, {getterExpr}!)";
 							}
 						}
-
-						if (!valueType.IsValueType())
-						{
-							return $"/* fallback-dict-int */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.PackEnumerable({getterExpr}, settings, resolver)";
-						}
 					}
-					//else: int? other well known type?
+					// any other dictionary is packed as an object by the runtime, and not as a sequence of pairs
 				}
-				else if (concreteType.IsEnumerable(out var elemType))
+				else if (!IsReadOnlyDictionary(concreteType) && concreteType.IsEnumerable(out var elemType))
 				{
 					// if the elem type is a local type, we will use the generated serializer
 					if (IsLocallyGeneratedType(elemType, out target, out _))
@@ -3680,6 +3676,9 @@ namespace SnowBank.Serialization.Json.CodeGen
 				return this.TypeMap.TryGetValue(type, out metadata);
 			}
 
+			/// <summary>Tests if a type is <see cref="IReadOnlyDictionary{TKey,TValue}"/>, which does not implement <see cref="IDictionary{TKey,TValue}"/> and would pass for a sequence of pairs</summary>
+			private static bool IsReadOnlyDictionary(TypeMetadata type) => type is { NameSpace: "System.Collections.Generic", Name: "IReadOnlyDictionary" };
+
 			/// <summary>Test if a type has some locally generated serialization methods</summary>
 			private bool IsLocallyGeneratedType(TypeMetadata type, [MaybeNullWhen(false)] out CrystalJsonTypeMetadata metadata, out bool nullableOfT)
 			{
@@ -3781,8 +3780,13 @@ namespace SnowBank.Serialization.Json.CodeGen
 					return;
 				}
 
-				if (IsLocallyGeneratedType(member.Type, out var subDef, out _))
+				if (IsLocallyGeneratedType(member.Type, out var subDef, out var isNullableMember))
 				{ // we have a local generated serializer for this!
+					if (isNullableMember)
+					{ // the serializer is for T, and not for T?
+						sb.AppendLine($"if ({getterExpr} is {{ }} v{member.MemberName}) writer.WriteField({propertyName}, v{member.MemberName}, {this.GetLocalSerializerRef(subDef)}); else writer.WriteField({propertyName}, default({KnownTypeSymbols.JsonValueFullName})); // local-serializer-nullable");
+						return;
+					}
 					sb.AppendLine($"writer.WriteField({propertyName}, {getterExpr}, {this.GetLocalSerializerRef(subDef)}); // local-serializer");
 					return;
 				}
@@ -3827,7 +3831,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 						return;
 					}
 				}
-				else if (member.Type.IsEnumerable(out var elemType))
+				else if (!IsReadOnlyDictionary(member.Type) && member.Type.IsEnumerable(out var elemType))
 				{
 					if (IsLocallyGeneratedType(elemType, out subDef, out _))
 					{ // we have a local generated serializer for this!

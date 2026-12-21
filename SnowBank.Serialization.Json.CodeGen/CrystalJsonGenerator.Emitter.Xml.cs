@@ -718,7 +718,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				// the same bracket the JSON side puts around its member loop, in the same place: after the element is
 				// opened and its discriminator written, before anything reads the value (the ATTRIBUTE members included,
 				// which are read below and not at the WriteStartElement above)
-				EmitXmlCallbackInvocation(sb, typeDef.OnSerializing);
+				EmitXmlCallbackInvocation(sb, typeDef, typeDef.OnSerializing);
 
 				if (typeDef.Type.IsCrystalXmlSerializable())
 				{ // the type writes its own content: this body owns the element shell, and nothing else
@@ -743,7 +743,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				}
 
 				sb.NewLine();
-				EmitXmlCallbackInvocation(sb, typeDef.OnSerialized);
+				EmitXmlCallbackInvocation(sb, typeDef, typeDef.OnSerialized);
 				sb.AppendLine("emitter.WriteEndElement(in name);");
 				sb.LeaveBlock("WriteXmlElement");
 				sb.NewLine();
@@ -776,11 +776,11 @@ namespace SnowBank.Serialization.Json.CodeGen
 			/// <para>The only difference is the name of the instance: the XML bodies call their parameter <c>value</c>, where the JSON
 			/// ones call it <c>instance</c>.</para>
 			/// </remarks>
-			private static void EmitXmlCallbackInvocation(CSharpCodeBuilder sb, CrystalJsonCallbackMetadata? callback)
+			private static void EmitXmlCallbackInvocation(CSharpCodeBuilder sb, CrystalJsonTypeMetadata typeDef, CrystalJsonCallbackMetadata? callback)
 			{
 				if (callback is null) return;
 
-				EmitCallbackInvocation(sb, callback, "value", null);
+				EmitCallbackInvocation(sb, typeDef, callback, "value", null);
 			}
 
 			/// <summary>Resolves the name of the root element of a type: the data contract's own name, else the type name through the container's naming policy</summary>

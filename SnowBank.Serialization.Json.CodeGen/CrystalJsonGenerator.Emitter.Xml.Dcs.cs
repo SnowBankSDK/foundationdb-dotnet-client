@@ -789,12 +789,12 @@ namespace SnowBank.Serialization.Json.CodeGen
 				// the same bracket the JSON side puts around its member loop, in the same place: after the element is
 				// opened and its annotation written, before anything reads the value. On the ISerializable dialect this
 				// lands around the GetObjectData call, which is where the reference serializer fires them too.
-				EmitXmlCallbackInvocation(sb, typeDef.OnSerializing);
+				EmitXmlCallbackInvocation(sb, typeDef, typeDef.OnSerializing);
 
 				WriteXmlDcsBody(sb, names, typeDef);
 
 				sb.NewLine();
-				EmitXmlCallbackInvocation(sb, typeDef.OnSerialized);
+				EmitXmlCallbackInvocation(sb, typeDef, typeDef.OnSerialized);
 				sb.AppendLine("emitter.WriteEndElement(in name);");
 				sb.LeaveBlock("WriteXmlDcsElement");
 				sb.NewLine();

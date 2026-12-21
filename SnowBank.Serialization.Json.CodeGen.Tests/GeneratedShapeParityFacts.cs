@@ -1,0 +1,555 @@
+#region Copyright (c) 2023-2026 SnowBank SAS, (c) 2005-2023 Doxense SAS
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+// 	* Redistributions of source code must retain the above copyright
+// 	  notice, this list of conditions and the following disclaimer.
+// 	* Redistributions in binary form must reproduce the above copyright
+// 	  notice, this list of conditions and the following disclaimer in the
+// 	  documentation and/or other materials provided with the distribution.
+// 	* Neither the name of SnowBank nor the
+// 	  names of its contributors may be used to endorse or promote products
+// 	  derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+// ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL SNOWBANK SAS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+#endregion
+
+
+namespace SnowBank.Serialization.Json.CodeGen.Tests
+{
+	using System.Collections.ObjectModel;
+	using System.Globalization;
+	using System.Net;
+	using System.Runtime.Serialization;
+	using NodaTime;
+	using STJ = System.Text.Json.Serialization;
+
+	#region Types...
+
+	public sealed record ShapePart
+	{
+		public required string Label { get; init; }
+
+		public int Weight { get; init; }
+	}
+
+	public readonly record struct ShapePoint
+	{
+		public int X { get; init; }
+
+		public int Y { get; init; }
+	}
+
+	public enum ShapeColor
+	{
+		Red,
+		Green,
+		Blue,
+	}
+
+	/// <summary>Type that reads and writes its own format (an array of two numbers)</summary>
+#pragma warning disable CJSON0025 // no proxy for this type
+	public sealed record ShapeRange(int Begin, int End) : IJsonSerializable, IJsonPackable, IJsonDeserializable<ShapeRange>
+	{
+		public void JsonSerialize(CrystalJsonWriter writer) => this.JsonPack(writer.Settings, writer.Resolver).JsonSerialize(writer);
+
+		public JsonValue JsonPack(CrystalJsonSettings settings, ICrystalJsonTypeResolver resolver) => JsonArray.Create(this.Begin, this.End);
+
+		public static ShapeRange JsonDeserialize(JsonValue value, ICrystalJsonTypeResolver? resolver = null)
+		{
+			var items = value.AsArray();
+			return new(items.Get<int>(0), items.Get<int>(1));
+		}
+	}
+#pragma warning restore CJSON0025
+
+	public sealed class ShapePartCollection : Collection<ShapePart>;
+
+	/// <summary>One required member per form that the generator reads in a different way</summary>
+	public sealed record ShapeRequired
+	{
+		public required bool Flag { get; init; }
+		public required int Count { get; init; }
+		public required double Ratio { get; init; }
+		public required string Text { get; init; }
+		public required string? NullableText { get; init; }
+		public required int? NullableCount { get; init; }
+		public required Guid Uid { get; init; }
+		public required Instant Seen { get; init; }
+		public required ShapeColor Color { get; init; }
+		public required IPAddress Address { get; init; }
+		public required ShapePart Part { get; init; }
+		public required ShapePart? NullablePart { get; init; }
+		public required ShapePoint Point { get; init; }
+		public required ShapeRange Range { get; init; }
+		public required string[] Strings { get; init; }
+		public required int[] Ints { get; init; }
+		public required long[] Longs { get; init; }
+		public required double[] Doubles { get; init; }
+		public required Guid[] Uids { get; init; }
+		public required Uuid128[] LongIds { get; init; }
+		public required List<string> StringList { get; init; }
+		public required List<int> IntList { get; init; }
+		public required List<Guid> UidList { get; init; }
+		public required ShapePart[] Parts { get; init; }
+		public required List<ShapePart> PartList { get; init; }
+		public required ShapePartCollection PartCollection { get; init; }
+		public required IReadOnlyList<ShapePart> PartSequence { get; init; }
+		public required HashSet<string> StringSet { get; init; }
+		public required Dictionary<string, string> TextByName { get; init; }
+		public required Dictionary<int, string> TextByIndex { get; init; }
+		public required Dictionary<Guid, string> TextByUid { get; init; }
+		public required Dictionary<int, string[]> TextsByIndex { get; init; }
+		public required IReadOnlyDictionary<string, string[]> ReadOnlyTexts { get; init; }
+		public required Dictionary<string, ShapePart> PartByName { get; init; }
+		public required Dictionary<int, ShapePart> PartByIndex { get; init; }
+		public required Dictionary<string, ShapePart[]> PartsByName { get; init; }
+		public required JsonObject Object { get; init; }
+		public required JsonArray Array { get; init; }
+		public required JsonValue Value { get; init; }
+	}
+
+	/// <summary>One member per scalar type that both paths support, in its plain and nullable forms</summary>
+	public sealed record ShapeScalars
+	{
+		public bool BoolValue { get; init; }
+		public char CharValue { get; init; }
+		public sbyte SbyteValue { get; init; }
+		public byte ByteValue { get; init; }
+		public short ShortValue { get; init; }
+		public ushort UshortValue { get; init; }
+		public int IntValue { get; init; }
+		public uint UintValue { get; init; }
+		public long LongValue { get; init; }
+		public ulong UlongValue { get; init; }
+		public float FloatValue { get; init; }
+		public double DoubleValue { get; init; }
+		public decimal DecimalValue { get; init; }
+		public Guid GuidValue { get; init; }
+		public Uuid128 Uuid128Value { get; init; }
+		public Uuid96 Uuid96Value { get; init; }
+		public DateTime DateTimeValue { get; init; }
+		public DateTimeOffset DateTimeOffsetValue { get; init; }
+		public DateOnly DateOnlyValue { get; init; }
+		public TimeSpan TimeSpanValue { get; init; }
+		public Instant InstantValue { get; init; }
+		public Duration DurationValue { get; init; }
+		public ShapeColor ShapeColorValue { get; init; }
+
+		public bool? NullableBoolValue { get; init; }
+		public char? NullableCharValue { get; init; }
+		public sbyte? NullableSbyteValue { get; init; }
+		public byte? NullableByteValue { get; init; }
+		public short? NullableShortValue { get; init; }
+		public ushort? NullableUshortValue { get; init; }
+		public int? NullableIntValue { get; init; }
+		public uint? NullableUintValue { get; init; }
+		public long? NullableLongValue { get; init; }
+		public ulong? NullableUlongValue { get; init; }
+		public float? NullableFloatValue { get; init; }
+		public double? NullableDoubleValue { get; init; }
+		public decimal? NullableDecimalValue { get; init; }
+		public Guid? NullableGuidValue { get; init; }
+		public Uuid128? NullableUuid128Value { get; init; }
+		public Uuid96? NullableUuid96Value { get; init; }
+		public DateTime? NullableDateTimeValue { get; init; }
+		public DateTimeOffset? NullableDateTimeOffsetValue { get; init; }
+		public DateOnly? NullableDateOnlyValue { get; init; }
+		public TimeSpan? NullableTimeSpanValue { get; init; }
+		public Instant? NullableInstantValue { get; init; }
+		public Duration? NullableDurationValue { get; init; }
+		public ShapeColor? NullableShapeColorValue { get; init; }
+		public string? Text { get; init; }
+		public Uri? Address { get; init; }
+		public Version? Version { get; init; }
+	}
+
+	/// <summary>Same members as <see cref="ShapeRequired"/>, nullable and not required</summary>
+	public sealed record ShapeOptional
+	{
+		public bool? Flag { get; init; }
+		public int? Count { get; init; }
+		public double? Ratio { get; init; }
+		public string? Text { get; init; }
+		public Guid? Uid { get; init; }
+		public Instant? Seen { get; init; }
+		public ShapeColor? Color { get; init; }
+		public IPAddress? Address { get; init; }
+		public ShapePart? Part { get; init; }
+		public ShapePoint? Point { get; init; }
+		public ShapeRange? Range { get; init; }
+		public string[]? Strings { get; init; }
+		public int[]? Ints { get; init; }
+		public long[]? Longs { get; init; }
+		public double[]? Doubles { get; init; }
+		public Guid[]? Uids { get; init; }
+		public Uuid128[]? LongIds { get; init; }
+		public List<string>? StringList { get; init; }
+		public List<int>? IntList { get; init; }
+		public List<Guid>? UidList { get; init; }
+		public ShapePart[]? Parts { get; init; }
+		public List<ShapePart>? PartList { get; init; }
+		public ShapePartCollection? PartCollection { get; init; }
+		public IReadOnlyList<ShapePart>? PartSequence { get; init; }
+		public HashSet<string>? StringSet { get; init; }
+		public Dictionary<string, string>? TextByName { get; init; }
+		public Dictionary<int, string>? TextByIndex { get; init; }
+		public Dictionary<Guid, string>? TextByUid { get; init; }
+		public Dictionary<int, string[]>? TextsByIndex { get; init; }
+		public IReadOnlyDictionary<string, string[]>? ReadOnlyTexts { get; init; }
+		public Dictionary<string, ShapePart>? PartByName { get; init; }
+		public Dictionary<int, ShapePart>? PartByIndex { get; init; }
+		public Dictionary<string, ShapePart[]>? PartsByName { get; init; }
+		public JsonObject? Object { get; init; }
+		public JsonArray? Array { get; init; }
+		public JsonValue? Value { get; init; }
+	}
+
+	/// <summary>Struct with a required member, a member behind an accessor, and callbacks</summary>
+	public record struct ShapeStruct
+	{
+		public ShapeStruct() { }
+
+		public required string Name { get; set; }
+
+		public int Level { get; set; }
+
+		public ShapePart? Part { get; set; }
+
+		[STJ.JsonInclude]
+		private int Secret { get; set; }
+
+		[STJ.JsonInclude]
+		public int HalfOpen { get; private set; }
+
+		[STJ.JsonIgnore]
+		public string Trace { get; private set; } = "";
+
+		public static ShapeStruct Create(string name, int level, int secret, int halfOpen, ShapePart? part) => new() { Name = name, Level = level, Secret = secret, HalfOpen = halfOpen, Part = part };
+
+		[OnDeserialized]
+		private void AfterRead() => this.Trace += "read;";
+	}
+
+	/// <summary>Struct with a private member, and a callback before and after the members are read</summary>
+	public struct ShapeMutableStruct
+	{
+		public int Level { get; set; }
+
+		[STJ.JsonInclude]
+		private string? Secret { get; set; }
+
+		[STJ.JsonIgnore]
+		public string? Trace { get; private set; }
+
+		public static ShapeMutableStruct Create(int level, string? secret) => new() { Level = level, Secret = secret };
+
+		public readonly string? GetSecret() => this.Secret;
+
+		[OnDeserializing]
+		private void BeforeRead() => this.Trace = $"before:{this.Level};";
+
+		[OnDeserialized]
+		private void AfterRead() => this.Trace += $"after:{this.Level}";
+	}
+
+	/// <summary>Members whose getter, or both accessors, are private</summary>
+	public sealed class ShapePrivateAccessors
+	{
+		[STJ.JsonInclude]
+		public string? WriteOnlyForOthers { private get; set; }
+
+		[STJ.JsonInclude]
+		private int Hidden { get; set; }
+
+		[STJ.JsonInclude]
+		private string? HiddenField;
+
+		public string? GetHiddenField() => this.HiddenField;
+
+		public int Visible { get; set; }
+
+		public static ShapePrivateAccessors Create(string? text, int hidden, string? field, int visible) => new() { WriteOnlyForOthers = text, Hidden = hidden, HiddenField = field, Visible = visible };
+	}
+
+	/// <summary>Constructor parameters with a default value of each kind of literal</summary>
+	public sealed record ShapeDefaults(
+		string Name,
+		string Text = "a\"b",
+		bool Flag = true,
+		char Letter = 'x',
+		int Count = -3,
+		long Big = 4_000_000_000L,
+		float Ratio = 0.5f,
+		double Precise = 1e100,
+		decimal Price = 1.5m,
+		ShapeColor Color = ShapeColor.Blue,
+		int? Maybe = 5,
+		ShapeColor? MaybeColor = ShapeColor.Green,
+		string? None = null
+	);
+
+	/// <summary>The identifier is not the first member that is declared</summary>
+	public sealed record ShapeIdLast
+	{
+		public string? Name { get; init; }
+
+		public int Level { get; init; }
+
+		public string? Id { get; init; }
+	}
+
+	[CrystalJsonConverter]
+	[CrystalSerializable(typeof(ShapeScalars))]
+	[CrystalSerializable(typeof(ShapeRequired))]
+	[CrystalSerializable(typeof(ShapeOptional))]
+	[CrystalSerializable(typeof(ShapeStruct))]
+	[CrystalSerializable(typeof(ShapeMutableStruct))]
+	[CrystalSerializable(typeof(ShapePrivateAccessors))]
+	[CrystalSerializable(typeof(ShapeDefaults))]
+	[CrystalSerializable(typeof(ShapeIdLast))]
+	public static partial class ShapeConverters
+	{
+		// generated code goes here!
+	}
+
+	#endregion
+
+	/// <summary>Compares the generated converters with the reflection path, on every form of member that the generator reads or writes in a different way</summary>
+	[TestFixture]
+	[Category("Core-SDK")]
+	[Category("Core-JSON")]
+	public sealed class GeneratedShapeParityFacts : SimpleTest
+	{
+
+		private static ShapePart MakePart(string label) => new() { Label = label, Weight = label.Length };
+
+		private static ShapeRequired MakeRequired() => new()
+		{
+			Flag = true, Count = 42, Ratio = 1.5, Text = "hello", NullableText = "world", NullableCount = 7,
+			Uid = Guid.Parse("b6a16abe-e30c-4198-8358-5f0d8fd9c283"), Seen = Instant.FromUtc(2024, 10, 12, 17, 37, 42), Color = ShapeColor.Green, Address = IPAddress.Parse("192.168.1.2"),
+			Part = MakePart("one"), NullablePart = MakePart("three"), Point = new() { X = 1, Y = 2 }, Range = new(10, 20),
+			Strings = [ "a", "b" ], Ints = [ 1, 2 ], Longs = [ 3, 4 ], Doubles = [ 0.5, 1.5 ], Uids = [ Guid.Parse("781b6235-f401-41a8-8d18-7a5b51e0465f") ],
+			LongIds = [ Uuid128.Parse("e0ec5a2a-4d3b-4a4f-9d6b-7b4a0a3a6f0e") ], StringList = [ "c" ], IntList = [ 5 ], UidList = [ Guid.Parse("f512fdd2-c306-4158-9a0a-31d4c0c70f40") ],
+			Parts = [ MakePart("x"), MakePart("yy") ], PartList = [ MakePart("zzz") ], PartCollection = [ MakePart("w") ], PartSequence = [ MakePart("v") ], StringSet = [ "s" ],
+			TextByName = new() { ["k"] = "v" }, TextByIndex = new() { [1] = "v" }, TextByUid = new() { [Guid.Parse("781b6235-f401-41a8-8d18-7a5b51e0465f")] = "v" },
+			TextsByIndex = new() { [2] = [ "v" ] }, ReadOnlyTexts = new Dictionary<string, string[]>() { ["k"] = [ "v" ] },
+			 PartByName = new() { ["p"] = MakePart("p") }, PartByIndex = new() { [12] = MakePart("q") }, PartsByName = new() { ["r"] = [ MakePart("r") ] },
+			Object = JsonObject.Create("foo", 1), Array = JsonArray.Create(1, 2), Value = JsonString.Return("any"),
+		};
+
+		/// <summary>Reads a document, and returns the outcome in a form that can be compared: the name of the exception, or the document written from the result</summary>
+		private static string Read<T>(Func<T> read)
+		{
+			try
+			{
+				return CrystalJson.Serialize(read(), CrystalJsonSettings.JsonCompact.WithNullMembers());
+			}
+			catch (Exception e)
+			{
+				return e.GetType().Name;
+			}
+		}
+
+		/// <summary>Checks that both paths write the same document, and that they read it the same way with each of its members left out, or set to null</summary>
+		private static void VerifyParity<T>(IJsonConverter<T> converter, T value, bool withNulls = true)
+			where T : notnull
+		{
+			var expected = JsonObject.Parse(CrystalJson.Serialize(value, CrystalJsonSettings.JsonCompact));
+			Log($"{typeof(T).Name}: {expected:C}");
+
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(JsonValue.Parse(CrystalJson.Serialize(value, converter, CrystalJsonSettings.JsonCompact)), IsJson.EqualTo(expected), "text");
+				Assert.That(converter.Pack(value), IsJson.EqualTo(expected), "Pack");
+				Assert.That(Read(() => converter.Unpack(expected, null)), Is.EqualTo(Read(() => value)), "Unpack");
+
+				foreach (var name in expected.Keys)
+				{
+					var without = expected.Copy(); without.Remove(name);
+					Assert.That(Read(() => converter.Unpack(without, null)), Is.EqualTo(Read(() => CrystalJson.Deserialize<T>(without.ToJsonText()))), $"without {name}");
+
+					if (!withNulls) continue;
+					var withNull = expected.Copy(); withNull[name] = JsonNull.Null;
+					Assert.That(Read(() => converter.Unpack(withNull, null)), Is.EqualTo(Read(() => CrystalJson.Deserialize<T>(withNull.ToJsonText()))), $"null {name}");
+				}
+			}
+		}
+
+		private static ShapeScalars MakeScalars() => new()
+		{
+			BoolValue = true, NullableBoolValue = true,
+			CharValue = 'z', NullableCharValue = 'z',
+			SbyteValue = -8, NullableSbyteValue = -8,
+			ByteValue = 200, NullableByteValue = 200,
+			ShortValue = -1600, NullableShortValue = -1600,
+			UshortValue = 60000, NullableUshortValue = 60000,
+			IntValue = -32, NullableIntValue = -32,
+			UintValue = 4_000_000_000, NullableUintValue = 4_000_000_000,
+			LongValue = -5_000_000_000, NullableLongValue = -5_000_000_000,
+			UlongValue = 18_000_000_000_000_000_000, NullableUlongValue = 18_000_000_000_000_000_000,
+			FloatValue = 1.5f, NullableFloatValue = 1.5f,
+			DoubleValue = -2.5e100, NullableDoubleValue = -2.5e100,
+			DecimalValue = 12.50m, NullableDecimalValue = 12.50m,
+			GuidValue = Guid.Parse("781b6235-f401-41a8-8d18-7a5b51e0465f"), NullableGuidValue = Guid.Parse("781b6235-f401-41a8-8d18-7a5b51e0465f"),
+			Uuid128Value = Uuid128.Parse("e0ec5a2a-4d3b-4a4f-9d6b-7b4a0a3a6f0e"), NullableUuid128Value = Uuid128.Parse("e0ec5a2a-4d3b-4a4f-9d6b-7b4a0a3a6f0e"),
+			Uuid96Value = Uuid96.MaxValue, NullableUuid96Value = Uuid96.MaxValue,
+			DateTimeValue = new(2024, 10, 12, 17, 37, 42, DateTimeKind.Utc), NullableDateTimeValue = new(2024, 10, 12, 17, 37, 42, DateTimeKind.Utc),
+			DateTimeOffsetValue = new(2024, 10, 12, 17, 37, 42, TimeSpan.FromHours(2)), NullableDateTimeOffsetValue = new(2024, 10, 12, 17, 37, 42, TimeSpan.FromHours(2)),
+			DateOnlyValue = new(2024, 10, 12), NullableDateOnlyValue = new(2024, 10, 12),
+			TimeSpanValue = TimeSpan.FromSeconds(12.5), NullableTimeSpanValue = TimeSpan.FromSeconds(12.5),
+			InstantValue = Instant.FromUtc(2024, 10, 12, 17, 37, 42), NullableInstantValue = Instant.FromUtc(2024, 10, 12, 17, 37, 42),
+			DurationValue = Duration.FromSeconds(90), NullableDurationValue = Duration.FromSeconds(90),
+			ShapeColorValue = ShapeColor.Blue, NullableShapeColorValue = ShapeColor.Blue,
+			Text = "hello", Address = new("https://example.org/foo"), Version = new(1, 2, 3),
+		};
+
+		[Test]
+		public void Test_Scalar_Members()
+		{
+			VerifyParity(ShapeConverters.ShapeScalars.Default, MakeScalars());
+			// the NUL character is null in the text, and a string in the DOM
+			VerifyParity(ShapeConverters.ShapeScalars.Default, new ShapeScalars() { CharValue = 'a' });
+		}
+
+		/// <summary>Reads every member through both proxies, then copies every member into an empty document through the setters</summary>
+		private static void VerifyProxies(IJsonReadOnlyProxy readOnly, IJsonWritableProxy writable, IJsonWritableProxy target, JsonObject expected)
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var name in expected.Keys)
+				{
+					var value = readOnly.GetType().GetProperty(name)!.GetValue(readOnly);
+					Assert.That(JsonValue.FromValue(value), IsJson.EqualTo(expected[name]), $"read-only {name}");
+
+					var property = writable.GetType().GetProperty(name)!;
+					value = property.GetValue(writable);
+					Assert.That(JsonValue.FromValue(value), IsJson.EqualTo(expected[name]), $"writable {name}");
+
+					property.SetValue(target, value);
+					Assert.That(target.ToJsonValue()[name], IsJson.EqualTo(expected[name]), $"JSON written by the setter of {name}");
+				}
+				Assert.That(target.ToJsonValue(), IsJson.EqualTo(expected));
+			}
+		}
+
+		[Test]
+		public void Test_Scalar_Members_Through_The_Proxies()
+		{
+			var value = MakeScalars();
+			var expected = JsonObject.Parse(CrystalJson.Serialize(value));
+			VerifyProxies(ShapeConverters.ShapeScalars.ToReadOnly(value), ShapeConverters.ShapeScalars.ToMutable(value), ShapeConverters.ShapeScalars.ToMutable(new JsonObject()), expected);
+		}
+
+		[Test]
+		public void Test_Required_Members_Through_The_Proxies()
+		{
+			var value = MakeRequired();
+			var expected = JsonObject.Parse(CrystalJson.Serialize(value));
+			VerifyProxies(ShapeConverters.ShapeRequired.ToReadOnly(value), ShapeConverters.ShapeRequired.ToMutable(value), ShapeConverters.ShapeRequired.ToMutable(new JsonObject()), expected);
+		}
+
+		[Test]
+		public void Test_Optional_Members_Through_The_Proxies()
+		{
+			// same members, without the nullable twins
+			var expected = JsonObject.Parse(CrystalJson.Serialize(MakeRequired()));
+			foreach (var name in (string[]) [ "NullableText", "NullableCount", "NullablePart" ]) expected.Remove(name);
+			VerifyProxies(ShapeConverters.ShapeOptional.ToReadOnly(expected), ShapeConverters.ShapeOptional.ToMutable(expected.Copy()), ShapeConverters.ShapeOptional.ToMutable(new JsonObject()), expected);
+
+			// a member that is not in the document reads as null, or as a proxy of a missing value
+			var empty = ShapeConverters.ShapeOptional.ToReadOnly(JsonObject.ReadOnly.Empty);
+			var emptyWritable = ShapeConverters.ShapeOptional.ToMutable(new JsonObject());
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var property in typeof(ShapeOptional).GetProperties())
+				{
+					Assert.That(JsonValue.FromValue(empty.GetType().GetProperty(property.Name)!.GetValue(empty)).IsNullOrMissing(), Is.True, $"read-only {property.Name}");
+					Assert.That(JsonValue.FromValue(emptyWritable.GetType().GetProperty(property.Name)!.GetValue(emptyWritable)).IsNullOrMissing(), Is.True, $"writable {property.Name}");
+				}
+			}
+		}
+
+
+		[Test]
+		public void Test_Required_Members() => VerifyParity(ShapeConverters.ShapeRequired.Default, MakeRequired());
+
+		[Test]
+		public void Test_Required_Member_Missing_From_The_Document_Throws()
+		{
+			// only the non-nullable members: a missing nullable member reads as null
+			var json = ShapeConverters.ShapeRequired.Pack(MakeRequired()).AsObject();
+			Assert.That(json, Has.Count.EqualTo(typeof(ShapeRequired).GetProperties().Length));
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var name in json.Keys)
+				{
+					var without = json.Copy(); without.Remove(name);
+					Assert.That(() => ShapeConverters.ShapeRequired.Unpack(without), name.StartsWith("Nullable") ? Throws.Nothing : Throws.InstanceOf<JsonBindingException>().With.Message.Contains(name), name);
+				}
+			}
+		}
+
+		[Test]
+		public void Test_Optional_Members()
+		{
+			var all = MakeRequired();
+			VerifyParity(ShapeConverters.ShapeOptional.Default, new ShapeOptional()
+			{
+				Flag = all.Flag, Count = all.Count, Ratio = all.Ratio, Text = all.Text, Uid = all.Uid, Seen = all.Seen, Color = all.Color, Address = all.Address, Part = all.Part, Point = all.Point, Range = all.Range,
+				Strings = all.Strings, Ints = all.Ints, Longs = all.Longs, Doubles = all.Doubles, Uids = all.Uids, LongIds = all.LongIds, StringList = all.StringList, IntList = all.IntList, UidList = all.UidList,
+				Parts = all.Parts, PartList = all.PartList, PartCollection = all.PartCollection, PartSequence = all.PartSequence, StringSet = all.StringSet,
+				TextByName = all.TextByName, TextByIndex = all.TextByIndex, TextByUid = all.TextByUid, TextsByIndex = all.TextsByIndex, ReadOnlyTexts = all.ReadOnlyTexts, PartByName = all.PartByName, PartByIndex = all.PartByIndex, PartsByName = all.PartsByName, Object = all.Object, Array = all.Array, Value = all.Value,
+			});
+			VerifyParity(ShapeConverters.ShapeOptional.Default, new ShapeOptional());
+		}
+
+		[Test]
+		public void Test_Struct_With_Private_Members_And_Callbacks()
+		{
+			VerifyParity(ShapeConverters.ShapeStruct.Default, ShapeStruct.Create("foo", 1, 2, 3, MakePart("bar")));
+			VerifyParity(ShapeConverters.ShapeMutableStruct.Default, ShapeMutableStruct.Create(4, "hush"));
+
+			var decoded = ShapeConverters.ShapeStruct.Deserialize("""{ "Name": "foo", "Level": 1, "Secret": 2, "HalfOpen": 3 }""");
+			Assert.That(decoded.Trace, Is.EqualTo("read;"), "the callback runs on the instance that is returned, not on a copy");
+
+			var mutable = ShapeConverters.ShapeMutableStruct.Deserialize("""{ "Level": 4, "Secret": "hush" }""");
+			Assert.That(mutable.Trace, Is.EqualTo("before:0;after:4"));
+			Assert.That(mutable.GetSecret(), Is.EqualTo("hush"));
+		}
+
+		[Test]
+		public void Test_Private_Accessors() => VerifyParity(ShapeConverters.ShapePrivateAccessors.Default, ShapePrivateAccessors.Create("a", 1, "b", 2));
+
+		[Test]
+		public void Test_Constructor_Parameters_With_A_Default_Value()
+		{
+			var expected = new ShapeDefaults("foo");
+			Assert.That(ShapeConverters.ShapeDefaults.Deserialize("""{ "Name": "foo" }"""), Is.EqualTo(expected));
+			Assert.That(CrystalJson.Deserialize<ShapeDefaults>("""{ "Name": "foo" }"""), Is.EqualTo(expected));
+
+			// an explicit null reads as the default value of the parameter in the generated converter, and as the default value of its type through reflection
+			VerifyParity(ShapeConverters.ShapeDefaults.Default, new ShapeDefaults("bar", "t", true, 'z', 1, 2, 3, 4, 5, ShapeColor.Green, 6, ShapeColor.Blue, "some"), withNulls: false);
+		}
+
+		[Test]
+		public void Test_The_Id_Is_Written_First()
+		{
+			var value = new ShapeIdLast() { Name = "foo", Level = 1, Id = "bar" };
+			VerifyParity(ShapeConverters.ShapeIdLast.Default, value);
+			Assert.That(ShapeConverters.ShapeIdLast.ToJsonText(value, CrystalJsonSettings.JsonCompact), Is.EqualTo("""{"Id":"bar","Name":"foo","Level":1}"""));
+		}
+
+	}
+
+}
