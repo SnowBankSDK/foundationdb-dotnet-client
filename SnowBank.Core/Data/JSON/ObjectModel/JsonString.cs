@@ -27,6 +27,7 @@
 namespace SnowBank.Data.Json
 {
 	using System;
+	using System.Collections.Immutable;
 	using System.Collections.Frozen;
 	using System.Globalization;
 	using System.Net;
@@ -976,6 +977,8 @@ namespace SnowBank.Data.Json
 						case TypeCode.SByte: return ToSByte();
 						//note: decimal and DateTime are not 'IsPrimitive' !
 					}
+					if (typeof(IntPtr) == type) return new IntPtr(ToInt64());
+					if (typeof(UIntPtr) == type) return new UIntPtr(ToUInt64());
 				}
 				else if (typeof(DateTime) == type)
 				{
@@ -987,6 +990,10 @@ namespace SnowBank.Data.Json
 				}
 				else if (type.IsEnum)
 				{
+					if (CrystalJson.IsReflectionSupported && CrystalJsonTypeResolver.GetAttributeConverter(type) is { } converter)
+					{ // a converter declared on the enum decides the format
+						return converter.UnpackBoxed(this, resolver);
+					}
 					// honors custom output tokens ([JsonStringEnumMemberName], [EnumMember(Value=...)]); plain Enum.Parse otherwise
 					return CrystalJsonEnumCache.ParseBoxed(type, m_value);
 				}
@@ -1004,7 +1011,11 @@ namespace SnowBank.Data.Json
 				}
 				else if (typeof(Uuid64) == type)
 				{
-					return ToUInt64();
+					return ToUuid64();
+				}
+				else if (typeof(Uuid48) == type)
+				{
+					return ToUuid48();
 				}
 				else if (typeof(Uuid96) == type)
 				{
@@ -1026,6 +1037,23 @@ namespace SnowBank.Data.Json
 				{
 					return ToTimeOnly();
 				}
+#if NET5_0_OR_GREATER
+				// System.Half does not exist on netstandard2.0
+				else if (typeof(Half) == type)
+				{
+					return ToHalf();
+				}
+#endif
+#if NET8_0_OR_GREATER
+				else if (typeof(Int128) == type)
+				{
+					return ToInt128();
+				}
+				else if (typeof(UInt128) == type)
+				{
+					return ToUInt128();
+				}
+#endif
 				else if (typeof(char[]) == type)
 				{
 					return m_value.ToCharArray();
@@ -1033,6 +1061,10 @@ namespace SnowBank.Data.Json
 				else if (typeof(byte[]) == type)
 				{ // by convention should be a Base64 encoded string
 					return ToBuffer();
+				}
+				else if (typeof(ImmutableArray<byte>) == type)
+				{
+					return ImmutableArray.Create(ToBuffer());
 				}
 				else if (typeof(ArraySegment<byte>) == type)
 				{
@@ -1090,9 +1122,9 @@ namespace SnowBank.Data.Json
 			}
 
 			// maybe we have a custom binder?
-			if (resolver.TryResolveTypeDefinition(type, out var def) && def.CustomBinder is not null)
+			if (CrystalJsonTypeResolver.TryBindCustomType(this, type, resolver, out var custom))
 			{
-				return def.CustomBinder(this, type, resolver);
+				return custom;
 			}
 
 			throw JsonBindingException.CannotBindJsonStringToThisType(this, type);
@@ -1916,6 +1948,12 @@ namespace SnowBank.Data.Json
 		/// <inheritdoc />
 		public override Uuid64? ToUuid64OrDefault(Uuid64? defaultValue = null) => string.IsNullOrEmpty(m_value) ? defaultValue : Uuid64.Parse(m_value);
 
+		/// <inheritdoc />
+		public override Uuid48 ToUuid48(Uuid48 defaultValue = default) => string.IsNullOrEmpty(m_value) ? defaultValue : Uuid48.Parse(m_value);
+
+		/// <inheritdoc />
+		public override Uuid48? ToUuid48OrDefault(Uuid48? defaultValue = null) => string.IsNullOrEmpty(m_value) ? defaultValue : Uuid48.Parse(m_value);
+
 		public bool TryConvertToUuid64(out Uuid64 result) => TryConvertToUuid64(m_value, out result);
 
 		internal static bool TryConvertToUuid64(ReadOnlySpan<char> literal, out Uuid64 result)
@@ -2259,9 +2297,9 @@ namespace SnowBank.Data.Json
 		public override NodaTime.Duration ToDuration(NodaTime.Duration defaultValue = default)
 		{
 			string value = m_value;
-			return string.IsNullOrEmpty(value)
-				? defaultValue
-				: NodaTime.Duration.FromTicks((long) (double.Parse(value) * NodaTime.NodaConstants.TicksPerSecond));
+			return string.IsNullOrEmpty(value) ? defaultValue
+				: double.TryParse(value, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var seconds) ? NodaTime.Duration.FromTicks((long) (seconds * NodaTime.NodaConstants.TicksPerSecond))
+				: NodaTime.Text.DurationPattern.Roundtrip.Parse(value).GetValueOrThrow();
 		}
 
 		/// <inheritdoc />

@@ -26,6 +26,7 @@
 
 namespace SnowBank.Data.Json
 {
+	using System.Collections.Immutable;
 	using System.Collections;
 	using System.Linq.Expressions;
 	using System.Reflection;
@@ -239,6 +240,10 @@ namespace SnowBank.Data.Json
 				  // instead of silently flattening the shape; jagged arrays (T[][]) are fine
 					throw new JsonSerializationException($"Cannot serialize multi-dimensional array of type '{runtimeType.GetFriendlyName()}': arrays with more than one dimension have no JSON representation, convert to a jagged array (T[][]) instead.");
 				}
+				if (value is byte[] bytes && runtimeType == typeof(byte[]))
+				{ // Base64 text, same as in the text writer
+					return JsonString.Return(bytes);
+				}
 				if (CrystalJson.IsReflectionSupported && TryConvertListObject(ref context, (IList) value, runtimeType, out result))
 				{
 					return result;
@@ -277,6 +282,11 @@ namespace SnowBank.Data.Json
 					{
 						return result;
 					}
+				}
+
+				if (CrystalJson.IsReflectionSupported && CrystalJsonVisitor.GetDictionaryEntriesReader(runtimeType) is { } entriesReader)
+				{ // => { K: V }, for a type that only implements the generic interfaces
+					return ConvertDictionaryEntries(ref context, value, entriesReader);
 				}
 
 				if (value is IList ilist)
@@ -354,6 +364,11 @@ namespace SnowBank.Data.Json
 				//TODO: detect ValueTask and ValueTask<T> ?
 			}
 
+
+			if (CrystalJson.IsReflectionSupported && CrystalJsonTypeResolver.Combine(m_resolver).TryPackCustomType(value, runtimeType, m_settings, out result))
+			{ // the custom resolver has a converter for this type
+				return result;
+			}
 
 			if (CrystalJson.IsReflectionSupported && TryConvertFromTypeDefinition(ref context, value, declaredType, runtimeType, out result))
 			{
@@ -518,6 +533,31 @@ namespace SnowBank.Data.Json
 				result = JsonNumber.Return((decimal) value);
 				return true;
 			}
+#if NET5_0_OR_GREATER
+			// System.Half does not exist on netstandard2.0
+			if (typeof(Half) == type)
+			{
+				result = JsonNumber.Return((Half) value);
+				return true;
+			}
+#endif
+#if NET8_0_OR_GREATER
+			if (typeof(Int128) == type)
+			{
+				result = JsonNumber.Return((Int128) value);
+				return true;
+			}
+			if (typeof(UInt128) == type)
+			{
+				result = JsonNumber.Return((UInt128) value);
+				return true;
+			}
+#endif
+			if (typeof(Uuid48) == type)
+			{
+				result = JsonNumber.Return((Uuid48) value);
+				return true;
+			}
 			if (typeof(Uuid128) == type)
 			{
 				result = JsonString.Return((Uuid128) value);
@@ -546,6 +586,12 @@ namespace SnowBank.Data.Json
 			if (typeof(TimeOnly) == type)
 			{
 				result = JsonNumber.Return((TimeOnly) value);
+				return true;
+			}
+
+			if (type.IsEnum && CrystalJsonTypeResolver.GetAttributeConverter(type) is { } enumConverter)
+			{ // a converter declared on the enum decides the format, same as in the text writer
+				result = enumConverter.PackBoxed(value, m_settings, m_resolver);
 				return true;
 			}
 
@@ -635,6 +681,11 @@ namespace SnowBank.Data.Json
 			if (typeof(Slice) == type)
 			{
 				result = JsonString.Return((Slice) value);
+				return true;
+			}
+			if (typeof(ImmutableArray<byte>) == type)
+			{ // Base64 text, same as in the text writer
+				result = JsonString.Return(((ImmutableArray<byte>) value).AsSpan());
 				return true;
 			}
 			if (typeof(ArraySegment<byte>) == type)
@@ -731,7 +782,6 @@ namespace SnowBank.Data.Json
 				JsonValue val;
 				if (kvp.Value == null)
 				{
-					if (m_discardNulls) continue;
 					val = JsonNull.Null;
 				}
 				else
@@ -791,7 +841,6 @@ namespace SnowBank.Data.Json
 				JsonValue val;
 				if (kvp.Value == null)
 				{
-					if (m_discardNulls) continue;
 					val = JsonNull.Null;
 				}
 				else
@@ -816,6 +865,28 @@ namespace SnowBank.Data.Json
 			return true;
 		}
 
+		/// <summary>Converts a dictionary that only implements the generic interfaces</summary>
+		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
+		private JsonObject ConvertDictionaryEntries(ref VisitingContext context, object value, CrystalJsonVisitor.DictionaryEntriesReader reader)
+		{
+			MarkVisited(ref context, value);
+			var obj = BeginObject();
+			foreach (var entry in reader.GetEntries(value))
+			{
+				obj.Add(
+					FormatName(TypeHelper.ConvertKeyToString(entry.Key)),
+					entry.Value is null ? JsonNull.Null : ParseObjectInternal(ref context, entry.Value, reader.ValueType, null)
+				);
+			}
+			Leave(ref context, value);
+
+			if (m_readOnly)
+			{
+				obj.Freeze();
+			}
+			return obj;
+		}
+
 		[ContractAnnotation("=>true,result:notnull; =>false,result:null")]
 		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
 		internal bool TryConvertListObject(ref VisitingContext context, IList values, Type listType, out JsonValue result)
@@ -831,7 +902,9 @@ namespace SnowBank.Data.Json
 				elemType = genType.GetGenericArguments()[0];
 			}
 
-			if (values.Count == 0)
+			// the 'Count' of the default value of ImmutableArray<T> throws
+			bool isDefaultArray = listType.IsValueType && listType.IsSameGenericType(typeof(ImmutableArray<>)) && values.Equals(Activator.CreateInstance(listType));
+			if (isDefaultArray || values.Count == 0)
 			{
 				result = m_readOnly ? JsonArray.ReadOnly.Empty : new JsonArray();
 				return true;
@@ -893,7 +966,7 @@ namespace SnowBank.Data.Json
 		{
 			Contract.Debug.Requires(value != null && declaredType != null && runtimeType != null);
 
-			if (!m_resolver.TryResolveTypeDefinition(runtimeType, out var typeDef))
+			if (!CrystalJsonTypeResolver.Combine(m_resolver).TryResolveTypeDefinition(runtimeType, out var typeDef))
 			{
 				result = null!;
 				return false;

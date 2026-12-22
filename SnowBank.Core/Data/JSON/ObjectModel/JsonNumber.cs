@@ -192,18 +192,6 @@ namespace SnowBank.Data.Json
 			[FieldOffset(0)]
 			public readonly ulong Unsigned;
 
-#if NET8_0_OR_GREATER
-
-			[FieldOffset(0)]
-			public readonly Int128 Signed128;
-
-			[FieldOffset(0)]
-			public readonly UInt128 Unsigned128;
-
-#endif
-
-			//TODO: another view for Int128/UInt28?
-
 			#endregion
 
 			#region Constructors...
@@ -243,22 +231,6 @@ namespace SnowBank.Data.Json
 			{
 				this.Unsigned = value;
 			}
-
-#if NET8_0_OR_GREATER
-
-			[MethodImpl(MethodImplOptions.AggressiveInlining)]
-			public Number(Int128 value)
-			{
-				this.Signed128 = value;
-			}
-
-			[MethodImpl(MethodImplOptions.AggressiveInlining)]
-			public Number(UInt128 value)
-			{
-				this.Unsigned128 = value;
-			}
-
-#endif
 
 			#endregion
 
@@ -302,6 +274,9 @@ namespace SnowBank.Data.Json
 						_ => x.Unsigned == y.Unsigned
 					};
 				}
+				// a double can be larger than any decimal
+				if (xKind == Kind.Double && ExceedsDecimal(x.Double)) return false;
+				if (yKind == Kind.Double && ExceedsDecimal(y.Double)) return false;
 				// need to adapt one or the other to the "largest" type
 				if (xKind == Kind.Decimal) return x.Decimal == y.ToDecimal(yKind);
 				if (yKind == Kind.Decimal) return y.Decimal == x.ToDecimal(xKind);
@@ -310,6 +285,10 @@ namespace SnowBank.Data.Json
 				if (xKind == Kind.Signed) return (x.Signed == y.Signed) & (y.Signed >= 0); // x signed, y unsigned
 				return (x.Signed == y.Signed) & (x.Signed >= 0); // x unsigned, y signed
 			}
+
+			/// <summary>Tests if a double cannot be converted into a decimal (too large, infinite, or not a number)</summary>
+			[Pure]
+			public static bool ExceedsDecimal(double value) => !(Math.Abs(value) < 7.9228162514264338E28);
 
 			public static int CompareTo(in Number x, Kind xKind, in Number y, Kind yKind) => yKind switch
 			{
@@ -349,7 +328,7 @@ namespace SnowBank.Data.Json
 			[Pure]
 			public int CompareTo(Kind kind, double value) => kind switch
 			{
-				Kind.Decimal => this.Decimal.CompareTo((decimal) value),
+				Kind.Decimal => ExceedsDecimal(value) ? decimal.ToDouble(this.Decimal).CompareTo(value) : this.Decimal.CompareTo((decimal) value),
 				Kind.Double => this.Double.CompareTo(value),
 				Kind.Signed => ((double) this.Signed).CompareTo(value),
 				_ => ((double) this.Unsigned).CompareTo(value)
@@ -361,7 +340,7 @@ namespace SnowBank.Data.Json
 			public int CompareTo(Kind kind, decimal value) => kind switch
 			{
 				Kind.Decimal => this.Decimal.CompareTo(value),
-				Kind.Double => new decimal(this.Double).CompareTo(value),
+				Kind.Double => ExceedsDecimal(this.Double) ? this.Double.CompareTo(decimal.ToDouble(value)) : new decimal(this.Double).CompareTo(value),
 				Kind.Signed => new decimal((double) this.Signed).CompareTo(value),
 				_ => new decimal((double) this.Unsigned).CompareTo(value)
 			};
@@ -1451,11 +1430,19 @@ namespace SnowBank.Data.Json
 
 		/// <summary>Returns the equivalent <see cref="JsonNumber"/></summary>
 		[Pure]
-		public static JsonNumber Create(Int128 value) => new(new Number(value), Kind.Signed, StringConverters.ToString(value));
+		public static JsonNumber Create(Int128 value)
+			=> value >= long.MinValue && value <= long.MaxValue ? new(new Number((long) value), Kind.Signed, StringConverters.ToString(value))
+			 : value >= 0 ? Create((UInt128) value)
+			 : value >= (Int128) decimal.MinValue ? new(new Number((decimal) value), Kind.Decimal, StringConverters.ToString(value))
+			 : new(new Number((double) value), Kind.Double, StringConverters.ToString(value)); // the literal holds all the digits
 
 		/// <summary>Returns the equivalent <see cref="JsonNumber"/></summary>
 		[Pure]
-		public static JsonNumber Create(UInt128 value) => new(new Number(value), Kind.Unsigned, StringConverters.ToString(value));
+		public static JsonNumber Create(UInt128 value)
+			=> value <= long.MaxValue ? new(new Number((long) value), Kind.Signed, StringConverters.ToString(value))
+			 : value <= ulong.MaxValue ? new(new Number((ulong) value), Kind.Unsigned, StringConverters.ToString(value))
+			 : value <= (UInt128) decimal.MaxValue ? new(new Number((decimal) value), Kind.Decimal, StringConverters.ToString(value))
+			 : new(new Number((double) value), Kind.Double, StringConverters.ToString(value)); // the literal holds all the digits
 
 #endif
 
@@ -2186,6 +2173,10 @@ namespace SnowBank.Data.Json
 						{
 							return new IntPtr(ToInt64());
 						}
+						if (type == typeof(UIntPtr))
+						{
+							return new UIntPtr(ToUInt64());
+						}
 					}
 						
 					// maybe the BCL will find a way... ?
@@ -2200,7 +2191,12 @@ namespace SnowBank.Data.Json
 
 			if (type.IsEnum)
 			{ // Enumeration
-				
+
+				if (CrystalJson.IsReflectionSupported && CrystalJsonTypeResolver.GetAttributeConverter(type) is { } converter)
+				{ // a converter declared on the enum decides the format
+					return converter.UnpackBoxed(this, resolver);
+				}
+
 				// first convert to an integer, since decimal => enum is not supported.
 				// note: enums may not use Int32! we have to bind to the UnderlyingType
 				// OPTIMIZE: but 99+% do, maybe hot path for int?
@@ -2232,6 +2228,19 @@ namespace SnowBank.Data.Json
 				return ToDecimal();
 			}
 
+			if (type == typeof(DateTimeOffset)) return ToDateTimeOffset();
+			if (type == typeof(DateOnly)) return ToDateOnly();
+			if (type == typeof(TimeOnly)) return ToTimeOnly();
+#if NET5_0_OR_GREATER
+			// System.Half does not exist on netstandard2.0
+			if (type == typeof(Half)) return ToHalf();
+#endif
+#if NET8_0_OR_GREATER
+			if (type == typeof(Int128)) return ToInt128();
+			if (type == typeof(UInt128)) return ToUInt128();
+#endif
+			if (type == typeof(Uuid48)) return ToUuid48();
+
 			if (type == typeof(JsonValue) || type == typeof(JsonNumber))
 			{ // this is already a JSON value!
 				return this;
@@ -2247,9 +2256,9 @@ namespace SnowBank.Data.Json
 			resolver ??= CrystalJson.DefaultResolver;
 
 			// maybe we have a custom binder?
-			if (resolver.TryResolveTypeDefinition(type, out var def) && def.CustomBinder is not null)
+			if (CrystalJsonTypeResolver.TryBindCustomType(this, type, resolver, out var custom))
 			{
-				return def.CustomBinder(this, type, resolver);
+				return custom;
 			}
 
 			// cannot bind a number to this type
@@ -2335,7 +2344,7 @@ namespace SnowBank.Data.Json
 					case Kind.Signed:   writer.WriteRaw(m_value.Signed.ToString(CultureInfo.InvariantCulture)); return;
 					case Kind.Unsigned: writer.WriteRaw(m_value.Unsigned.ToString(CultureInfo.InvariantCulture)); return;
 					case Kind.Decimal:  writer.WriteRaw(m_value.Decimal.ToString(CultureInfo.InvariantCulture)); return;
-					default:            writer.WriteRaw(m_value.Double.ToString("F0", CultureInfo.InvariantCulture)); return;
+					default:            writer.WriteRaw(System.Numerics.BigInteger.Parse(this.Literal, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)); return; // the double does not hold all the digits
 				}
 			}
 
@@ -2642,12 +2651,19 @@ namespace SnowBank.Data.Json
 #if NET8_0_OR_GREATER
 
 		/// <inheritdoc />
-		public override Int128 ToInt128(Int128 _ = default) => m_value.ToInt128(m_kind);
+		public override Int128 ToInt128(Int128 _ = default)
+			=> IsLargeInteger() && Int128.TryParse(this.Literal, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var exact) ? exact
+			 : m_value.ToInt128(m_kind);
 
 		/// <inheritdoc />
-		public override UInt128 ToUInt128(UInt128 _ = default) => m_value.ToUInt128(m_kind);
+		public override UInt128 ToUInt128(UInt128 _ = default)
+			=> IsLargeInteger() && UInt128.TryParse(this.Literal, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var exact) ? exact
+			 : m_value.ToUInt128(m_kind);
 
 #endif
+
+		/// <summary>Tests if this is an integer larger than a <see cref="decimal"/>, whose exact digits are only in the literal</summary>
+		private bool IsLargeInteger() => m_kind == Kind.Double && Number.ExceedsDecimal(m_value.Double) && !double.IsInfinity(m_value.Double) && !this.IsFloatShaped;
 
 		/// <inheritdoc />
 		public override decimal ToDecimal(decimal _ = 0)
@@ -2898,7 +2914,10 @@ namespace SnowBank.Data.Json
 		}
 
 		/// <inheritdoc />
-		public bool Equals(JsonNumber? value) => value is not null && Number.Equals(in m_value, m_kind, in value.m_value, value.m_kind);
+		public bool Equals(JsonNumber? value)
+			=> value is not null
+			&& Number.Equals(in m_value, m_kind, in value.m_value, value.m_kind)
+			&& (!IsLargeInteger() || !value.IsLargeInteger() || this.Literal == value.Literal); // two large integers can share the same nearest double
 
 		/// <inheritdoc />
 		public bool Equals(JsonString? value)
@@ -3006,19 +3025,19 @@ namespace SnowBank.Data.Json
 		/// <inheritdoc />
 		public bool Equals(Int128 value) => m_kind switch
 		{
-			Kind.Decimal => m_value.Decimal == (decimal) value,
-			Kind.Double => m_value.Double == (double) value,
+			Kind.Decimal => decimal.IsInteger(m_value.Decimal) && (Int128) m_value.Decimal == value,
+			Kind.Double => m_value.Double == (double) value && (!IsLargeInteger() || ToInt128() == value),
 			Kind.Signed => m_value.Signed == value,
-			Kind.Unsigned => value >= 0 && m_value.Unsigned == (ulong) value,
+			Kind.Unsigned => m_value.Unsigned == value,
 			_ => false
 		};
 
 		/// <inheritdoc />
 		public bool Equals(UInt128 value) => m_kind switch
 		{
-			Kind.Decimal => m_value.Decimal == (decimal) value,
-			Kind.Double => m_value.Double == (double) value,
-			Kind.Signed => m_value.Signed == (long) value,
+			Kind.Decimal => m_value.Decimal >= 0 && decimal.IsInteger(m_value.Decimal) && (UInt128) m_value.Decimal == value,
+			Kind.Double => m_value.Double == (double) value && (!IsLargeInteger() || ToUInt128() == value),
+			Kind.Signed => m_value.Signed >= 0 && (ulong) m_value.Signed == value,
 			Kind.Unsigned => m_value.Unsigned == value,
 			_ => false
 		};
@@ -3103,6 +3122,12 @@ namespace SnowBank.Data.Json
 				case Kind.Decimal:
 				{
 					decimal d = m_value.Decimal;
+					if (d is < long.MinValue or > ulong.MaxValue) return d.GetHashCode();
+					if (d > long.MaxValue)
+					{
+						ulong u = (ulong) d;
+						return (u == d) ? u.GetHashCode() : d.GetHashCode();
+					}
 					long l = (long) d;
 					return (l == d) ? l.GetHashCode() : d.GetHashCode();
 				}

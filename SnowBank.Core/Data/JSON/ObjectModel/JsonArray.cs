@@ -3248,15 +3248,7 @@ namespace SnowBank.Data.Json
 		public override object? Bind(Type? type, ICrystalJsonTypeResolver? resolver = null)
 		{
 			//note: we cannot use JIT optimization here, because the type will usually be an array or list of value types, which itself is not a value type.
-			if (resolver is not null && !ReferenceEquals(resolver, CrystalJson.DefaultResolver))
-			{
-				if (!resolver.TryGetConverterFor(type ?? typeof(object), out var converter))
-				{
-					throw new NotSupportedException(); //TODO: error message!
-				}
-				return converter.BindJsonValue(this, resolver);
-			}
-			return CrystalJson.DefaultResolver.BindJsonArray(type, this);
+			return CrystalJsonTypeResolver.Combine(resolver).BindJsonArray(type, this);
 		}
 
 		/// <summary>Returns an array of <see cref="JsonValue"/> with the same items as this <see cref="JsonArray"/></summary>

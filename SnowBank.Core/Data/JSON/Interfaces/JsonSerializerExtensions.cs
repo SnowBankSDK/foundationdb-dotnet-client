@@ -693,11 +693,7 @@ namespace SnowBank.Data.Json
 
 			foreach (var kv in obj)
 			{
-				if (!int.TryParse(kv.Key, out int k))
-				{
-					throw new InvalidOperationException("Cannot parse non-integer key");
-				}
-				res.Add(k, serializer.UnpackItem(kv.Value, resolver));
+				res.Add(CrystalJsonTypeResolver.ParseDictionaryKey<int>(kv.Key, resolver), serializer.UnpackItem(kv.Value, resolver));
 			}
 
 			return res;

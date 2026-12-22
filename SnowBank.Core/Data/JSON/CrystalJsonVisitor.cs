@@ -33,6 +33,7 @@
 namespace SnowBank.Data.Json
 {
 	using System.Collections;
+	using System.Collections.Concurrent;
 	using System.Collections.Immutable;
 	using System.Globalization;
 	using System.Linq.Expressions;
@@ -218,7 +219,7 @@ namespace SnowBank.Data.Json
 				return static (v, _, _, writer) => writer.WriteValue(v as System.Text.StringBuilder);
 			}
 
-			if (typeof(System.Net.IPAddress) == type)
+			if (typeof(System.Net.IPAddress).IsAssignableFrom(type)) // IPAddress.Loopback is an instance of a derived class
 			{
 				return static (v, _, _, writer) => writer.WriteValue(v as System.Net.IPAddress);
 			}
@@ -701,6 +702,31 @@ namespace SnowBank.Data.Json
 				return static (v, _, _, writer) => writer.WriteValue((decimal) v!);
 			}
 
+#if NET5_0_OR_GREATER
+			// System.Half does not exist on netstandard2.0
+			if (type == typeof(Half))
+			{ // 16-bit floating point
+				return static (v, _, _, writer) => writer.WriteValue((Half) v!);
+			}
+#endif
+
+#if NET8_0_OR_GREATER
+			if (type == typeof(Int128))
+			{ // 128-bit signed integer
+				return static (v, _, _, writer) => writer.WriteValue((Int128) v!);
+			}
+
+			if (type == typeof(UInt128))
+			{ // 128-bit unsigned integer
+				return static (v, _, _, writer) => writer.WriteValue((UInt128) v!);
+			}
+#endif
+
+			if (type == typeof(Uuid48))
+			{ // 48-bit UUID, written as an integer
+				return static (v, _, _, writer) => writer.WriteValue(((Uuid48) v!).ToUInt64());
+			}
+
 			if (type == typeof(Uuid128))
 			{ // 128-bit UUID
 				return static (v, _, _, writer) => writer.WriteValue((Uuid128) v!);
@@ -875,7 +901,8 @@ namespace SnowBank.Data.Json
 
 				if (type.IsGenericType)
 				{ // Generic dictionary, we can optimize Dictionary<string, T> with a specialized visitor
-					var args = type.GetGenericArguments();
+					// the type arguments of a derived class can be in a different order
+					var args = (type.FindGenericType(typeof(IDictionary<,>)) ?? type).GetGenericArguments();
 					if (args.Length == 2)
 					{  // Dictionary<string, T>
 						var arg0 = args[0];
@@ -892,6 +919,11 @@ namespace SnowBank.Data.Json
 					}
 				}
 				return CreateIDictionaryVisitor(typeof(object), typeof(object));
+			}
+
+			if (GetDictionaryEntriesReader(type) is { } entriesReader)
+			{ // a dictionary that only implements the generic interfaces
+				return (v, _, _, writer) => VisitDictionaryEntries(v, entriesReader, writer);
 			}
 
 			if (type == typeof(byte[]))
@@ -1945,6 +1977,86 @@ namespace SnowBank.Data.Json
 			}
 		}
 
+		/// <summary>Reads the entries of a dictionary that does not implement <see cref="IDictionary"/></summary>
+		internal sealed record DictionaryEntriesReader(Type KeyType, Type ValueType, Func<object, IEnumerable<DictionaryEntry>> GetEntries);
+
+		private static ConcurrentDictionary<Type, DictionaryEntriesReader?> DictionaryEntriesReaders { get; } = new();
+
+		/// <summary>Returns the reader for a type that implements <see cref="IDictionary{TKey,TValue}"/> or <see cref="IReadOnlyDictionary{TKey,TValue}"/>, but not <see cref="IDictionary"/>; otherwise, <see langword="null"/></summary>
+		/// <remarks>Such a type enumerates like a sequence of pairs, but its JSON form is an object.</remarks>
+		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
+		[RequiresDynamicCode(AotMessages.RequiresDynamicCode)]
+		internal static DictionaryEntriesReader? GetDictionaryEntriesReader(Type type)
+		{
+			return DictionaryEntriesReaders.GetOrAdd(type, static (type) =>
+			{
+				if (type.IsAssignableTo<IDictionary>()) return null;
+
+				var genType = type.FindGenericType(typeof(IDictionary<,>)) ?? type.FindGenericType(typeof(IReadOnlyDictionary<,>));
+				if (genType is null) return null;
+
+				var args = genType.GetGenericArguments();
+				var method = typeof(CrystalJsonVisitor).GetMethod(nameof(EnumerateDictionaryEntries), BindingFlags.Static | BindingFlags.NonPublic)!.MakeGenericMethod(args);
+				return new(args[0], args[1], (Func<object, IEnumerable<DictionaryEntry>>) method.CreateDelegate(typeof(Func<object, IEnumerable<DictionaryEntry>>)));
+			});
+		}
+
+		private static IEnumerable<DictionaryEntry> EnumerateDictionaryEntries<TKey, TValue>(object dictionary) where TKey : notnull
+		{
+			foreach (var entry in (IEnumerable<KeyValuePair<TKey, TValue>>) dictionary)
+			{
+				yield return new(entry.Key, entry.Value);
+			}
+		}
+
+		/// <summary>Visit a dictionary that only implements the generic interfaces</summary>
+		private static void VisitDictionaryEntries(object? dictionary, DictionaryEntriesReader reader, CrystalJsonWriter writer)
+		{
+			if (dictionary == null)
+			{
+				writer.WriteNull(); // "null"
+				return;
+			}
+
+			writer.MarkVisited(dictionary);
+
+			if (writer.Settings.DictionariesAsPairArrays)
+			{ // the legacy DCJS output shape was requested
+				var array = writer.BeginArray();
+				bool first = true;
+				foreach (var entry in reader.GetEntries(dictionary))
+				{
+					if (first) { writer.WriteHeadSeparator(); first = false; } else { writer.WriteTailSeparator(); }
+					var obj = writer.BeginObject();
+					writer.WriteName(s_pairKeyName);
+					VisitValue(entry.Key, reader.KeyType, writer);
+					writer.WriteName(s_pairValueName);
+					VisitValue(entry.Value, reader.ValueType, writer);
+					writer.EndObject(obj);
+				}
+				writer.EndArray(array);
+			}
+			else
+			{
+				var state = writer.BeginObject();
+				int n = DICTIONARY_AUTO_FLUSH_INTERVAL;
+				foreach (var entry in reader.GetEntries(dictionary))
+				{
+					if (n == 0)
+					{
+						writer.MaybeFlush();
+						n = DICTIONARY_AUTO_FLUSH_INTERVAL;
+					}
+					writer.WriteUnsafeName(TypeHelper.ConvertKeyToString(entry.Key)!);
+					VisitValue(entry.Value, reader.ValueType, writer);
+					--n;
+				}
+				writer.EndObject(state); // "}"
+			}
+
+			writer.Leave(dictionary);
+		}
+
 		/// <summary>Visit a non-generic <c>IDictionary</c></summary>
 		public static void VisitDictionary(IDictionary? dictionary, Type keyType, Type valueType, CrystalJsonWriter writer)
 		{
@@ -2744,7 +2856,7 @@ namespace SnowBank.Data.Json
 
 			// what type is it?
 			runtimeType ??= value.GetType();
-			if (!writer.Resolver.TryResolveTypeDefinition(runtimeType, out var typeDef))
+			if (!CrystalJsonTypeResolver.Combine(writer.Resolver).TryResolveTypeDefinition(runtimeType, out var typeDef))
 			{ // uhoh, this should not happen!
 				throw CrystalJson.Errors.Serialization_CouldNotResolveTypeDefinition(runtimeType);
 			}

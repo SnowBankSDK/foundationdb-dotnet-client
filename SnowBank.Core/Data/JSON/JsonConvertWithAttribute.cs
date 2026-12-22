@@ -41,7 +41,7 @@ namespace SnowBank.Data.Json
 	/// must use THIS attribute instead, which System.Text.Json never inspects.</para>
 	/// <para>When both this attribute and a foreign spelling are present, this one wins.</para>
 	/// </remarks>
-	[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Class | AttributeTargets.Struct)]
+	[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Class | AttributeTargets.Struct | AttributeTargets.Enum)]
 	[PublicAPI]
 	public sealed class JsonConvertWithAttribute : Attribute
 	{

@@ -92,6 +92,7 @@ namespace SnowBank.Data.Json
 					case TypeCode.Object:
 					{
 						if (type == typeof(IntPtr)) return new IntPtr(jsonValue.ToInt64());
+						if (type == typeof(UIntPtr)) return new UIntPtr(jsonValue.ToUInt64());
 						break;
 					}
 				}
@@ -114,6 +115,10 @@ namespace SnowBank.Data.Json
 
 			if (type.IsEnum)
 			{ // Enumeration
+				if (CrystalJson.IsReflectionSupported && CrystalJsonTypeResolver.GetAttributeConverter(type) is { } converter)
+				{ // a converter declared on the enum decides the format
+					return converter.UnpackBoxed(jsonValue, resolver);
+				}
 				// first convert into int, since decimal=>enum is not supported...
 				// note: not all enums use Int32 as a backing type, so we have to first convert into their UnderlyingType (recursively)
 				return Enum.ToObject(type, jsonValue.Bind(type.GetEnumUnderlyingType(), resolver)!);
@@ -125,6 +130,12 @@ namespace SnowBank.Data.Json
 
 				// bind to the non-nullable type (ex: Int32 for Nullable<Int32>)
 				return jsonValue.Bind(nullableType, resolver);
+			}
+
+			// maybe we have a custom binder?
+			if (CrystalJson.IsReflectionSupported && CrystalJsonTypeResolver.TryBindCustomType(jsonValue, type, resolver, out var custom))
+			{
+				return custom;
 			}
 
 			// last resort for types that implement IConvertible

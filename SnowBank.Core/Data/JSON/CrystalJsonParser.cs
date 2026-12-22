@@ -323,6 +323,18 @@ namespace SnowBank.Data.Json
 				return JsonNumber.Parse(dec, literal, original);
 			}
 
+			// larger than a decimal: the number holds the nearest double, and the literal holds all the digits
+			if (!hasDot
+#if NET5_0_OR_GREATER
+			 && double.TryParse(literal, styles, NumberFormatInfo.InvariantInfo, out var big)
+#else
+			 && double.TryParse(literal.ToString(), styles, NumberFormatInfo.InvariantInfo, out var big)
+#endif
+			 && !double.IsInfinity(big))
+			{
+				return JsonNumber.Parse(big, literal, original);
+			}
+
 			// no luck ...
 			return null;
 		}

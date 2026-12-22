@@ -32,6 +32,7 @@ namespace SnowBank.Runtime
 	using System.Globalization;
 	using System.Linq.Expressions;
 	using System.Reflection;
+	using SnowBank.Data.Json;
 	using SnowBank.Runtime;
 
 	/// <summary>Extensions methods that add advanced features on <see cref="Type"/></summary>
@@ -54,9 +55,19 @@ namespace SnowBank.Runtime
 				float f => f.ToString("R", CultureInfo.InvariantCulture), // we need to use "R" (roundtrip) so as not to lose the last digit
 				DateTime dt => dt.ToString("O", CultureInfo.InvariantCulture), // use ISO format
 				DateTimeOffset dto => dto.ToString("O", CultureInfo.InvariantCulture), // use ISO format
-				NodaTime.Instant t => NodaTime.Text.InstantPattern.ExtendedIso.Format(t), // use Extended ISO format
+				DateOnly d => d.ToString("O", CultureInfo.InvariantCulture), // use ISO format
+				TimeOnly t => t.ToString("O", CultureInfo.InvariantCulture), // use ISO format
+				NodaTime.Instant t => CrystalJsonNodaPatterns.Instants.Format(t), // use Extended ISO format
+				NodaTime.LocalDate d => CrystalJsonNodaPatterns.LocalDates.Format(d), // use ISO format
+				NodaTime.LocalTime t => CrystalJsonNodaPatterns.LocalTimes.Format(t), // use ISO format
+				NodaTime.LocalDateTime dt => CrystalJsonNodaPatterns.LocalDateTimes.Format(dt), // use ISO format
+				NodaTime.ZonedDateTime dt => CrystalJsonNodaPatterns.ZonedDateTimes.Format(dt), // use ISO format
+				NodaTime.OffsetDateTime dt => CrystalJsonNodaPatterns.OffsetDateTimes.Format(dt), // use ISO format
+				Uri uri => uri.OriginalString, // ToString() decodes the escaped characters
+				Slice bytes => bytes.ToBase64(), // ToString() is not reversible
 				Type type => GetFriendlyName(type), // use a readable version of the type (ex: "List<int>" instead of "List`1")
 				IConvertible convertible => convertible.ToString(CultureInfo.InvariantCulture), // hope that the type returns something sensible
+				IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
 				_ => key.ToString()
 			};
 		}

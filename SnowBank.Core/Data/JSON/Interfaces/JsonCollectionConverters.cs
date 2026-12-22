@@ -27,6 +27,8 @@
 namespace SnowBank.Data.Json
 {
 	using System.ComponentModel;
+	using System.Collections.Immutable;
+	using System.Runtime.InteropServices;
 	using SnowBank.Runtime;
 	using SnowBank.Runtime.Converters;
 
@@ -61,6 +63,15 @@ namespace SnowBank.Data.Json
 		{
 			Contract.NotNull(items);
 			return new SequenceConverter<T[], T>(items, static (deserializer, array, resolver) => deserializer.UnpackArray(array, resolver));
+		}
+
+		/// <summary>Returns a converter for an <see cref="System.Collections.Immutable.ImmutableArray{T}"/></summary>
+		/// <param name="items">Converter for the items of the array</param>
+		[Pure]
+		public static IJsonConverter<ImmutableArray<T>> ImmutableArray<T>(IJsonConverter<T> items)
+		{
+			Contract.NotNull(items);
+			return new ImmutableArrayConverter<T>(items);
 		}
 
 		/// <summary>Returns a converter for a <see cref="List{T}"/></summary>
@@ -209,6 +220,33 @@ namespace SnowBank.Data.Json
 
 		}
 
+		/// <summary>Reads and writes an <see cref="System.Collections.Immutable.ImmutableArray{T}"/>, whose default value is written as an empty array</summary>
+		private sealed class ImmutableArrayConverter<T> : ComposedConverter<ImmutableArray<T>>
+		{
+
+			public ImmutableArrayConverter(IJsonConverter<T> items)
+			{
+				this.Items = items;
+			}
+
+			private IJsonConverter<T> Items { get; }
+
+			/// <inheritdoc />
+			public override void Serialize(CrystalJsonWriter writer, ImmutableArray<T> instance) => writer.VisitArray(ImmutableCollectionsMarshal.AsArray(instance) ?? [ ], this.Items);
+
+			/// <inheritdoc />
+			public override JsonValue Pack(ref CrystalJsonPackContext context, ImmutableArray<T> instance) => this.Items.PackArray(ref context, ImmutableCollectionsMarshal.AsArray(instance) ?? [ ])!;
+
+			/// <inheritdoc />
+			public override ImmutableArray<T> Unpack(JsonValue value, ICrystalJsonTypeResolver? resolver) => value switch
+			{
+				null or JsonNull => default,
+				JsonArray array => this.Items.UnpackImmutableArray(array, resolver),
+				_ => throw CrystalJson.Errors.Parsing_CannotCastToJsonArray(value)
+			};
+
+		}
+
 		private sealed class SequenceConverter<TCollection, T> : ComposedConverter<TCollection>
 			where TCollection : class, IEnumerable<T>
 		{
@@ -289,13 +327,13 @@ namespace SnowBank.Data.Json
 						var entries = new Dictionary<TKey, TValue>(obj.Count);
 						foreach (var kv in obj)
 						{
-							entries.Add(TypeConverters.FromString<TKey>(kv.Key), this.Values.UnpackItem(kv.Value, resolver));
+							entries.Add(CrystalJsonTypeResolver.ParseDictionaryKey<TKey>(kv.Key, resolver), this.Values.UnpackItem(kv.Value, resolver));
 						}
 						return this.Factory(entries);
 					}
 					case JsonArray pairs:
 					{ // the legacy [ { "Key": ..., "Value": ... }, ... ] shape
-						return this.Factory(JsonSerializerExtensions.FillFromLegacyPairs(new Dictionary<TKey, TValue>(pairs.Count), this.Values, pairs, static (key) => key.Required<TKey>(), resolver));
+						return this.Factory(JsonSerializerExtensions.FillFromLegacyPairs(new Dictionary<TKey, TValue>(pairs.Count), this.Values, pairs, (key) => (TKey) CrystalJsonTypeResolver.BindDictionaryKey(key, typeof(TKey), resolver), resolver));
 					}
 					default:
 					{

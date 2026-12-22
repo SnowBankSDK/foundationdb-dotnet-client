@@ -4421,17 +4421,13 @@ namespace SnowBank.Data.Json
 			where TValue : default
 		{
 			TValue? res;
-			if (resolver is not null && !ReferenceEquals(resolver, CrystalJson.DefaultResolver))
+			if (resolver is not null and not CrystalJsonTypeResolver && resolver.TryGetConverterFor<TValue>(out var converter) && converter is not IRuntimeJsonConverter)
 			{
-				if (!resolver.TryGetConverterFor<TValue>(out var converter))
-				{
-					throw new NotSupportedException(); //TODO: error message!
-				}
 				res = converter.Unpack(this, resolver);
 			}
 			else
 			{
-				res = (TValue?) CrystalJson.DefaultResolver.BindJsonObject(typeof(TValue), this);
+				res = (TValue?) CrystalJsonTypeResolver.Combine(resolver).BindJsonObject(typeof(TValue), this);
 			}
 
 			if (res is null)
@@ -4446,16 +4442,7 @@ namespace SnowBank.Data.Json
 		/// <inheritdoc />
 		public override object? Bind(Type? type, ICrystalJsonTypeResolver? resolver = null)
 		{
-			if (resolver is not null && !ReferenceEquals(resolver, CrystalJson.DefaultResolver))
-			{
-				if (!resolver.TryGetConverterFor(type ?? typeof(object), out var converter))
-				{
-					throw new NotSupportedException(); //TODO: error message!
-				}
-
-				return converter.BindJsonValue(this, resolver);
-			}
-			return CrystalJson.DefaultResolver.BindJsonObject(type, this);
+			return CrystalJsonTypeResolver.Combine(resolver).BindJsonObject(type, this);
 		}
 
 		#endregion

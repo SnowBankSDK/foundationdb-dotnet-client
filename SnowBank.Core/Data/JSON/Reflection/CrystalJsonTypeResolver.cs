@@ -60,11 +60,119 @@ namespace SnowBank.Data.Json
 
 		private readonly QuasiImmutableCache<Type, CrystalJsonTypeDefinition?> TypeDefinitionCache = new (TypeEqualityComparer.Default);
 
+		/// <summary>Resolver whose converters are used first, or <see langword="null"/> for the default resolver</summary>
+		private ICrystalJsonTypeResolver? Custom { get; }
+
+		/// <summary>Resolvers that were combined with the default resolver</summary>
+		private static ConditionalWeakTable<ICrystalJsonTypeResolver, CrystalJsonTypeResolver> Combined { get; } = new();
+
 		#endregion
+
+		/// <summary>Creates a resolver that uses reflection for all types</summary>
+		public CrystalJsonTypeResolver() { }
+
+		private CrystalJsonTypeResolver(ICrystalJsonTypeResolver custom)
+		{
+			this.Custom = custom;
+		}
+
+		/// <summary>Returns a resolver that uses the converters of <paramref name="resolver"/> for the types it knows, and reflection for all other types</summary>
+		/// <remarks>A source-generated resolver only knows the types of its container. It has no converter for a collection of these types, or for <see cref="int"/>.</remarks>
+		internal static CrystalJsonTypeResolver Combine(ICrystalJsonTypeResolver? resolver) => resolver switch
+		{
+			null => CrystalJson.DefaultResolver,
+			CrystalJsonTypeResolver self => self,
+			_ => Combined.GetValue(resolver, static (r) => new(r))
+		};
+
+		/// <summary>Finds the converter that the custom resolver has for a type</summary>
+		/// <remarks>The runtime converters are skipped, because they call back into this instance.</remarks>
+		private bool TryGetCustomConverter(Type? type, [MaybeNullWhen(false)] out IJsonConverter converter)
+		{
+			if (this.Custom is not null && type is not null)
+			{
+				if (this.Custom.TryGetConverterFor(type, out converter) && converter is not IRuntimeJsonConverter)
+				{
+					return true;
+				}
+				if (Nullable.GetUnderlyingType(type) is { } underlyingType && this.Custom.TryGetConverterFor(underlyingType, out converter) && converter is not IRuntimeJsonConverter)
+				{
+					return true;
+				}
+			}
+			converter = null;
+			return false;
+		}
+
+		/// <summary>Binds a JSON value that is neither an object nor an array, with the converter or the custom binder of the type</summary>
+		internal static bool TryBindCustomType(JsonValue value, Type type, ICrystalJsonTypeResolver? resolver, out object? result)
+		{
+			var combined = Combine(resolver);
+			if (combined.TryGetCustomConverter(type, out var converter))
+			{
+				result = converter.BindJsonValue(value, combined.Custom);
+				return true;
+			}
+			if (combined.TryResolveTypeDefinition(type, out var def) && def.CustomBinder is not null)
+			{
+				result = def.CustomBinder(value, type, combined);
+				return true;
+			}
+			result = null;
+			return false;
+		}
+
+		/// <summary>Packs a boxed value with a converter whose type is only known at runtime</summary>
+		private abstract class BoxedPacker
+		{
+
+			private static ConcurrentDictionary<Type, BoxedPacker> Cache { get; } = new();
+
+			[RequiresUnreferencedCode(AotMessages.TypeMightBeRemoved)]
+			[RequiresDynamicCode(AotMessages.RequiresDynamicCode)]
+			public static BoxedPacker For(Type type) => Cache.GetOrAdd(type, static (t) => (BoxedPacker) Activator.CreateInstance(typeof(BoxedPacker<>).MakeGenericType(t))!);
+
+			public abstract bool TryPack(IJsonConverter converter, object value, CrystalJsonSettings settings, ICrystalJsonTypeResolver? resolver, [MaybeNullWhen(false)] out JsonValue result);
+
+		}
+
+		private sealed class BoxedPacker<T> : BoxedPacker
+		{
+
+			public override bool TryPack(IJsonConverter converter, object value, CrystalJsonSettings settings, ICrystalJsonTypeResolver? resolver, [MaybeNullWhen(false)] out JsonValue result)
+			{
+				if (converter is IJsonPacker<T> packer)
+				{
+					result = packer.Pack((T) value, settings, resolver);
+					return true;
+				}
+				result = null;
+				return false;
+			}
+
+		}
+
+		/// <summary>Packs a value with the converter that the custom resolver has for its type</summary>
+		[RequiresUnreferencedCode(AotMessages.TypeMightBeRemoved)]
+		[RequiresDynamicCode(AotMessages.RequiresDynamicCode)]
+		internal bool TryPackCustomType(object value, Type type, CrystalJsonSettings settings, [MaybeNullWhen(false)] out JsonValue result)
+		{
+			if (TryGetCustomConverter(type, out var converter))
+			{
+				return BoxedPacker.For(type).TryPack(converter, value, settings, this.Custom, out result);
+			}
+			result = null;
+			return false;
+		}
 
 		/// <inheritdoc />
 		public bool TryGetConverterFor<T>(out IJsonConverter<T> converter)
 		{
+			if (this.Custom is not null && this.Custom.TryGetConverterFor<T>(out var custom) && custom is not IRuntimeJsonConverter)
+			{
+				converter = custom;
+				return true;
+			}
 			converter = RuntimeJsonConverter<T>.Default;
 			return true;
 		}
@@ -74,6 +182,11 @@ namespace SnowBank.Data.Json
 		/// <inheritdoc />
 		public bool TryGetConverterFor(Type type, out IJsonConverter converter)
 		{
+			if (this.Custom is not null && this.Custom.TryGetConverterFor(type, out var custom) && custom is not IRuntimeJsonConverter)
+			{
+				converter = custom;
+				return true;
+			}
 			converter = GetConverterFor(type);
 			return true;
 		}
@@ -112,7 +225,7 @@ namespace SnowBank.Data.Json
 		public static IJsonConverter<T> GetConverterFor<T>(ICrystalJsonTypeResolver? resolver)
 		{
 			return (resolver is null || ReferenceEquals(resolver, CrystalJson.DefaultResolver)) ? RuntimeJsonConverter<T>.Default
-				: resolver.TryGetConverterFor<T>(out var converter) ? converter
+				: Combine(resolver).TryGetConverterFor<T>(out var converter) ? converter
 				: throw new InvalidOperationException($"Does not know how to handle type {typeof(T).GetFriendlyName()}");
 		}
 
@@ -140,7 +253,7 @@ namespace SnowBank.Data.Json
 
 		public static IJsonConverter GetConverterFor(Type type, ICrystalJsonTypeResolver? resolver)
 		{
-			if (!(resolver ?? CrystalJson.DefaultResolver).TryGetConverterFor(type, out var converter))
+			if (!Combine(resolver).TryGetConverterFor(type, out var converter))
 			{
 				throw new InvalidOperationException($"Does not know how to handle type {type.GetFriendlyName()}");
 			}
@@ -157,6 +270,11 @@ namespace SnowBank.Data.Json
 			Debug.WriteLine(this.GetType().Name + ".ResolveType(" + type + ")");
 #endif
 			Contract.NotNull(type);
+
+			if (this.Custom is not null)
+			{ // the definitions made by reflection are the same for all resolvers
+				return this.Custom.TryResolveTypeDefinition(type, out var definition) ? definition : CrystalJson.DefaultResolver.ResolveJsonType(type);
+			}
 
 			// ReSharper disable once ConvertClosureToMethodGroup
 			return this.TypeDefinitionCache.GetOrAdd(type, ResolveNewTypeHandler, this);
@@ -321,6 +439,11 @@ namespace SnowBank.Data.Json
 
 			if (value == null) return null;
 
+			if (value.Type != JsonType.Null && TryGetCustomConverter(type, out var converter))
+			{
+				return converter.BindJsonValue(value, this.Custom);
+			}
+
 			switch (value.Type)
 			{
 				case JsonType.Null:
@@ -350,6 +473,10 @@ namespace SnowBank.Data.Json
 			if (value == null) return null;
 			type ??= typeof(object);
 
+			if (TryGetCustomConverter(type, out var converter))
+			{
+				return converter.BindJsonValue(value, this.Custom);
+			}
 
 			if (type.IsAssignableTo(typeof(JsonValue)))
 			{
@@ -382,6 +509,10 @@ namespace SnowBank.Data.Json
 
 		public object? BindJsonArray(Type? type, JsonArray? array)
 		{
+			if (array != null && TryGetCustomConverter(type, out var converter))
+			{
+				return converter.BindJsonValue(array, this.Custom);
+			}
 			if (!CrystalJson.IsReflectionSupported) throw new JsonReflectionDisabledException(type ?? typeof(object));
 			return DefaultArrayBinders.GetOrAdd(type ?? typeof(object), CreateDefaultJsonArrayBinder)(this, array);
 		}
@@ -406,6 +537,12 @@ namespace SnowBank.Data.Json
 					return (_, array) => array;
 				}
 				return CreateDefaultJsonArrayBinder_Invalid(type);
+			}
+
+			if (Nullable.GetUnderlyingType(type) is { } underlyingType)
+			{ // ex: ImmutableArray<T>?
+				var binder = CreateDefaultJsonArrayBinder(underlyingType);
+				return (resolver, array) => array is null ? null : binder(resolver, array);
 			}
 
 			if (typeof(string) == type)
@@ -443,6 +580,15 @@ namespace SnowBank.Data.Json
 				if (elementType == typeof(Half)) return static (_, array) => array?.ToHalfArray();
 #endif
 				return CreateDefaultJsonArrayBinder_Filler(nameof(FillArray), elementType);
+			}
+
+			if (type.IsGenericInstanceOf(typeof(IDictionary<,>)) || (type.IsInterface && type.IsGenericInstanceOf(typeof(IReadOnlyDictionary<,>))))
+			{
+				if (type.IsInterface || type.IsAssignableTo<IDictionary>() || type.GetConstructor(Type.EmptyTypes) != null)
+				{ // dictionaries normally bind from a JSON object, but the dictionary binder also reads the
+				  // legacy DCJS output shape [ { "Key": ..., "Value": ... }, ... ]: defer to it when it exists
+					return CreateDefaultJsonArrayBinder_LegacyPairs(type);
+				}
 			}
 
 			// is this a List<T> or other generic collection type?
@@ -559,21 +705,6 @@ namespace SnowBank.Data.Json
 						{
 							filler = nameof(FillConcurrentBag);
 						}
-						else if (type.IsGenericInstanceOf(typeof(Dictionary<,>)) || type.IsGenericInstanceOf(typeof(ImmutableDictionary<,>)))
-						{
-							// dictionaries normally bind from a JSON object, but the dictionary binder also accepts the
-							// legacy DCJS output shape [ { "Key": ..., "Value": ... }, ... ]: defer to it when it exists
-							return (resolver, array) =>
-							{
-								if (array is not null
-								 && resolver.TryResolveTypeDefinition(type, out var typeDef)
-								 && typeDef.CustomBinder is not null)
-								{
-									return typeDef.CustomBinder(array, type, resolver);
-								}
-								throw new JsonBindingException($"Cannot create a binder from a JSON Array to dictionary type '{type.GetFriendlyName()}'.");
-							};
-						}
 					}
 				}
 
@@ -664,15 +795,7 @@ namespace SnowBank.Data.Json
 				if (type.IsAssignableTo<IDictionary>())
 				{ // non-generic dictionary (Hashtable, ...) read from the legacy DCJS output shape [ { "Key": .., "Value": .. } ]:
 				  // defer to the object-route binder, which tolerates that output
-					return (resolver, array) =>
-					{
-						if (array is null) return null;
-						if (resolver.TryResolveTypeDefinition(type, out var typeDef) && typeDef.CustomBinder is not null)
-						{
-							return typeDef.CustomBinder(array, type, resolver);
-						}
-						throw JsonBindingException.CannotBindJsonArrayToThisType(array, type);
-					};
+					return CreateDefaultJsonArrayBinder_LegacyPairs(type);
 				}
 
 				var collectionType = type.FindGenericType(typeof(ICollection<>));
@@ -718,6 +841,20 @@ namespace SnowBank.Data.Json
 
 			// we don't know how to bind this type of collection
 			return CreateDefaultJsonArrayBinder_Invalid(type);
+		}
+
+		/// <summary>Binds an array of legacy key/value pairs with the custom binder of a dictionary type</summary>
+		private static Func<CrystalJsonTypeResolver, JsonArray?, object?> CreateDefaultJsonArrayBinder_LegacyPairs(Type type)
+		{
+			return (resolver, array) =>
+			{
+				if (array is null) return null;
+				if (resolver.TryResolveTypeDefinition(type, out var typeDef) && typeDef.CustomBinder is not null)
+				{
+					return typeDef.CustomBinder(array, type, resolver);
+				}
+				throw JsonBindingException.CannotBindJsonArrayToThisType(array, type);
+			};
 		}
 
 		private static CrystalJsonTypeBinder CreateStaticJsonDeserializerBinder(Type type)
@@ -2041,6 +2178,11 @@ namespace SnowBank.Data.Json
 			// ex: public List<Foo> Foos { get; } = new List<Foo>();
 			// => we can still deserialize the collection by calling obj.Foos.Add(..) instead of obj.Foos = [ ... ]
 
+			if (property.PropertyType.IsValueType)
+			{ // the getter returns a copy of the collection (ex: ImmutableArray<T>)
+				return null;
+			}
+
 			var collectionType = property.PropertyType.FindGenericType(typeof(ICollection<>));
 			if (collectionType == null)
 			{
@@ -2897,10 +3039,20 @@ namespace SnowBank.Data.Json
 			}
 			if (type.IsGenericInstanceOf(typeof(IDictionary<,>), out var dictionaryType))
 			{
-				if (type.Name == "ImmutableDictionary`2" && type.IsGenericInstanceOf(typeof(ImmutableDictionary<,>)))
+				if (type.IsSameGenericType(typeof(ImmutableDictionary<,>)))
 				{
-					return CreateBinderForImmutableDictionary(type);
+					return CreateBinderForImmutableDictionary(nameof(BindImmutableDictionary), type);
 				}
+				if (type.IsSameGenericType(typeof(ImmutableSortedDictionary<,>)))
+				{
+					return CreateBinderForImmutableDictionary(nameof(BindImmutableSortedDictionary), type);
+				}
+#if NET8_0_OR_GREATER
+				if (type.IsSameGenericType(typeof(System.Collections.Frozen.FrozenDictionary<,>)))
+				{
+					return CreateBinderForImmutableDictionary(nameof(BindFrozenDictionary), type);
+				}
+#endif
 
 				if (type.IsInterface)
 				{ // IDictionary<K,V> and derived interfaces: use Dictionary<K,V> as the implementation
@@ -2912,10 +3064,18 @@ namespace SnowBank.Data.Json
 				binder = CreateBinderForDictionary(type, generator);
 				if (binder != null) return binder;
 			}
+			if (type.IsSameGenericType(typeof(IImmutableDictionary<,>)))
+			{
+				return CreateBinderForImmutableDictionary(nameof(BindImmutableDictionary), type);
+			}
 			if (type.IsInterface && type.IsGenericInstanceOf(typeof(IReadOnlyDictionary<,>), out var roDictionaryType))
 			{ // IReadOnlyDictionary<K,V>: Dictionary<K,V> implements it
 				var implType = typeof(Dictionary<,>).MakeGenericType(roDictionaryType.GetGenericArguments());
 				return CreateBinderForDictionary(implType, () => Activator.CreateInstance(implType)!)!;
+			}
+			if (!type.IsAssignableTo<IDictionary>() && type.IsGenericInstanceOf(typeof(IReadOnlyDictionary<,>)) && !type.IsGenericInstanceOf(typeof(IDictionary<,>)))
+			{ // the entries cannot be added after the creation of the instance
+				return static (v, t, _) => v.IsNullOrMissing() ? null : throw new JsonBindingException($"Cannot bind a JSON value to type '{t.GetFriendlyName()}': it only implements IReadOnlyDictionary<,>, which has no method to add the entries. Declare the member as IReadOnlyDictionary<,>, or give the type a custom converter.", v);
 			}
 			if (type.IsAssignableTo<IDictionary>() && type.GetConstructor(Type.EmptyTypes) != null)
 			{ // non-generic dictionary (Hashtable, HybridDictionary, ListDictionary, ...):
@@ -3168,37 +3328,11 @@ namespace SnowBank.Data.Json
 
 		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
 		[RequiresDynamicCode(AotMessages.RequiresDynamicCode)]
-		private static CrystalJsonTypeBinder? CreateBinderForImmutableDictionary(Type type)
-		{
-			var dicType = type.FindGenericType(typeof(ImmutableDictionary<,>));
-
-			// we only support ImmutableDictionary<K, V> for now
-			if (dicType == null) return null; 
-
-			var typeArgs = dicType.GetGenericArguments();
-			var keyType = typeArgs[0];
-			var valueType = typeArgs[1];
-
-			if (keyType == typeof(string))
-			{
-				return CreateBinderForImmutableDictionary_StringKey(valueType);
-			}
-			if (keyType == typeof(int))
-			{
-				return CreateBinderForImmutableDictionary_Int32Key(valueType);
-			}
-
-			// unsupported key type
-			//REVIEW: throw an exception instead?
-			return null;
-		}
-
-		[RequiresDynamicCode(AotMessages.RequiresDynamicCode)]
-		private static CrystalJsonTypeBinder CreateBinderForImmutableDictionary_StringKey(Type valueType)
+		private static CrystalJsonTypeBinder CreateBinderForImmutableDictionary(string binder, Type type)
 		{
 			var m = typeof(CrystalJsonTypeResolver)
-				.GetMethod(nameof(BindImmutableDictionary_StringKey), BindingFlags.Static | BindingFlags.NonPublic)!
-				.MakeGenericMethod(valueType);
+				.GetMethod(binder, BindingFlags.Static | BindingFlags.NonPublic)!
+				.MakeGenericMethod(type.GetGenericArguments());
 
 #if NET5_0_OR_GREATER
 			return m.CreateDelegate<CrystalJsonTypeBinder>();
@@ -3207,49 +3341,93 @@ namespace SnowBank.Data.Json
 #endif
 		}
 
-		private static object? BindImmutableDictionary_StringKey<TValue>(JsonValue? value, Type type, ICrystalJsonTypeResolver resolver)
-		{
-			if (value.IsNullOrMissing()) return null;
-			if (value is not JsonObject obj) throw FailCannotDeserializeNotJsonObject(type);
+		private static object? BindImmutableDictionary<TKey, TValue>(JsonValue? value, Type type, ICrystalJsonTypeResolver resolver)
+			where TKey : notnull
+			=> ReadDictionary<TKey, TValue>(value, type, resolver) is { } items ? ImmutableDictionary.CreateRange(items.Comparer, items) : null;
 
-			var converter = GetConverterFor<TValue>(resolver);
+		private static object? BindImmutableSortedDictionary<TKey, TValue>(JsonValue? value, Type type, ICrystalJsonTypeResolver resolver)
+			where TKey : notnull
+			=> ReadDictionary<TKey, TValue>(value, type, resolver)?.ToImmutableSortedDictionary();
 
-			var instance = ImmutableDictionary.CreateBuilder<string, TValue?>(obj.Comparer);
-			foreach (var item in obj)
-			{
-				instance.Add(item.Key, converter.Unpack(item.Value, resolver));
-			}
-			return instance.ToImmutable();
-		}
-
-		[RequiresDynamicCode(AotMessages.RequiresDynamicCode)]
-		private static CrystalJsonTypeBinder CreateBinderForImmutableDictionary_Int32Key(Type valueType)
-		{
-			var m = typeof(CrystalJsonTypeResolver)
-			        .GetMethod(nameof(BindImmutableDictionary_Int32Key), BindingFlags.Static | BindingFlags.NonPublic)!
-			        .MakeGenericMethod(valueType);
-
-#if NET5_0_OR_GREATER
-			return m.CreateDelegate<CrystalJsonTypeBinder>();
-#else
-			return (CrystalJsonTypeBinder) m.CreateDelegate(typeof(CrystalJsonTypeBinder)); // the generic CreateDelegate<T>() overload is .NET 5+
+#if NET8_0_OR_GREATER
+		private static object? BindFrozenDictionary<TKey, TValue>(JsonValue? value, Type type, ICrystalJsonTypeResolver resolver)
+			where TKey : notnull
+			=> ReadDictionary<TKey, TValue>(value, type, resolver) is { } items ? System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary(items, items.Comparer) : null;
 #endif
-		}
 
-		private static object? BindImmutableDictionary_Int32Key<TValue>(JsonValue? value, Type type, ICrystalJsonTypeResolver resolver)
+		/// <summary>Reads the entries of a dictionary that cannot be changed after its creation</summary>
+		private static Dictionary<TKey, TValue?>? ReadDictionary<TKey, TValue>(JsonValue? value, Type type, ICrystalJsonTypeResolver resolver)
+			where TKey : notnull
 		{
 			if (value.IsNullOrMissing()) return null;
-			if (value is not JsonObject obj) throw FailCannotDeserializeNotJsonObject(type);
 
 			var converter = GetConverterFor<TValue>(resolver);
-
-			var instance = ImmutableDictionary.CreateBuilder<int, TValue?>();
-			foreach (var item in obj)
+			switch (value)
 			{
-				instance.Add(StringConverters.ToInt32(item.Key, 0), converter.Unpack(item.Value, resolver));
+				case JsonObject obj:
+				{
+					var items = new Dictionary<TKey, TValue?>(obj.Count, (IEqualityComparer<TKey>?) (object?) (typeof(TKey) == typeof(string) ? obj.Comparer : null));
+					foreach (var item in obj)
+					{
+						items.Add(ParseDictionaryKey<TKey>(item.Key, resolver), converter.UnpackItem(item.Value, resolver));
+					}
+					return items;
+				}
+				case JsonArray pairs:
+				{ // tolerate the legacy DCJS output shape
+					return JsonSerializerExtensions.FillFromLegacyPairs(new Dictionary<TKey, TValue>(pairs.Count), converter, pairs, (key) => (TKey) BindDictionaryKey(key, typeof(TKey), resolver), resolver)!;
+				}
+				default:
+				{
+					throw FailCannotDeserializeNotJsonObject(type);
+				}
 			}
-			return instance.ToImmutable();
 		}
+
+		/// <summary>Converts the name of a member of a JSON object into a dictionary key</summary>
+		/// <exception cref="JsonBindingException">If the name is not a valid key of this type</exception>
+		internal static TKey ParseDictionaryKey<TKey>(string name, ICrystalJsonTypeResolver? resolver)
+			where TKey : notnull
+			=> typeof(TKey) == typeof(string) ? (TKey) (object) name : (TKey) ParseDictionaryKey(name, typeof(TKey), resolver);
+
+		/// <summary>Converts the name of a member of a JSON object into a dictionary key</summary>
+		/// <remarks>This is the inverse of <see cref="TypeHelper.ConvertKeyToString"/>.</remarks>
+		/// <exception cref="JsonBindingException">If the name is not a valid key of this type</exception>
+		internal static object ParseDictionaryKey(string name, Type keyType, ICrystalJsonTypeResolver? resolver)
+		{
+			if (keyType == typeof(string) || keyType == typeof(object))
+			{
+				return name;
+			}
+
+			Exception? error = null;
+			if (name.Length != 0)
+			{
+				try
+				{
+					var key = keyType.IsEnum
+						? CrystalJsonEnumCache.ParseBoxed(keyType, name) // the key is the name of the value, even when the enum has its own converter
+						: JsonString.Return(name).Bind(keyType, resolver);
+					if (key is not null && keyType.IsInstanceOfType(key))
+					{
+						return key;
+					}
+				}
+				catch (Exception e) when (!e.IsFatalError())
+				{
+					error = e;
+				}
+			}
+			throw new JsonBindingException($"Cannot convert the name of a member into a dictionary key of type {keyType.GetFriendlyName()}.", JsonPath.Create(name), JsonString.Return(name), keyType, error);
+		}
+
+		/// <summary>Converts the key of a legacy key/value pair into a dictionary key</summary>
+		internal static object BindDictionaryKey(JsonValue key, Type keyType, ICrystalJsonTypeResolver? resolver)
+			=> key.Bind(keyType, resolver) ?? throw new JsonBindingException("A legacy key/value pair has a null key.", key);
+
+		/// <summary>Binds the value of a dictionary entry</summary>
+		private static object? BindDictionaryValue(IJsonConverter converter, Type valueType, JsonValue value, ICrystalJsonTypeResolver? resolver)
+			=> value is JsonNull ? (valueType.IsAssignableTo(typeof(JsonValue)) ? converter.BindJsonValue(value, resolver) : valueType.GetDefaultValue()) : converter.BindJsonValue(value, resolver);
 
 		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
 		private static CrystalJsonTypeBinder? CreateBinderForDictionary(Type type, Func<object> generator)
@@ -3262,34 +3440,41 @@ namespace SnowBank.Data.Json
 			var keyType = typeArgs[0];
 			var valueType = typeArgs[1];
 
+			if (!type.IsAssignableTo<IDictionary>())
+			{ // the type only implements the generic interface
+				return CreateBinderForGenericDictionary(generator, keyType, valueType);
+			}
+
 			if (keyType == typeof(string))
 			{ // fastest path when keys are strings
 				return CreateBinderForDictionary_StringKey(generator, valueType);
 			}
-			if (keyType == typeof(int))
-			{ // fastest path when keys are ints
-				return CreateBinderForDictionary_Int32Key(generator, valueType);
-			}
+			return CreateBinderForDictionary_AnyKey(generator, keyType, valueType);
+		}
 
-			if (keyType == typeof(uint)
-			 || keyType == typeof(long)
-			 || keyType == typeof(ulong)
-			 || keyType == typeof(Guid)
-			 || keyType == typeof(Uuid64)
-			 || keyType == typeof(Uuid96)
-			 || keyType == typeof(Uuid80)
-			 || keyType == typeof(Uuid128)
-			//TODO: more?
-			)
-			{ // fast path for basic types
-				var convert = TypeConverters.CreateBoxedConverter<string>(keyType);
-				Contract.Debug.Assert(convert != null);
-				return CreateBinderForDictionary_BoxedKey(generator, keyType, valueType, convert!);
-			}
+		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
+		[RequiresDynamicCode(AotMessages.RequiresDynamicCode)]
+		private static CrystalJsonTypeBinder CreateBinderForGenericDictionary(Func<object> generator, Type keyType, Type valueType)
+		{
+			var m = typeof(CrystalJsonTypeResolver)
+				.GetMethod(nameof(FillGenericDictionary), BindingFlags.Static | BindingFlags.NonPublic)!
+				.MakeGenericMethod(keyType, valueType);
+			var fill = (Func<Func<object>, JsonValue?, Type, ICrystalJsonTypeResolver, object?>) m.CreateDelegate(typeof(Func<Func<object>, JsonValue?, Type, ICrystalJsonTypeResolver, object?>));
+			return (v, t, r) => fill(generator, v, t, r);
+		}
 
-			// unsupported key type
-			//REVIEW: throw an exception instead?
-			return null;
+		private static object? FillGenericDictionary<TKey, TValue>(Func<object> generator, JsonValue? value, Type type, ICrystalJsonTypeResolver resolver)
+			where TKey : notnull
+		{
+			var items = ReadDictionary<TKey, TValue>(value, type, resolver);
+			if (items is null) return null;
+
+			var instance = (IDictionary<TKey, TValue?>) generator();
+			foreach (var item in items)
+			{
+				instance.Add(item.Key, item.Value);
+			}
+			return instance;
 		}
 
 		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
@@ -3319,7 +3504,7 @@ namespace SnowBank.Data.Json
 					if (v is JsonArray arr)
 					{ // tolerate the legacy DCJS output shape
 						var items = (IDictionary) generator();
-						FillDictionaryFromLegacyPairs(items, arr, typeof(string), GetConverterFor(valueType, r), r);
+						FillDictionaryFromLegacyPairs(items, arr, typeof(string), valueType, GetConverterFor(valueType, r), r);
 						return items;
 					}
 					throw FailCannotDeserializeNotJsonObject(t);
@@ -3330,14 +3515,14 @@ namespace SnowBank.Data.Json
 				var instance = (IDictionary) generator();
 				foreach (var item in obj)
 				{
-					instance.Add(item.Key, converter.BindJsonValue(item.Value, r));
+					instance.Add(item.Key, BindDictionaryValue(converter, valueType, item.Value, r));
 				}
 
 				return instance;
 			};
 		}
 
-		private static CrystalJsonTypeBinder CreateBinderForDictionary_Int32Key(Func<object> generator, Type valueType)
+		private static CrystalJsonTypeBinder CreateBinderForDictionary_AnyKey(Func<object> generator, Type keyType, Type valueType)
 		{
 			return (v, t, r) =>
 			{
@@ -3347,7 +3532,7 @@ namespace SnowBank.Data.Json
 					if (v is JsonArray arr)
 					{ // tolerate the legacy DCJS output shape
 						var items = (IDictionary) generator();
-						FillDictionaryFromLegacyPairs(items, arr, typeof(int), GetConverterFor(valueType, r), r);
+						FillDictionaryFromLegacyPairs(items, arr, keyType, valueType, GetConverterFor(valueType, r), r);
 						return items;
 					}
 					throw FailCannotDeserializeNotJsonObject(t);
@@ -3358,34 +3543,7 @@ namespace SnowBank.Data.Json
 				var instance = (IDictionary) generator();
 				foreach (var item in obj)
 				{
-					instance.Add(StringConverters.ToInt32(item.Key, 0), converter.BindJsonValue(item.Value, r));
-				}
-
-				return instance;
-			};
-		}
-
-		private static CrystalJsonTypeBinder CreateBinderForDictionary_BoxedKey(Func<object> generator, Type keyType, Type valueType, Func<string, object> convert)
-		{
-			return (v, t, r) =>
-			{
-				if (v is not JsonObject obj)
-				{
-					if (v is JsonArray arr)
-					{ // tolerate the legacy DCJS output shape
-						var items = (IDictionary) generator();
-						FillDictionaryFromLegacyPairs(items, arr, keyType, GetConverterFor(valueType, r), r);
-						return items;
-					}
-					return v == null || v.IsNull ? null : throw FailCannotDeserializeNotJsonObject(t);
-				}
-
-				var converter = GetConverterFor(valueType, r);
-
-				var instance = (IDictionary) generator();
-				foreach (var item in obj)
-				{
-					instance.Add(convert(item.Key), converter.BindJsonValue(item.Value, r));
+					instance.Add(ParseDictionaryKey(item.Key, keyType, r), BindDictionaryValue(converter, valueType, item.Value, r));
 				}
 
 				return instance;
@@ -3401,7 +3559,7 @@ namespace SnowBank.Data.Json
 		/// because a legacy document can carry a <c>__type</c> member next to the pair. An element with neither spelling fails the whole
 		/// bind; contributing a default-filled entry would hide the problem.</para>
 		/// </remarks>
-		private static void FillDictionaryFromLegacyPairs(IDictionary instance, JsonArray array, Type keyType, IJsonConverter valueConverter, ICrystalJsonTypeResolver resolver)
+		private static void FillDictionaryFromLegacyPairs(IDictionary instance, JsonArray array, Type keyType, Type valueType, IJsonConverter valueConverter, ICrystalJsonTypeResolver resolver)
 		{
 			for (int i = 0; i < array.Count; i++)
 			{
@@ -3411,7 +3569,7 @@ namespace SnowBank.Data.Json
 				{
 					throw new JsonBindingException($"Cannot bind element #{i} of a legacy key/value-pair array to a dictionary entry: expected an object with a 'Key' and a 'Value' member (either casing).", JsonPath.Create(i), array[i], instance.GetType());
 				}
-				instance.Add(key.Bind(keyType, resolver)!, valueConverter.BindJsonValue(value, resolver));
+				instance.Add(BindDictionaryKey(key, keyType, resolver), BindDictionaryValue(valueConverter, valueType, value, resolver));
 			}
 		}
 

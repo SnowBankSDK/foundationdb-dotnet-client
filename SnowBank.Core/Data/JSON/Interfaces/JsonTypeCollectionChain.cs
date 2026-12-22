@@ -198,7 +198,10 @@ namespace SnowBank.Data.Json
 
 	}
 
-	internal sealed class RuntimeJsonConverter<T> : IJsonConverter<T>
+	/// <summary>Marks the converters that use reflection</summary>
+	internal interface IRuntimeJsonConverter;
+
+	internal sealed class RuntimeJsonConverter<T> : IJsonConverter<T>, IRuntimeJsonConverter
 	{
 
 		/// <summary>Default converter for instances of type <typeparamref name="T"/></summary>
@@ -250,7 +253,7 @@ namespace SnowBank.Data.Json
 		public T Unpack(JsonValue value, ICrystalJsonTypeResolver? resolver)
 		{
 			if (value.IsNullOrMissing()) return default(T)!;
-			return (T?) CrystalJson.DefaultResolver.BindJsonValue(typeof(T), value)!;
+			return (T?) CrystalJsonTypeResolver.Combine(resolver).BindJsonValue(typeof(T), value)!;
 		}
 
 		/// <inheritdoc />
