@@ -194,7 +194,7 @@ namespace SnowBank.Data.Json
 		bool ICollection<TValue>.IsReadOnly => false;
 
 		[Pure, MethodImpl(MethodImplOptions.AggressiveInlining)]
-		private TValue Unpack(JsonValue value) => m_converter.Unpack(value, null);
+		private TValue Unpack(JsonValue value) => value.IsMissing() ? m_converter.Unpack(value, null) : m_converter.UnpackItem(value, null);
 
 		/// <inheritdoc />
 		public TValue this[int index]
@@ -599,7 +599,7 @@ namespace SnowBank.Data.Json
 					return false;
 				}
 
-				this.Item = TProxy.Converter.Unpack(this.Items[index], null);
+				this.Item = TProxy.Converter.UnpackItem(this.Items[index], null);
 				this.Index = index;
 				return true;
 			}

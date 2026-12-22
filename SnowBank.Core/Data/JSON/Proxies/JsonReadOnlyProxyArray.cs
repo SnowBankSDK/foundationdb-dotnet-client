@@ -57,7 +57,7 @@ namespace SnowBank.Data.Json
 
 			foreach(var item in array)
 			{
-				yield return m_converter.Unpack(item, null);
+				yield return m_converter.UnpackItem(item, null);
 			}
 		}
 

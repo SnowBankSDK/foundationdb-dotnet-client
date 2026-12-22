@@ -335,6 +335,31 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		public Dictionary<string, ShapePart[]>? AlwaysNested { get; set; }
 	}
 
+	/// <summary>Collections of generated types with null items, where the type of the item is annotated as nullable or not</summary>
+	public sealed record ShapeNullItems
+	{
+		public ShapePart[]? Array { get; set; }
+		public ShapePart?[]? NullableArray { get; set; }
+		public List<ShapePart>? List { get; set; }
+		public List<ShapePart?>? NullableList { get; set; }
+		public System.Collections.ObjectModel.Collection<ShapePart?>? Collection { get; set; }
+		public IReadOnlyList<ShapePart?>? Sequence { get; set; }
+		public System.Collections.Immutable.ImmutableList<ShapePart?>? Immutable { get; set; }
+		public Dictionary<string, ShapePart>? ByName { get; set; }
+		public Dictionary<string, ShapePart?>? NullableByName { get; set; }
+		public Dictionary<int, ShapePart?>? ByNumber { get; set; }
+		public Dictionary<Guid, ShapePart?>? ByUid { get; set; }
+		public List<ShapePart?[]?>? Nested { get; set; }
+	}
+
+	public sealed record ShapeNullStructs
+	{
+		public ShapePoint[]? Array { get; set; }
+		public List<ShapePoint>? List { get; set; }
+		public Dictionary<string, ShapePoint>? ByName { get; set; }
+		public Dictionary<int, ShapePoint>? ByNumber { get; set; }
+	}
+
 	/// <summary>A type that is only used as the nullable item of a list</summary>
 	public sealed record ShapeOnlyInList
 	{
@@ -358,6 +383,8 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 	[CrystalSerializable(typeof(ShapeNested))]
 	[CrystalSerializable(typeof(ShapeNestedRequired))]
 	[CrystalSerializable(typeof(ShapeNestedCustom))]
+	[CrystalSerializable(typeof(ShapeNullItems))]
+	[CrystalSerializable(typeof(ShapeNullStructs))]
 	[CrystalSerializable(typeof(ShapeNullableItems))]
 	[CrystalSerializable(typeof(ShapeCamel))]
 	[CrystalSerializable(typeof(ShapeCamel))]
@@ -603,6 +630,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 	[CrystalJsonConverter]
 	[CrystalSerializable(typeof(ShapeScalars))]
 	[CrystalSerializable(typeof(ShapeNested))]
+	[CrystalSerializable(typeof(ShapeNullItems))]
 	[CrystalSerializable(typeof(ShapeNestedRequired))]
 	[CrystalSerializable(typeof(ShapeAnimal))]
 	[CrystalSerializable(typeof(ShapeZoo))]
@@ -1201,6 +1229,97 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			Assert.That(() => ShapeCamelConverters.ShapeNested.Deserialize("""{ "listOfArrays": [ { "a": 1 } ] }"""), Throws.InstanceOf<JsonBindingException>());
 			Assert.That(() => ShapeCamelConverters.ShapeNested.Deserialize("""{ "mapByName": { "a": 1 } }"""), Throws.InstanceOf<JsonBindingException>());
 			Assert.That(() => ShapeCamelConverters.ShapeNestedRequired.Deserialize("{ }"), Throws.InstanceOf<JsonBindingException>());
+		}
+
+		private static ShapeNullItems MakeNullItems()
+		{
+			var part = MakePart("a");
+			return new()
+			{
+				Array = [ part, null! ], NullableArray = [ null, part ],
+				List = [ part, null! ], NullableList = [ null, part ],
+				Collection = [ null, part ], Sequence = [ null, part ], Immutable = [ null, part ],
+				ByName = new() { ["k"] = null!, ["p"] = part }, NullableByName = new() { ["k"] = null, ["p"] = part },
+				ByNumber = new() { [1] = null, [2] = part }, ByUid = new() { [Guid.Parse("781b6235-f401-41a8-8d18-7a5b51e0465f")] = null },
+				Nested = [ null, [ null, part ] ],
+			};
+		}
+
+		[Test]
+		public void Test_Null_Items_Match_The_Runtime_Serializer()
+		{
+			VerifyParity(ShapeConverters.ShapeNullItems.Default, MakeNullItems());
+		}
+
+		[Test]
+		public void Test_Null_Values_Are_Read_From_A_Dictionary_Written_As_Pairs()
+		{
+			var decoded = ShapeConverters.ShapeNullItems.Deserialize("""{ "ByName": [ { "Key": "k", "Value": null } ], "ByUid": [ { "Key": "781b6235-f401-41a8-8d18-7a5b51e0465f", "Value": null } ] }""");
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(decoded.ByName, Is.EqualTo(new Dictionary<string, ShapePart?>() { ["k"] = null }));
+				Assert.That(decoded.ByUid, Is.EqualTo(new Dictionary<Guid, ShapePart?>() { [Guid.Parse("781b6235-f401-41a8-8d18-7a5b51e0465f")] = null }));
+			}
+		}
+
+		[Test]
+		public void Test_A_Null_Item_Reads_As_The_Default_Value_Of_A_Struct()
+		{
+			var decoded = ShapeCamelConverters.ShapeNullStructs.Deserialize("""{ "array": [ null, { "x": 1 } ], "list": [ null, { "x": 1 } ], "byName": { "k": null }, "byNumber": { "1": null } }""");
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(decoded.Array, Is.EqualTo(new ShapePoint[] { default, new() { X = 1 } }));
+				Assert.That(decoded.List, Is.EqualTo(new ShapePoint[] { default, new() { X = 1 } }));
+				Assert.That(decoded.ByName, Is.EqualTo(new Dictionary<string, ShapePoint>() { ["k"] = default }));
+				Assert.That(decoded.ByNumber, Is.EqualTo(new Dictionary<int, ShapePoint>() { [1] = default }));
+			}
+		}
+
+		[Test]
+		public void Test_Null_Items_In_Proxies()
+		{
+			var value = MakeNullItems();
+			var part = MakePart("a");
+			var readOnly = ShapeConverters.ShapeNullItems.ToReadOnly(value);
+			var writable = ShapeConverters.ShapeNullItems.ToMutable(value);
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(readOnly.ByName.ToDictionary(), Is.EqualTo(value.ByName));
+				Assert.That(readOnly.ByNumber.ToDictionary()["1"], Is.Null);
+				Assert.That(readOnly.ToValue().List, Is.EqualTo(value.List));
+
+				Assert.That(writable.Array.ToArray(), Is.EqualTo(value.Array));
+				Assert.That(writable.List.ToList(), Is.EqualTo(value.List));
+				Assert.That(writable.ByName.ToDictionary(), Is.EqualTo(value.ByName));
+			}
+
+			// proxies that return the items as values
+			var converter = ShapeConverters.ShapePart.Default;
+			var items = JsonArray.ReadOnly.Parse("""[ null, { "Label": "a", "Weight": 1 } ]""");
+			var entries = JsonObject.ReadOnly.Parse("""{ "1": null, "2": { "Label": "a", "Weight": 1 } }""");
+			var array = new JsonReadOnlyProxyArray<ShapePart>(ObservableJsonValue.Untracked(items), converter);
+			var byName = new JsonReadOnlyProxyDictionary<ShapePart>(ObservableJsonValue.Untracked(entries), converter);
+			var byNumber = new JsonReadOnlyProxyInt32Dictionary<ShapePart>(ObservableJsonValue.Untracked(entries), converter);
+			var writableArray = new JsonWritableProxyArray<ShapePart>(MutableJsonValue.Untracked(items), converter);
+			var writableByName = new JsonWritableProxyDictionary<ShapePart>(MutableJsonValue.Untracked(entries), converter);
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(array.AsEnumerable(), Is.EqualTo(new[] { null, part }));
+				Assert.That(byName.Select(kv => kv.Value), Is.EqualTo(new[] { null, part }));
+				Assert.That(byNumber.Select(kv => kv.Value), Is.EqualTo(new[] { null, part }));
+				Assert.That(writableArray.AsEnumerable(), Is.EqualTo(new[] { null, part }));
+				Assert.That(writableByName.Select(kv => kv.Value), Is.EqualTo(new[] { null, part }));
+
+				Assert.That(byName["1"], Is.Null);
+				Assert.That(byName["1".AsMemory()], Is.Null);
+				Assert.That(byNumber[1], Is.Null);
+				Assert.That(writableArray[0], Is.Null);
+				Assert.That(writableByName["1"], Is.Null);
+
+				Assert.That(() => byName["3"], Throws.InstanceOf<JsonBindingException>(), "a missing entry is not a null entry");
+				Assert.That(() => byNumber[3], Throws.InstanceOf<JsonBindingException>());
+				Assert.That(() => writableByName["3"], Throws.InstanceOf<JsonBindingException>());
+			}
 		}
 
 		[Test]

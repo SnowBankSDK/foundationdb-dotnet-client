@@ -136,22 +136,6 @@ namespace SnowBank.Data.Json
 			return new DictionaryConverter<TDictionary, TKey, TValue>(values, factory);
 		}
 
-		/// <summary>Reads a null item as the default value of its type, because a generated converter only reads JSON objects</summary>
-		private sealed class ItemDeserializer<T> : IJsonDeserializer<T>
-		{
-
-			public ItemDeserializer(IJsonDeserializer<T> inner)
-			{
-				this.Inner = inner;
-			}
-
-			private IJsonDeserializer<T> Inner { get; }
-
-			/// <inheritdoc />
-			public T Unpack(JsonValue value, ICrystalJsonTypeResolver? resolver) => value is null or JsonNull ? default! : this.Inner.Unpack(value, resolver);
-
-		}
-
 		/// <summary>Members of <see cref="IJsonConverter{T}"/> that are the same for every composed converter</summary>
 		private abstract class ComposedConverter<T> : IJsonConverter<T>
 		{
@@ -232,13 +216,10 @@ namespace SnowBank.Data.Json
 			public SequenceConverter(IJsonConverter<T> items, Func<IJsonDeserializer<T>, JsonArray, ICrystalJsonTypeResolver?, TCollection> reader)
 			{
 				this.Items = items;
-				this.ItemReader = new(items);
 				this.Reader = reader;
 			}
 
 			private IJsonConverter<T> Items { get; }
-
-			private ItemDeserializer<T> ItemReader { get; }
 
 			private Func<IJsonDeserializer<T>, JsonArray, ICrystalJsonTypeResolver?, TCollection> Reader { get; }
 
@@ -252,7 +233,7 @@ namespace SnowBank.Data.Json
 			public override TCollection Unpack(JsonValue value, ICrystalJsonTypeResolver? resolver) => value switch
 			{
 				null or JsonNull => null!,
-				JsonArray array => this.Reader(this.ItemReader, array, resolver),
+				JsonArray array => this.Reader(this.Items, array, resolver),
 				_ => throw CrystalJson.Errors.Parsing_CannotCastToJsonArray(value)
 			};
 
@@ -266,13 +247,10 @@ namespace SnowBank.Data.Json
 			public DictionaryConverter(IJsonConverter<TValue> values, Func<Dictionary<TKey, TValue>, TDictionary> factory)
 			{
 				this.Values = values;
-				this.ValueReader = new(values);
 				this.Factory = factory;
 			}
 
 			private IJsonConverter<TValue> Values { get; }
-
-			private ItemDeserializer<TValue> ValueReader { get; }
 
 			private Func<Dictionary<TKey, TValue>, TDictionary> Factory { get; }
 
@@ -311,13 +289,13 @@ namespace SnowBank.Data.Json
 						var entries = new Dictionary<TKey, TValue>(obj.Count);
 						foreach (var kv in obj)
 						{
-							entries.Add(TypeConverters.FromString<TKey>(kv.Key), this.ValueReader.Unpack(kv.Value, resolver));
+							entries.Add(TypeConverters.FromString<TKey>(kv.Key), this.Values.UnpackItem(kv.Value, resolver));
 						}
 						return this.Factory(entries);
 					}
 					case JsonArray pairs:
 					{ // the legacy [ { "Key": ..., "Value": ... }, ... ] shape
-						return this.Factory(JsonSerializerExtensions.FillFromLegacyPairs(new Dictionary<TKey, TValue>(pairs.Count), this.ValueReader, pairs, static (key) => key.Required<TKey>(), resolver));
+						return this.Factory(JsonSerializerExtensions.FillFromLegacyPairs(new Dictionary<TKey, TValue>(pairs.Count), this.Values, pairs, static (key) => key.Required<TKey>(), resolver));
 					}
 					default:
 					{

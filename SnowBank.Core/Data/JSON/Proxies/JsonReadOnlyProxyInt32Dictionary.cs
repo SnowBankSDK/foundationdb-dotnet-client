@@ -88,13 +88,21 @@ namespace SnowBank.Data.Json
 		{
 			get
 			{
-				if (m_value.GetJsonUnsafe() is not JsonObject)
+				if (m_value.GetJsonUnsafe() is not JsonObject obj)
 				{
 					m_value.RecordSelfAccess(ObservableJsonAccess.Type);
 				}
-				else if (m_value.TryGetValue(FormatKey(key), m_converter, out var value))
+				else
 				{
-					return value;
+					var name = FormatKey(key);
+					if (m_value.TryGetValue(name, m_converter, out var value))
+					{
+						return value;
+					}
+					if (obj.ContainsKey(name))
+					{ // the entry is null
+						return default!;
+					}
 				}
 				return m_converter.Unpack(JsonNull.Missing, null);
 			}
@@ -163,7 +171,7 @@ namespace SnowBank.Data.Json
 			}
 			foreach (var kv in obj)
 			{
-				yield return new(ParseKey(kv.Key), m_converter.Unpack(kv.Value, null));
+				yield return new(ParseKey(kv.Key), m_converter.UnpackItem(kv.Value, null));
 			}
 		}
 

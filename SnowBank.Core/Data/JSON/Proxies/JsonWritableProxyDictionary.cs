@@ -99,7 +99,7 @@ namespace SnowBank.Data.Json
 			}
 			foreach (var kv in obj)
 			{
-				array[arrayIndex++] = new(kv.Key, m_converter.Unpack(kv.Value, null));
+				array[arrayIndex++] = new(kv.Key, m_converter.UnpackItem(kv.Value, null));
 			}
 		}
 
@@ -137,6 +137,9 @@ namespace SnowBank.Data.Json
 		[Pure, MethodImpl(MethodImplOptions.AggressiveInlining)]
 		private JsonValue Pack(TValue value) => m_converter.Pack(value, CrystalJsonSettings.JsonReadOnly);
 
+		/// <summary>Unpacks the value of an entry, where only the converter decides what a missing entry reads as</summary>
+		private TValue Unpack(JsonValue value) => value.IsMissing() ? m_converter.Unpack(value, null) : m_converter.UnpackItem(value, null);
+
 		/// <inheritdoc />
 		public void Add(string key, TValue value) => m_value.Add(key, Pack(value));
 
@@ -167,7 +170,7 @@ namespace SnowBank.Data.Json
 				return false;
 			}
 
-			value = m_converter.Unpack(json, null);
+			value = m_converter.UnpackItem(json, null);
 			return true;
 		}
 
@@ -179,7 +182,7 @@ namespace SnowBank.Data.Json
 				return false;
 			}
 
-			value = m_converter.Unpack(json, null);
+			value = m_converter.UnpackItem(json, null);
 			return true;
 		}
 
@@ -191,26 +194,26 @@ namespace SnowBank.Data.Json
 				return false;
 			}
 
-			value = m_converter.Unpack(json, null);
+			value = m_converter.UnpackItem(json, null);
 			return true;
 		}
 
 		/// <inheritdoc />
 		public TValue this[string key]
 		{
-			get => m_converter.Unpack(m_value.Json[key], null);
+			get => Unpack(m_value.Json[key]);
 			set => m_value.Set(key, m_converter.Pack(value, CrystalJsonSettings.JsonReadOnly));
 		}
 
 		public TValue this[ReadOnlyMemory<char> key]
 		{
-			get => m_converter.Unpack(m_value.Json[key], null);
+			get => Unpack(m_value.Json[key]);
 			set => m_value.Set(key, m_converter.Pack(value, CrystalJsonSettings.JsonReadOnly));
 		}
 
 		public TValue this[ReadOnlySpan<char> key]
 		{
-			get => m_converter.Unpack(m_value.Json[key], null);
+			get => Unpack(m_value.Json[key]);
 		}
 
 		/// <inheritdoc />
@@ -254,7 +257,7 @@ namespace SnowBank.Data.Json
 
 			foreach (var kv in obj)
 			{
-				yield return new(kv.Key, m_converter.Unpack(kv.Value, null));
+				yield return new(kv.Key, m_converter.UnpackItem(kv.Value, null));
 			}
 		}
 

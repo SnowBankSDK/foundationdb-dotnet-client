@@ -171,7 +171,7 @@ namespace SnowBank.Data.Json
 			{
 				for (int i = 0; i < input.Length; i++)
 				{
-					destination[i] = serializer.Unpack(input[i], resolver);
+					destination[i] = serializer.UnpackItem(input[i], resolver);
 				}
 			}
 			catch (JsonBindingException)
@@ -267,7 +267,7 @@ namespace SnowBank.Data.Json
 
 			for (int i = 0; i < input.Length; i++)
 			{
-				result[i] = serializer.Unpack(input[i], resolver);
+				result[i] = serializer.UnpackItem(input[i], resolver);
 			}
 
 			return result;
@@ -537,13 +537,13 @@ namespace SnowBank.Data.Json
 
 			for (int i = 0; i < input.Length; i++)
 			{
-				span[i] = serializer.Unpack(input[i], resolver);
+				span[i] = serializer.UnpackItem(input[i], resolver);
 			}
 #else
 			var result = new List<T>(array.Count);
 			foreach (var item in array)
 			{
-				result.Add(serializer.Unpack(item, resolver));
+				result.Add(serializer.UnpackItem(item, resolver));
 			}
 #endif
 
@@ -581,7 +581,7 @@ namespace SnowBank.Data.Json
 			var result = new TCollection();
 			foreach (var item in array)
 			{
-				result.Add(serializer.Unpack(item, resolver));
+				result.Add(serializer.UnpackItem(item, resolver));
 			}
 			return result;
 		}
@@ -624,6 +624,12 @@ namespace SnowBank.Data.Json
 			return ImmutableList.Create<T>(UnpackArray(serializer, array, resolver));
 		}
 
+		/// <summary>Deserializes an item of a collection, where a null item reads as the default value of its type</summary>
+		/// <remarks>The generated converters only read JSON objects, and throw when the value is null.</remarks>
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		internal static T UnpackItem<T>(this IJsonDeserializer<T> serializer, JsonValue? item, ICrystalJsonTypeResolver? resolver)
+			=> item is null or JsonNull ? default! : serializer.Unpack(item, resolver);
+
 		/// <summary>Fills a dictionary from the legacy DataContractJsonSerializer shape, <c>[ { "Key": ..., "Value": ... }, ... ]</c>, with either casing of the member names</summary>
 		internal static Dictionary<TKey, TValue> FillFromLegacyPairs<TKey, TValue>(Dictionary<TKey, TValue> res, IJsonDeserializer<TValue> serializer, JsonArray pairs, Func<JsonValue, TKey> keyReader, ICrystalJsonTypeResolver? resolver)
 			where TKey : notnull
@@ -636,7 +642,7 @@ namespace SnowBank.Data.Json
 				{
 					throw new JsonBindingException($"Cannot bind element #{i} of a legacy key/value-pair array to a dictionary entry: expected an object with a 'Key' and a 'Value' member (either casing).", JsonPath.Create(i), pairs[i], res.GetType());
 				}
-				res.Add(keyReader(key), serializer.Unpack(value, resolver));
+				res.Add(keyReader(key), serializer.UnpackItem(value, resolver));
 			}
 			return res;
 		}
@@ -661,7 +667,7 @@ namespace SnowBank.Data.Json
 
 			foreach (var kv in obj)
 			{
-				res.Add(kv.Key, serializer.Unpack(kv.Value, resolver));
+				res.Add(kv.Key, serializer.UnpackItem(kv.Value, resolver));
 			}
 
 			return res;
@@ -691,7 +697,7 @@ namespace SnowBank.Data.Json
 				{
 					throw new InvalidOperationException("Cannot parse non-integer key");
 				}
-				res.Add(k, serializer.Unpack(kv.Value, resolver));
+				res.Add(k, serializer.UnpackItem(kv.Value, resolver));
 			}
 
 			return res;

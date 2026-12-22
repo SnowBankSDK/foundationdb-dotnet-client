@@ -78,9 +78,9 @@ namespace SnowBank.Data.Json
 		public int Count => m_value.TryGetCount(out int count) ? count : m_value.IsNullOrMissing() ? 0 : throw OperationRequiresObjectOrNull();
 
 		/// <inheritdoc />
-		public TValue this[string key] => m_value.TryGetValue(key, m_converter, out var value) ? value : m_converter.Unpack(JsonNull.Missing, null);
+		public TValue this[string key] => m_value.TryGetValue(key, m_converter, out var value) ? value : m_value.GetJsonUnsafe() is JsonObject obj && obj.ContainsKey(key) ? default! /* null entry */ : m_converter.Unpack(JsonNull.Missing, null);
 
-		public TValue this[ReadOnlyMemory<char> key] => m_value.TryGetValue(key, m_converter, out var value) ? value : m_converter.Unpack(JsonNull.Missing, null);
+		public TValue this[ReadOnlyMemory<char> key] => m_value.TryGetValue(key, m_converter, out var value) ? value : m_value.GetJsonUnsafe() is JsonObject obj && obj.ContainsKey(key) ? default! /* null entry */ : m_converter.Unpack(JsonNull.Missing, null);
 
 		/// <inheritdoc />
 		public IEnumerable<string> Keys
@@ -123,7 +123,7 @@ namespace SnowBank.Data.Json
 			}
 			foreach (var kv in obj)
 			{
-				yield return new(kv.Key, m_converter.Unpack(kv.Value, null));
+				yield return new(kv.Key, m_converter.UnpackItem(kv.Value, null));
 			}
 		}
 
