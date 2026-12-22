@@ -352,6 +352,85 @@ namespace SnowBank.Data.Json.Tests
 			Assert.That(CrystalJson.Serialize(new[] { new NativeTemperature(1) }), Is.EqualTo("[ \"1C\" ]"));
 		}
 
+		/// <summary>Writes any type as the name of the type</summary>
+		public sealed class TypeNameConverter<T> : IJsonMemberConverter<T>
+			where T : new()
+		{
+			public JsonValue Pack(ref CrystalJsonPackContext context, T instance) => JsonString.Return("custom:" + typeof(T).Name);
+
+			public T Unpack(JsonValue value, ICrystalJsonTypeResolver? resolver) => value.Required<string>() == "custom:" + typeof(T).Name ? new() : throw new JsonBindingException("unexpected value");
+		}
+
+		[JsonConvertWith(typeof(TypeNameConverter<CustomList>))]
+		public sealed class CustomList : List<string>;
+
+		[JsonConvertWith(typeof(TypeNameConverter<CustomMap>))]
+		public sealed class CustomMap : Dictionary<string, object?>;
+
+		[JsonConvertWith(typeof(TypeNameConverter<CustomIntMap>))]
+		public sealed class CustomIntMap : Dictionary<int, int>;
+
+		[JsonConvertWith(typeof(TypeNameConverter<CustomNames>))]
+		public sealed class CustomNames : System.Collections.Specialized.NameValueCollection;
+
+		[JsonConvertWith(typeof(TypeNameConverter<CustomSequence>))]
+		public sealed class CustomSequence : IEnumerable<string>
+		{
+			public IEnumerator<string> GetEnumerator() { yield return "item"; }
+
+			System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => this.GetEnumerator();
+		}
+
+		[JsonConvertWith(typeof(TypeNameConverter<CustomPackable>))]
+		public sealed class CustomPackable : IJsonPackable
+		{
+			public JsonValue JsonPack(CrystalJsonSettings settings, ICrystalJsonTypeResolver resolver) => JsonString.Return("interface");
+		}
+
+		[JsonConvertWith(typeof(TypeNameConverter<CustomStruct>))]
+		public struct CustomStruct : IJsonPackable, IEnumerable<string>
+		{
+			public JsonValue JsonPack(CrystalJsonSettings settings, ICrystalJsonTypeResolver resolver) => JsonString.Return("interface");
+
+			public IEnumerator<string> GetEnumerator() { yield return "item"; }
+
+			System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => this.GetEnumerator();
+		}
+
+		public sealed class HostDto<T>
+		{
+			public T? Value { get; set; }
+
+			public object? Boxed { get; set; }
+
+			public List<T>? Items { get; set; }
+		}
+
+		[TestCase(TypeArgs = [ typeof(CustomList) ])]
+		[TestCase(TypeArgs = [ typeof(CustomMap) ])]
+		[TestCase(TypeArgs = [ typeof(CustomIntMap) ])]
+		[TestCase(TypeArgs = [ typeof(CustomNames) ])]
+		[TestCase(TypeArgs = [ typeof(CustomSequence) ])]
+		[TestCase(TypeArgs = [ typeof(CustomPackable) ])]
+		[TestCase(TypeArgs = [ typeof(CustomStruct) ])]
+		public void Test_Type_Level_Converter_Wins_Over_Interfaces_And_Collections<T>()
+			where T : new()
+		{
+			string expected = "custom:" + typeof(T).Name;
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(CrystalJson.Serialize(new T()), Is.EqualTo("\"" + expected + "\""), "text");
+				Assert.That(JsonValue.FromValue(new T()), IsJson.EqualTo(expected), "DOM");
+				Assert.That(JsonValue.FromValue<object>(new T()), IsJson.EqualTo(expected), "DOM, declared as an object");
+				Assert.That(() => JsonValue.FromValue(new T()).Required<T>(), Throws.Nothing, "the packed value can be read back");
+			}
+
+			var dto = new HostDto<T>() { Value = new(), Boxed = new T(), Items = [ new() ] };
+			var packed = JsonValue.FromValue(dto);
+			Assert.That(packed, IsJson.EqualTo(JsonObject.Create([ ("Value", expected), ("Boxed", expected), ("Items", JsonArray.Create(expected)) ])));
+			Assert.That(packed, IsJson.EqualTo(JsonValue.Parse(CrystalJson.Serialize(dto))), "both routes write the same document");
+		}
+
 		/// <summary>Asymmetric converter: this type is only ever written, so the converter only implements the packing facet</summary>
 		public sealed class BitStringPackOnlyConverter : IJsonPacker<bool>
 		{

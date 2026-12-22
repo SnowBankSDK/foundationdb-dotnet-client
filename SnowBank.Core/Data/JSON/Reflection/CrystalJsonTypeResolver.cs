@@ -1441,10 +1441,17 @@ namespace SnowBank.Data.Json
 		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
 		internal static CrystalJsonTypeVisitor? TryGetAttributeConverterVisitor(Type type)
 		{
-			var converter = FindCustomJsonConverter(type, type);
+			var converter = GetAttributeConverter(type);
 			if (converter == null) return null;
 			return (v, _, _, writer) => converter.PackBoxed(v, writer.Settings, writer.Resolver).JsonSerialize(writer);
 		}
+
+		private static readonly QuasiImmutableCache<Type, IJsonMemberConverterBridge?> s_attributeConverters = new(TypeEqualityComparer.Default);
+
+		/// <summary>Returns the converter named by an attribute declared on the type itself, or <see langword="null"/> if there is none</summary>
+		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
+		internal static IJsonMemberConverterBridge? GetAttributeConverter(Type type)
+			=> s_attributeConverters.TryGetValue(type, out var converter) ? converter : s_attributeConverters.GetOrAdd(type, FindCustomJsonConverter(type, type));
 
 		/// <summary>Looks for a <c>[JsonConverter(typeof(...))]</c> attribute (System.Text.Json or Newtonsoft spelling, matched by name+namespace) naming a converter that CrystalJson can execute</summary>
 		/// <param name="target">Member or type the attribute decorates</param>

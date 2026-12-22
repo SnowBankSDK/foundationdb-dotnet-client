@@ -205,6 +205,11 @@ namespace SnowBank.Data.Json
 			// a .NET 11 union packs its active case value untagged (no envelope, no "$type"), matching System.Text.Json
 			if (CrystalJson.IsReflectionSupported && runtimeType.IsValueType && CrystalJsonTypeResolver.IsUnionType(runtimeType))
 			{
+				if (CrystalJsonTypeResolver.GetAttributeConverter(runtimeType) is { } unionConverter)
+				{
+					return unionConverter.PackBoxed(value, m_settings, m_resolver);
+				}
+
 				var valueProperty = runtimeType.GetProperty("Value");
 				if (valueProperty is not null && valueProperty.CanRead)
 				{
@@ -238,6 +243,12 @@ namespace SnowBank.Data.Json
 				{
 					return result;
 				}
+			}
+
+			// a converter declared on the type itself wins over its interfaces and over the collection formats, same as in the text writer
+			if (CrystalJson.IsReflectionSupported && !runtimeType.IsArray && CrystalJsonTypeResolver.GetAttributeConverter(runtimeType) is { } typeConverter)
+			{
+				return typeConverter.PackBoxed(value, m_settings, m_resolver);
 			}
 
 			if (value is IJsonPackable packable)
