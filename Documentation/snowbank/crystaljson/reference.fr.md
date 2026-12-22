@@ -154,6 +154,7 @@ Modificateurs courants :
 | `.WithMicrosoftDates()` / `.WithIso8601Dates()` | format des dates en sortie |
 | `.WithIso8601Durations()` / `.WithNumericDurations()` | `TimeSpan` en `"P1DT2H3M4S"`, ou en nombre de secondes (le défaut) |
 | `.WithDictionariesAsPairArrays()` / `.WithDictionariesAsMaps()` | un dictionnaire comme un tableau de `{"Key":..,"Value":..}`, ou comme un objet JSON (le défaut) |
+| `.WithDataContractValues()` / `.WithoutDataContractValues()` | `byte[]`, `DateTimeOffset`, `Tuple`, `Version` et les autres valeurs que `DataContractJsonSerializer` écrit sous une forme propre, sous cette forme, ou sous la forme par défaut |
 
 Une clé répétée lève une `JsonSyntaxException` avec tous les *presets*. Pour durcir le *parser* face à un *input* non fiable, voir
 [Durcir le *parsing* d'un *input* non fiable](serializing.fr.md#durcir-le-parsing-dun-input-non-fiable).

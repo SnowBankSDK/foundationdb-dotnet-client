@@ -149,6 +149,7 @@ Common modifiers:
 | `.WithMicrosoftDates()` / `.WithIso8601Dates()` | date format on the output |
 | `.WithIso8601Durations()` / `.WithNumericDurations()` | `TimeSpan` as `"P1DT2H3M4S"`, or as a number of seconds (the default) |
 | `.WithDictionariesAsPairArrays()` / `.WithDictionariesAsMaps()` | a dictionary as an array of `{"Key":..,"Value":..}`, or as a JSON object map (the default) |
+| `.WithDataContractValues()` / `.WithoutDataContractValues()` | `byte[]`, `DateTimeOffset`, `Tuple`, `Version` and the other values that `DataContractJsonSerializer` writes in a form of its own, in that form, or in the default form |
 
 A repeated key throws a `JsonSyntaxException` under every preset. To harden the parser for untrusted input, see
 [Harden parsing for untrusted input](serializing.md#harden-parsing-for-untrusted-input).

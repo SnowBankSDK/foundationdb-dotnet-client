@@ -663,6 +663,8 @@ type-level converter wins over the duck-typed `JsonSerialize`/`JsonPack` methods
 | `CJSON0024` | error | *(7.4.5+)* a method named `Serialize`/`Pack`/`Unpack` in a generated per-type scope has an incompatible signature; the message names the expected one. Correct it or rename the method |
 | `CJSON0025` | warning | *(7.4.5+)* no `ReadOnly`/`Writable` proxy for a type that decides its own format (IJson* interfaces or a container hook): the generator cannot describe a shape it does not produce. The converter itself is unaffected |
 | `CJSON0026` | error | *(7.4.5+)* a registration resolves to a static class, usually an unqualified `typeof(X)` inside a container whose scope shadows the type name; the message names the qualification fix |
+| `CJSON0027` | error | *(7.4.6+)* the type has no parameterless constructor, and no constructor whose every parameter matches a serialized member; mark the constructor to use with `[JsonConstructor]` (section 9, *Lifecycle*) |
+| `CJSON0031` | warning | *(7.4.8+)* two types have the same generated name: the second one has no generated converter and is serialized at runtime, without the naming policy of the container. Rename one, or register it in another container |
 
 ---
 
@@ -803,11 +805,33 @@ reproduces its member selection and `Name=` renames, so an un-touched DTO keeps 
 | numeric enums | `WithEnumAsNumbers()` |
 | `[{"Key":k,"Value":v}]` dictionaries emitted | `WithDictionariesAsPairArrays()` |
 | `"P1DT2H3M4.005S"` ISO 8601 duration strings for `TimeSpan` *(7.4.3+; default is a number of seconds)* | `WithIso8601Durations()` |
+| the values that DCJS writes in a form of its own, such as `byte[]` as `[1,2,3]` *(7.4.8+)*, see the table below | `WithDataContractValues()` |
 
-**`CrystalJsonSettings.DataContractCompat`** *(7.4.3+)* is the named, cached preset composing all five: an
+**`CrystalJsonSettings.DataContractCompat`** *(7.4.3+)* is the named, cached preset composing all six: an
 endpoint using it reproduces the COMPLETE `DataContractJsonSerializer` format with one settings reference.
 Scope it per endpoint (`WithNullMembers()` is pure verbosity for any consumer that is not a frozen legacy
 reader); reading never needs it, every legacy shape is accepted on read by default.
+
+**`WithDataContractValues()`** *(7.4.8+)* selects the DCJS form of these values, in the text and in the DOM, for the runtime
+serializer and for generated converters:
+
+| Value | Default form | With `WithDataContractValues()` |
+|---|---|---|
+| `byte[]` | `"AQID"` | `[1,2,3]` |
+| `Guid.Empty` | `null` | `"00000000-0000-0000-0000-000000000000"` |
+| `DateTimeOffset` | ISO 8601 text | `{"DateTime":"\/Date(ms)\/","OffsetMinutes":120}` |
+| `KeyValuePair<K,V>` | `["a",1]` | `{"key":"a","value":1}` |
+| `Tuple<..>` (1 to 7 items) | `{"Item1":1}` | `{"m_Item1":1}` |
+| `Version` | `"1.2.3"` | `{"_Build":3,"_Major":1,"_Minor":2,"_Revision":-1}` |
+| `BigInteger`, `Complex` | number, members | `{"_bits":null,"_sign":123}`, `{"m_imaginary":2,"m_real":1}` |
+| infinities | `Infinity` | `INF`, `-INF` |
+| `ReadOnlyCollection<T>` | array | `{"list":[..]}` |
+| `ArraySegment<T>`, `Queue<T>`, `Stack<T>`, `Queue`, `Stack` | array | `{"_array":[..],"_size":2,..}` |
+
+Both forms are read with any settings. A collection in a member with an interface type is an array in both forms. The setting
+targets the types of the first .NET Framework 4.x versions. Known differences with DCJS: the `_version` of a queue or a
+stack is always 0 and its array has no free space, `ReadOnlyDictionary<K,V>`, `StringDictionary` and `Lazy<T>` do not have
+the DCJS form, and a dictionary stays an object in the DOM.
 
 **For teams coming from DCJS: the container-level profile** *(7.4.3+)*. A source-generated container can bake
 the preset as its default format: `[CrystalJsonConverter(CrystalJsonSerializerDefaults.DataContractCompat)]`.
@@ -928,9 +952,10 @@ CrystalJson.Deserialize<StoreDto>("""{ "Codes": [ 1, 2, 3 ] }""").Codes   // Col
 **What binds.** Anything concrete implementing `ICollection<T>` with a public parameterless constructor is constructed
 and filled through `Add()`, like a collection initializer - which covers `Collection<T>`,
 `ObservableCollection<T>`, `KeyedCollection<K,V>`, `LinkedList<T>`, `SortedSet<T>`, the `Queue`/`Stack`/`Concurrent*`
-family, and **your own subclasses** of any of them (`ProductList : List<Product>` receives a `ProductList`). Immutables,
+family, and **your own subclasses** of any of them (`ProductList : List<Product>` receives a `ProductList`). The types of
+`System.Collections.Immutable` and their interfaces, `FrozenSet<T>`, `ReadOnlySet<T>`, `ArraySegment<T>`,
 dictionaries (including `ReadOnlyDictionary<K,V>` and subclasses), the non-generic legacy types (`Hashtable`,
-`ArrayList`, `StringCollection`), and duck-typed `IEnumerable<T>` + public `Add(T)` types all round-trip too. Interface
+`ArrayList`, `StringCollection`, `Queue`, `Stack`), and duck-typed `IEnumerable<T>` + public `Add(T)` types all round-trip too. Interface
 members bind to a sensible concrete type (`IDictionary<K,V>` -> `Dictionary<K,V>`, `IReadOnlySet<T>` -> `HashSet<T>`).
 
 Getter-only properties (`public Collection<int> Items { get; }`) are populated through the adder rather than assigned.
@@ -955,7 +980,7 @@ default. Both construct the declared collection type and fill it with `Add`, whi
 
 ```
 Queue<T>          [ 1, 2, 3 ]   front first; round-trip preserves order
-Stack<T>          [ 3, 2, 1 ]   top first; round-trip PRESERVES the order (legacy serializers reversed stacks)
+Stack<T>          [ 3, 2, 1 ]   top first; round-trip PRESERVES the order (legacy serializers reversed stacks); same for ImmutableStack<T>
 ConcurrentBag<T>  [ .. ]        unordered by contract: round-trip preserves CONTENT, not order
 Hashtable         { "a": 1 }    a JSON object; ALSO reads the legacy [ { "Key": "a", "Value": 1 } ] format
 ArrayList         [ 1, "two" ]  elements bind as CLR objects
@@ -968,6 +993,8 @@ ArrayList         [ 1, "two" ]  elements bind as CLR objects
 | `int[,]` and other multi-dimensional arrays | no JSON spelling; use jagged `T[][]` |
 | `NameValueCollection` (serializing) | one key maps to many values; project it yourself |
 | `ReadOnlyObservableCollection<T>` | no sane construction path; bind the inner collection |
+| the builders, such as `ImmutableList<T>.Builder` (deserializing) | declare the immutable type |
+| a JSON object read as a framework collection *(7.4.8+)* | the items are in an array; a legacy object with the private fields is read |
 | `StringDictionary` (deserializing) | serializes as a KVP array but cannot be rebuilt; use `Dictionary<string,string>` |
 
 ## 11. Golden rules & gotchas
