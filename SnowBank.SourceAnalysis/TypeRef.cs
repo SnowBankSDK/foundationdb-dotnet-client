@@ -220,9 +220,38 @@ namespace SnowBank.SourceAnalysis
 			return false;
 		}
 
+		/// <summary>Maximum depth of the types of items that are captured</summary>
+		/// <remarks>A generic type that is a collection of a larger instance of itself (<c>class Foo&lt;T&gt; : List&lt;Foo&lt;Foo&lt;T&gt;&gt;&gt;</c>) has no end.</remarks>
+		private const int MaxItemDepth = 16;
+
+		/// <summary>Chain of the types whose item types are being captured</summary>
+		private sealed record ItemScope(ITypeSymbol Type, ItemScope? Parent, int Depth)
+		{
+
+			public static bool CanCapture(ITypeSymbol type, ItemScope? scope)
+			{
+				if (scope is not null && scope.Depth >= MaxItemDepth) return false;
+				for (var current = scope; current is not null; current = current.Parent)
+				{
+					if (SymbolEqualityComparer.Default.Equals(current.Type, type)) return false;
+				}
+				return true;
+			}
+
+		}
+
 		internal TypeMetadata(ITypeSymbol type, bool primitive)
+			: this(type, primitive, null)
+		{ }
+
+		private TypeMetadata(ITypeSymbol type, bool primitive, ItemScope? parentScope)
 		{
 			if (type is null) throw new ArgumentNullException(nameof(type));
+
+			// a type that is a collection of itself (class Tree : List<Tree>) must not capture its items again
+			bool canCapture = ItemScope.CanCapture(type, parentScope);
+			var scope = new ItemScope(type, parentScope, (parentScope?.Depth ?? 0) + 1);
+			TypeMetadata CreateItem(ITypeSymbol item) => new(item, TypeRef.IsPrimitiveType(item), scope);
 
 			this.Ref = TypeRef.Create(type);
 			this.Name = type.Name;
@@ -241,7 +270,7 @@ namespace SnowBank.SourceAnalysis
 				if (underlyingType is not null)
 				{
 					this.Name = "Nullable<" + underlyingType.Name + ">";
-					this.NullableOfType = Create(underlyingType);
+					this.NullableOfType = CreateItem(underlyingType);
 				}
 			}
 
@@ -312,7 +341,7 @@ namespace SnowBank.SourceAnalysis
 
 			if (type is IArrayTypeSymbol array)
 			{
-				this.ElementType = Create(array.ElementType);
+				this.ElementType = CreateItem(array.ElementType);
 				this.Name = this.ElementType.Name + "[]";
 				//TODO: capture the nullability of the element type?
 			}
@@ -331,21 +360,25 @@ namespace SnowBank.SourceAnalysis
 					this.TypeArguments = typeArgs.ToImmutableEquatableArray();
 				}
 
-				if (this.Ref.IsIEnumerableOf())
+				if (!canCapture)
+				{
+					this.IsRecursiveCollection = true;
+				}
+				else if (this.Ref.IsIEnumerableOf())
 				{ // this is IEnumerable<T> explicitly
-					this.ElementType = Create(named.TypeArguments[0]);
+					this.ElementType = CreateItem(named.TypeArguments[0]);
 				}
 				else if (this.Ref.IsIDictionaryOf())
 				{ // this is IDictionary<TKey, TValue> explicitly
-					this.KeyType = Create(named.TypeArguments[0]);
-					this.ValueType = Create(named.TypeArguments[1]);
+					this.KeyType = CreateItem(named.TypeArguments[0]);
+					this.ValueType = CreateItem(named.TypeArguments[1]);
 				}
 				else
 				{
 					if (this.Ref is { NameSpace: "System.Collections.Generic", Name: "IReadOnlyDictionary" })
 					{ // this is IReadOnlyDictionary<TKey, TValue> explicitly, which is not an IDictionary<TKey, TValue>
-						this.ReadOnlyKeyType = Create(named.TypeArguments[0]);
-						this.ReadOnlyValueType = Create(named.TypeArguments[1]);
+						this.ReadOnlyKeyType = CreateItem(named.TypeArguments[0]);
+						this.ReadOnlyValueType = CreateItem(named.TypeArguments[1]);
 					}
 
 					foreach (var attribute in named.GetAttributes())
@@ -363,12 +396,17 @@ namespace SnowBank.SourceAnalysis
 						var ifaceRef = TypeRef.Create(iface);
 						if (ifaceRef.IsIEnumerableOf())
 						{
-							this.ElementType = Create(iface.TypeArguments[0]);
+							this.ElementType = CreateItem(iface.TypeArguments[0]);
 						}
 						else if (ifaceRef.IsIDictionaryOf())
 						{
-							this.KeyType = Create(iface.TypeArguments[0]);
-							this.ValueType = Create(iface.TypeArguments[1]);
+							this.KeyType = CreateItem(iface.TypeArguments[0]);
+							this.ValueType = CreateItem(iface.TypeArguments[1]);
+						}
+						else if (ifaceRef is { NameSpace: "System.Collections.Generic", Name: "IReadOnlyDictionary" })
+						{
+							this.ReadOnlyKeyType = CreateItem(iface.TypeArguments[0]);
+							this.ReadOnlyValueType = CreateItem(iface.TypeArguments[1]);
 						}
 						else if (ifaceRef.Name == "ICollection" && ifaceRef.NameSpace == "System.Collections.Generic")
 						{
@@ -512,6 +550,9 @@ namespace SnowBank.SourceAnalysis
 		/// <summary>If this is an array or collection (ex: <c>int[]</c>, <c>List&lt;int&gt;</c>), references the type of the elements of the array or collection (ex: <c>int</c>)</summary>
 		public TypeMetadata? ElementType { get; }
 
+		/// <summary>The type is an item of itself (<c>class Tree : List&lt;Tree&gt;</c>), and this instance does not repeat the types of its items</summary>
+		public bool IsRecursiveCollection { get; }
+
 		/// <summary>If this is a dictionary or set type (ex: <c>Dictionary&lt;int, string&gt;</c>), references the type of the keys of the dictionary or set (ex: <c>int</c>)</summary>
 		public TypeMetadata? KeyType { get; }
 
@@ -521,11 +562,11 @@ namespace SnowBank.SourceAnalysis
 		/// <summary>The type has a <c>[JsonConvertWith]</c> or <c>[JsonConverter]</c> attribute</summary>
 		public bool HasJsonConverterAttribute { get; }
 
-		/// <summary>If this is <see cref="IReadOnlyDictionary{TKey,TValue}"/> itself, references the type of the keys; otherwise, <c>null</c></summary>
-		/// <remarks>This interface does not implement <see cref="IDictionary{TKey,TValue}"/>: <see cref="KeyType"/> and <see cref="ValueType"/> are <c>null</c>, and <see cref="ElementType"/> is a <see cref="KeyValuePair{TKey,TValue}"/>.</remarks>
+		/// <summary>If the type is or implements <see cref="IReadOnlyDictionary{TKey,TValue}"/>, references the type of the keys; otherwise, <c>null</c></summary>
+		/// <remarks>This interface does not implement <see cref="IDictionary{TKey,TValue}"/>: for a type that only implements the read-only interface, <see cref="KeyType"/> and <see cref="ValueType"/> are <c>null</c>, and <see cref="ElementType"/> is a <see cref="KeyValuePair{TKey,TValue}"/>.</remarks>
 		public TypeMetadata? ReadOnlyKeyType { get; }
 
-		/// <summary>If this is <see cref="IReadOnlyDictionary{TKey,TValue}"/> itself, references the type of the values; otherwise, <c>null</c></summary>
+		/// <summary>If the type is or implements <see cref="IReadOnlyDictionary{TKey,TValue}"/>, references the type of the values; otherwise, <c>null</c></summary>
 		public TypeMetadata? ReadOnlyValueType { get; }
 
 		public NullableAnnotation Nullability { get; }

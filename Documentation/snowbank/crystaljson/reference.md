@@ -187,6 +187,7 @@ same message when it builds the type's contract. The
 | `CJSON0019` | Warning | a `[CrystalSerializable]` registration of a type CrystalJson already serializes natively | remove the registration |
 | `CJSON0022` | Error | `[DataMember]` on an explicit interface implementation: it belongs to the contract, and generated code cannot declare an accessor for a qualified member name | promote it to a normal member, or move the contract onto its own DTO |
 | `CJSON0027` | Error | a type with no parameterless constructor whose constructor cannot be chosen: two public constructors match the members and none carries `[JsonConstructor]`, `[JsonConstructor]` is on two of them, or a constructor parameter matches no serialized member | mark one constructor with `[JsonConstructor]`, or align the parameter name with a member |
+| `CJSON0031` | Warning | two referenced types have the same generated name, for example `Order.Line` and `Invoice.Line`: the second type gets no generated converter, and the runtime serializer writes it without the naming policy of the container | rename one of the types, or register the second one in another container |
 
 The self-serializable diagnostics (`CJSON0004` to `CJSON0007`, `CJSON0020`, `CJSON0021`) and the XML
 generator codes (`CRYS####`, `CXML####`) are covered in the

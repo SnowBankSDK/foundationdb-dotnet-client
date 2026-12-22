@@ -119,6 +119,14 @@ namespace SnowBank.Serialization.Json.CodeGen
 				return true;
 			}
 
+			/// <summary>Resolves the type of the items of a collection to a locally generated type whose proxy can stand for each item</summary>
+			/// <remarks>The proxy of a value type cannot stand for its nullable form: those items are read through their converter.</remarks>
+			private bool HasLocalItemProxy(TypeMetadata type, [MaybeNullWhen(false)] out CrystalJsonTypeMetadata metadata)
+			{
+				metadata = null;
+				return type.NullableOfType is null && HasLocalProxy(type, out metadata);
+			}
+
 			/// <summary>Returns the expression that builds an empty instance of a collection type</summary>
 			/// <remarks>
 			/// <para>This is the language-version-neutral spelling of the <c>[ ]</c> collection expression (C# 12): the emitted code must also compile in a consumer sitting on the generator's language floor, and the result is the same empty instance in both spellings (an empty array target lowers to <c>Array.Empty&lt;T&gt;()</c>, a concrete collection target to its parameterless constructor).</para>
@@ -212,6 +220,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				sb.AppendLine("#nullable enable annotations");
 				sb.AppendLine("#nullable enable warnings");
 				sb.AppendLine("#pragma warning disable CS0612, CS0618");
+				sb.AppendLine("#pragma warning disable CS8631"); // the type arguments are written without their nullable annotations
 				sb.NewLine();
 			}
 
@@ -1232,7 +1241,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 							{
 								if (keyType.IsString())
 								{
-									if (HasLocalProxy(valueType, out target))
+									if (HasLocalItemProxy(valueType, out target))
 									{
 										getterExpr = $"/* string-dict-local */ new(m_value[{GetTargetPropertyNameRef(typeDef, member)}])";
 										proxyType = $"{KnownTypeSymbols.JsonReadOnlyProxyDictionaryFullName}<{valueType.FullyQualifiedName}, {GetLocalReadOnlyProxyRef(target)}>";
@@ -1245,12 +1254,12 @@ namespace SnowBank.Serialization.Json.CodeGen
 								}
 								else if (keyType.IsInt32())
 								{
-									if (HasLocalProxy(valueType, out target))
+									if (HasLocalItemProxy(valueType, out target))
 									{
 										getterExpr = $"/* int-dict-local */ new(m_value[{GetTargetPropertyNameRef(typeDef, member)}])";
 										proxyType = $"{KnownTypeSymbols.JsonReadOnlyProxyInt32DictionaryFullName}<{valueType.FullyQualifiedName}, {GetLocalReadOnlyProxyRef(target)}>";
 									}
-									else if (valueType.IsArray(out var elemType) && HasLocalProxy(elemType, out target))
+									else if (valueType.IsArray(out var elemType) && HasLocalItemProxy(elemType, out target))
 									{
 										getterExpr = $"/* int-dict-local-array */ new(m_value[{GetTargetPropertyNameRef(typeDef, member)}])";
 										proxyType = $"{KnownTypeSymbols.JsonReadOnlyProxyInt32DictionaryOfArrayFullName}<{elemType.FullyQualifiedName}, {GetLocalReadOnlyProxyRef(target)}>";
@@ -1262,9 +1271,9 @@ namespace SnowBank.Serialization.Json.CodeGen
 									}
 								}
 							}
-							else if (!IsReadOnlyDictionary(member.Type) && member.Type.IsEnumerable(out var elemType))
+							else if (!IsReadOnlyDictionary(member.Type) && !IsWrittenAsBase64(member.Type) && member.Type.IsEnumerable(out var elemType))
 							{
-								if (HasLocalProxy(elemType, out target))
+								if (HasLocalItemProxy(elemType, out target))
 								{
 									getterExpr = $"/* enumerable-local */ new(m_value[{GetTargetPropertyNameRef(typeDef, member)}])";
 									proxyType = $"{KnownTypeSymbols.JsonReadOnlyProxyArrayFullName}<{elemType.FullyQualifiedName}, {GetLocalReadOnlyProxyRef(target)}>";
@@ -1278,7 +1287,9 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 							if (getterExpr == null && TryGetCollectionConverterRef(member, out var collectionConverterRef, allShapes: true))
 							{
-								getterExpr = member.IsRequired
+								getterExpr = member.Type.NullableOfType is not null
+									? $"/* collection-converter-nullable */ JsonConverter.{collectionConverterRef}.Unpack(m_value[{GetTargetPropertyNameRef(typeDef, member)}].ToJsonValue(), null)"
+									: member.IsRequired
 									? $"/* collection-converter-required */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.UnpackRequired(JsonConverter.{collectionConverterRef}, m_value[{GetTargetPropertyNameRef(typeDef, member)}].ToJsonValue(), null, null, {CSharpCodeBuilder.Constant(member.MemberName)})!"
 									: $"/* collection-converter */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.Unpack(JsonConverter.{collectionConverterRef}, m_value[{GetTargetPropertyNameRef(typeDef, member)}].ToJsonValue(), {GetForgivingDefaultLiteral(member)}, null)!";
 							}
@@ -1629,7 +1640,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 							{
 								if (keyType.IsString())
 								{
-									if (HasLocalProxy(valueType, out target))
+									if (HasLocalItemProxy(valueType, out target))
 									{
 										proxyType = $"{KnownTypeSymbols.JsonWritableProxyDictionaryFullName}<{valueType.FullyQualifiedName}, {this.GetLocalWritableProxyRef(target)}>";
 										getterExpr = $"/* dict-proxy */ new(m_value[{GetTargetPropertyNameRef(typeDef, member)}])";
@@ -1644,9 +1655,9 @@ namespace SnowBank.Serialization.Json.CodeGen
 									//TODO: other types?
 								}
 							}
-							else if (member.Type.IsEnumerable(out var elemType))
+							else if (!IsWrittenAsBase64(member.Type) && member.Type.IsEnumerable(out var elemType))
 							{
-								if (HasLocalProxy(elemType, out target))
+								if (HasLocalItemProxy(elemType, out target))
 								{
 									proxyType = $"{KnownTypeSymbols.JsonWritableProxyArrayFullName}<{elemType.FullyQualifiedName}, {this.GetLocalWritableProxyRef(target)}>";
 									getterExpr = $"/* array-proxy */ new(m_value[{GetTargetPropertyNameRef(typeDef, member)}])";
@@ -1663,7 +1674,9 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 							if (getterExpr == null && setterExpr == null && TryGetCollectionConverterRef(member, out var collectionConverterRef, allShapes: true))
 							{
-								getterExpr = member.IsRequired
+								getterExpr = member.Type.NullableOfType is not null
+									? $"/* collection-converter-nullable */ JsonConverter.{collectionConverterRef}.Unpack(m_value.GetValue({GetTargetPropertyNameRef(typeDef, member)}), null)"
+									: member.IsRequired
 									? $"/* collection-converter-required */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.UnpackRequired(JsonConverter.{collectionConverterRef}, m_value.GetValue({GetTargetPropertyNameRef(typeDef, member)}), null, null, {CSharpCodeBuilder.Constant(member.MemberName)})!"
 									: $"/* collection-converter */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.Unpack(JsonConverter.{collectionConverterRef}, m_value.GetValue({GetTargetPropertyNameRef(typeDef, member)}), {defaultValue}, null)!";
 								setterExpr = $"m_value.Set({GetTargetPropertyNameRef(typeDef, member)}, JsonConverter.{collectionConverterRef}.Pack(value!, null, null))";
@@ -2580,7 +2593,11 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 					if (TryGetCollectionConverterRef(member, out var collectionConverterRef))
 					{ // a nested collection, or a type of collection without a dedicated helper
-						if (member.IsRequired)
+						if (member.Type.NullableOfType is not null)
+						{
+							EmitUnpackAssignment(sb, member, $"/* collection-converter-nullable */ {collectionConverterRef}.Unpack(obj[{GetLocalPropertyNameRef(member)}], resolver)");
+						}
+						else if (member.IsRequired)
 						{
 							EmitUnpackAssignment(sb, member, $"/* collection-converter-required */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.UnpackRequired({collectionConverterRef}, obj[{GetLocalPropertyNameRef(member)}], resolver, obj, {CSharpCodeBuilder.Constant(member.MemberName)})!");
 						}
@@ -2609,7 +2626,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 						continue;
 					}
 
-					if (member.Type.IsEnumerable(out var elemType))
+					if (!IsByteSequence(member.Type) && member.Type.IsEnumerable(out var elemType))
 					{
 						// note: we have to also know the target enumerable type: array? list? other?
 
@@ -2722,7 +2739,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					}
 					else
 					{
-						getterExpr = $"{jsonExpr}.As<{member.Type.FullyQualifiedNameAnnotated}>({GetForgivingDefaultLiteral(member)})";
+						getterExpr = $"{jsonExpr}.As<{member.Type.FullyQualifiedNameAnnotated}>({GetForgivingDefaultLiteral(member)})!";
 					}
 
 					EmitUnpackAssignment(sb, member, $"{getterExpr}");
@@ -3588,7 +3605,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					}
 					// any other dictionary is packed as an object by the runtime, and not as a sequence of pairs
 				}
-				else if (!IsReadOnlyDictionary(concreteType) && concreteType.IsEnumerable(out var elemType))
+				else if (!IsReadOnlyDictionary(concreteType) && !IsWrittenAsBase64(concreteType) && concreteType.IsEnumerable(out var elemType))
 				{
 					// if the elem type is a local type, we will use the generated serializer
 					if (IsLocallyGeneratedType(elemType, out target, out _))
@@ -3717,8 +3734,18 @@ namespace SnowBank.Serialization.Json.CodeGen
 				return this.TypeMap.TryGetValue(type, out metadata);
 			}
 
-			/// <summary>Tests if a type is <see cref="IReadOnlyDictionary{TKey,TValue}"/>, which does not implement <see cref="IDictionary{TKey,TValue}"/> and would pass for a sequence of pairs</summary>
-			private static bool IsReadOnlyDictionary(TypeMetadata type) => type is { NameSpace: "System.Collections.Generic", Name: "IReadOnlyDictionary" };
+			/// <summary>Tests if a type is an <see cref="IReadOnlyDictionary{TKey,TValue}"/> that does not implement <see cref="IDictionary{TKey,TValue}"/>, and would pass for a sequence of pairs</summary>
+			private static bool IsReadOnlyDictionary(TypeMetadata type) => type.KeyType is null && type.ReadOnlyKeyType is not null;
+
+			/// <summary>Tests if a type holds binary data, which can be read from a Base64 string or from an array of numbers</summary>
+			private static bool IsByteSequence(TypeMetadata type)
+				=> type.ElementType is { SpecialType: SpecialType.System_Byte }
+				&& (type.IsArray() || type is { NameSpace: "System.Collections.Immutable", Name: "ImmutableArray" });
+
+			/// <summary>Tests if a type is written as a Base64 string, like the runtime serializer does</summary>
+			/// <remarks><c>DataContractJsonSerializer</c> writes a <c>byte[]</c> as an array of numbers.</remarks>
+			private bool IsWrittenAsBase64(TypeMetadata type)
+				=> IsByteSequence(type) && !(type.IsArray() && this.Metadata.OutputProfile == "DataContractCompat");
 
 			/// <summary>Test if a type has some locally generated serialization methods</summary>
 			private bool IsLocallyGeneratedType(TypeMetadata type, [MaybeNullWhen(false)] out CrystalJsonTypeMetadata metadata, out bool nullableOfT)
@@ -3732,9 +3759,12 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 			/// <summary>Tests if the keys of a dictionary have the same text form when they are written and when they are read</summary>
 			private static bool IsSupportedDictionaryKey(TypeMetadata type)
-				=> type.SpecialType is SpecialType.System_String or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64
-				|| type.IsGuid()
-				|| type is { NameSpace: "System", Name: "Uuid64" or "Uuid80" or "Uuid96" or "Uuid128" };
+				=> type.NullableOfType is null && (IsFastPathSerializable(type) || type.IsEnum() || type.NameSpace switch
+				{
+					"System" => type.Name is "IntPtr" or "UIntPtr" or "TimeSpan" or "Uri" or "Version" or "Uuid48" or "Uuid64" or "Uuid80" or "Uuid96" or "Uuid128",
+					"NodaTime" => type.Name is "LocalDate" or "LocalTime" or "LocalDateTime" or "ZonedDateTime" or "OffsetDateTime" or "Offset",
+					_ => false
+				});
 
 			/// <summary>Tests if an array has a single dimension, with items of the given type</summary>
 			private static bool IsVector(TypeMetadata arrayType, TypeMetadata elemType)
@@ -3785,6 +3815,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 						{
 							case "ImmutableList" or "IImmutableList": return $"global::System.Collections.Immutable.ImmutableList.Create<{item}>(items)";
 							case "ImmutableHashSet" or "IImmutableSet": return $"global::System.Collections.Immutable.ImmutableHashSet.Create<{item}>(items)";
+							case "ImmutableSortedSet": return $"global::System.Collections.Immutable.ImmutableSortedSet.Create<{item}>(items)";
 						}
 						break;
 					}
@@ -3798,6 +3829,8 @@ namespace SnowBank.Serialization.Json.CodeGen
 				("System.Collections.Generic", "IDictionary" or "IReadOnlyDictionary") => "entries",
 				("System.Collections.ObjectModel", "ReadOnlyDictionary") => $"new {type.FullyQualifiedName}(entries)",
 				("System.Collections.Immutable", "ImmutableDictionary" or "IImmutableDictionary") => "global::System.Collections.Immutable.ImmutableDictionary.CreateRange(entries)",
+				("System.Collections.Immutable", "ImmutableSortedDictionary") => "global::System.Collections.Immutable.ImmutableSortedDictionary.CreateRange(entries)",
+				("System.Collections.Frozen", "FrozenDictionary") => "global::System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary(entries)",
 				_ => null
 			};
 
@@ -3812,7 +3845,21 @@ namespace SnowBank.Serialization.Json.CodeGen
 					return true;
 				}
 
+				if (type.NullableOfType is not null)
+				{
+					if (!TryGetConverterExpr(type.NullableOfType, out expr)) return false;
+					expr = $"{KnownTypeSymbols.JsonCollectionConvertersFullName}.Nullable<{type.NullableOfType.FullyQualifiedName}>({expr})";
+					return true;
+				}
+
 				expr = null;
+				if (type is { NameSpace: "System.Collections.Immutable", Name: "ImmutableArray", ElementType: { } immutableItem })
+				{
+					if (!TryGetConverterExpr(immutableItem, out var immutableItemExpr)) return false;
+					expr = $"{KnownTypeSymbols.JsonCollectionConvertersFullName}.ImmutableArray<{immutableItem.FullyQualifiedName}>({immutableItemExpr})";
+					return true;
+				}
+
 				if (type.IsPrimitive || type.IsValueType() || type.JsonType() is not JsonPrimitiveType.None || type.IsJsonSerializable() || type.IsJsonPackable() || type.IsJsonDeserializable() || type.HasJsonConverterAttribute)
 				{ // the runtime calls the custom converter
 					return false;
@@ -3838,7 +3885,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					{
 						expr = $"{KnownTypeSymbols.JsonCollectionConvertersFullName}.Dictionary<{typeName}, {entry}>({valueExpr}, static (entries) => {dictionaryFactory})";
 					}
-					else if (isFillable)
+					else if (isFillable && type.KeyType is not null)
 					{
 						expr = $"{KnownTypeSymbols.JsonCollectionConvertersFullName}.Dictionary<{typeName}, {entry}>({valueExpr})";
 					}
@@ -4111,7 +4158,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 						return;
 					}
 				}
-				else if (!IsReadOnlyDictionary(member.Type) && member.Type.IsEnumerable(out var elemType))
+				else if (!IsReadOnlyDictionary(member.Type) && !IsWrittenAsBase64(member.Type) && member.Type.IsEnumerable(out var elemType))
 				{
 					if (IsLocallyGeneratedType(elemType, out subDef, out _))
 					{ // we have a local generated serializer for this!

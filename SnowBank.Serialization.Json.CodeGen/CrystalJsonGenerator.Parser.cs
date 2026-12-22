@@ -964,8 +964,13 @@ namespace SnowBank.Serialization.Json.CodeGen
 			/// <param name="xmlProfile">The container's resolved XML format profile, or <see langword="null"/> when it produces no XML (which makes the whole member-level XML vocabulary inert, diagnostics included)</param>
 			private void CrawlIncludedTypes(Queue<INamedTypeSymbol> work, HashSet<INamedTypeSymbol> mappedTypes, List<CrystalJsonTypeMetadata> includedTypes, string? propertyNamingPolicy, string? xmlProfile)
 			{
-				while(work.Count > 0)
+				while(work.Count > 0 || this.DeferredItemTypes.Count > 0)
 				{
+					if (work.Count == 0)
+					{
+						IncludeType(this.DeferredItemTypes.Dequeue(), mappedTypes, work);
+						continue;
+					}
 					var type = work.Dequeue();
 
 					Kenobi($"Inspect type {type}");
@@ -978,10 +983,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 							foreach (var (derivedSymbol, _, _) in typeDef.DerivedTypes)
 							{
-								if (mappedTypes.Add(derivedSymbol))
-								{
-									work.Enqueue(derivedSymbol);
-								}
+								IncludeType(derivedSymbol, mappedTypes, work);
 							}
 
 						}
@@ -992,10 +994,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 							Kenobi($"Inspected nested type {memberType}");
 							if (memberType.DeclaredAccessibility is Accessibility.Public)
 							{
-								if (mappedTypes.Add(memberType))
-								{
-									work.Enqueue(memberType);
-								}
+								IncludeType(memberType, mappedTypes, work);
 							}
 						}
 					}
@@ -1594,7 +1593,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					return;
 				}
 
-				if (MaybeAddItemTypes(metadata, mappedTypes, work))
+				if (MaybeAddItemTypes(metadata, type, mappedTypes, work))
 				{ // this is a collection, only the types of its items are of interest
 					return;
 				}
@@ -1606,52 +1605,141 @@ namespace SnowBank.Serialization.Json.CodeGen
 				}
 
 				// add this type to the list!
-				if (mappedTypes.Add(type))
+				IncludeType(type, mappedTypes, work);
+			}
+
+			/// <summary>Types of items that are only included once all the other types are known, so that they never take the name of another type</summary>
+			private Queue<INamedTypeSymbol> DeferredItemTypes { get; } = [ ];
+
+			/// <summary>Adds a type to the list of types to generate, unless another type has the same generated name</summary>
+			private void IncludeType(INamedTypeSymbol type, HashSet<INamedTypeSymbol> mappedTypes, Queue<INamedTypeSymbol> work)
+			{
+				if (mappedTypes.Contains(type) || this.ExcludedTypes.Contains(type))
 				{
-					Kenobi("### Include " + type);
-					work.Enqueue(type);
+					return;
 				}
+
+				string name = GetSerializerScopeName(type);
+				foreach (var other in mappedTypes)
+				{
+					if (GetSerializerScopeName(other) == name)
+					{ // both types would be generated in the same scope
+						this.ExcludedTypes.Add(type);
+						ReportDuplicateTypeName(type, other);
+						return;
+					}
+				}
+
+				Kenobi("### Include " + type);
+				mappedTypes.Add(type);
+				work.Enqueue(type);
+			}
+
+			/// <summary>Types that were excluded because of their name, which are reported once</summary>
+			private HashSet<INamedTypeSymbol> ExcludedTypes { get; } = new(SymbolEqualityComparer.Default);
+
+			/// <summary>Reports <c>CJSON0031</c> on a referenced type that has the same generated name as another type of the container</summary>
+			private void ReportDuplicateTypeName(INamedTypeSymbol type, INamedTypeSymbol other)
+			{
+				ReportDiagnostic(
+					new(
+						"CJSON0031",
+						"Two types have the same generated name",
+						"The types {0} and {1} have the same generated name '{2}': no converter is source-generated for {0} (runtime serialization is used instead, without the naming policy of the container). Rename one of the types, or register {0} in another container.",
+						"SnowBank.Serialization.Json.CodeGen",
+						DiagnosticSeverity.Warning,
+						isEnabledByDefault: true
+					),
+					this.ContextClassLocation,
+					[ type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString(), other.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString(), GetSerializerScopeName(type) ]
+				);
 			}
 
 			/// <summary>Adds the types of the keys, values or items of a collection, at any depth</summary>
 			/// <returns><see langword="true"/> if the type is a collection; otherwise, <see langword="false"/></returns>
-			private bool MaybeAddItemTypes(TypeMetadata metadata, HashSet<INamedTypeSymbol> mappedTypes, Queue<INamedTypeSymbol> work)
+			private bool MaybeAddItemTypes(TypeMetadata metadata, ITypeSymbol type, HashSet<INamedTypeSymbol> mappedTypes, Queue<INamedTypeSymbol> work)
 			{
+				if (metadata.IsRecursiveCollection)
+				{ // the types of its items were already inspected
+					return true;
+				}
+
 				var keyType = metadata.KeyType ?? metadata.ReadOnlyKeyType;
 				if (keyType is not null)
 				{
-					MaybeAddItemType(keyType, mappedTypes, work);
 					var valueType = metadata.ValueType ?? metadata.ReadOnlyValueType;
-					if (valueType is not null)
+					var pair = FindGenericInterface(type, metadata.KeyType is not null ? "IDictionary" : "IReadOnlyDictionary");
+					if (pair is not null)
 					{
-						MaybeAddItemType(valueType, mappedTypes, work);
+						MaybeAddItemType(keyType, pair.TypeArguments[0], mappedTypes, work);
+						if (valueType is not null)
+						{
+							MaybeAddItemType(valueType, pair.TypeArguments[1], mappedTypes, work);
+						}
 					}
 					return true;
 				}
 
 				if (metadata.ElementType is not null)
 				{
-					MaybeAddItemType(metadata.ElementType, mappedTypes, work);
+					var item = type is IArrayTypeSymbol array ? array.ElementType : FindGenericInterface(type, "IEnumerable")?.TypeArguments[0];
+					if (item is not null)
+					{
+						MaybeAddItemType(metadata.ElementType, item, mappedTypes, work);
+					}
 					return true;
 				}
 
 				return false;
 			}
 
-			private void MaybeAddItemType(TypeMetadata metadata, HashSet<INamedTypeSymbol> mappedTypes, Queue<INamedTypeSymbol> work)
+			/// <summary>Returns the instance of a generic collection interface that a type is, or implements</summary>
+			/// <remarks>If a type implements the same interface several times, this returns the last one, which is the one that <see cref="TypeMetadata"/> describes.</remarks>
+			private static INamedTypeSymbol? FindGenericInterface(ITypeSymbol type, string name)
 			{
-				metadata = metadata.NullableOfType ?? metadata;
-				if (metadata.IsPrimitive || MaybeAddItemTypes(metadata, mappedTypes, work))
+				if (type is INamedTypeSymbol named && Matches(named)) return named;
+
+				INamedTypeSymbol? result = null;
+				foreach (var iface in type.AllInterfaces)
+				{
+					if (Matches(iface)) result = iface;
+				}
+				return result;
+
+				bool Matches(INamedTypeSymbol candidate) => candidate.Name == name && candidate.IsGenericType && candidate.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic";
+			}
+
+			private void MaybeAddItemType(TypeMetadata metadata, ITypeSymbol type, HashSet<INamedTypeSymbol> mappedTypes, Queue<INamedTypeSymbol> work)
+			{
+				if (metadata.NullableOfType is not null)
+				{
+					metadata = metadata.NullableOfType;
+					type = ((INamedTypeSymbol) type).TypeArguments[0];
+				}
+
+				if (metadata.IsPrimitive || MaybeAddItemTypes(metadata, type, mappedTypes, work))
 				{
 					return;
 				}
 
-				// the name of a nullable reference type ends with '?', which is not part of the name of the type
-				var target = this.KnownSymbols.Compilation.GetBestTypeByMetadataName(metadata.FullName.TrimEnd('?'));
-				Kenobi($"--> Item<{metadata.FullName}>: {(target?.ToString() ?? "<no target>")}");
-				if (target is not null)
+				Kenobi($"--> Item<{metadata.FullName}>");
+				if (type.WithNullableAnnotation(NullableAnnotation.None) is not INamedTypeSymbol target || !IsTypeOfInterest(metadata, target))
 				{
-					MaybeAddLinkedType(metadata, target, mappedTypes, work);
+					return;
+				}
+
+				if (!this.KnownSymbols.Compilation.IsSymbolAccessibleWithin(target, this.KnownSymbols.Compilation.Assembly))
+				{ // the generated code cannot name this type
+					return;
+				}
+
+				if (target.ContainingType is null && !target.IsGenericType)
+				{
+					IncludeType(target, mappedTypes, work);
+				}
+				else if (!mappedTypes.Contains(target))
+				{ // the generated name is the simple name of the type, which another type is more likely to have
+					this.DeferredItemTypes.Enqueue(target);
 				}
 			}
 
@@ -3294,7 +3382,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				}
 				else
 				{ // an array has no named symbol
-					MaybeAddItemTypes(type, mappedTypes, work);
+					MaybeAddItemTypes(type, typeSymbol, mappedTypes, work);
 				}
 
 				var memberAttributes = member.GetAttributes();
