@@ -65,6 +65,16 @@ namespace SnowBank.Data.Json
 			return new SequenceConverter<T[], T>(items, static (deserializer, array, resolver) => deserializer.UnpackArray(array, resolver));
 		}
 
+		/// <summary>Returns a converter for an <see cref="System.ArraySegment{T}"/></summary>
+		/// <typeparam name="T">Type of the items</typeparam>
+		/// <param name="items">Converter for the items</param>
+		[Pure]
+		public static IJsonConverter<ArraySegment<T>> ArraySegment<T>(IJsonConverter<T> items)
+		{
+			Contract.NotNull(items);
+			return new ArraySegmentConverter<T>(items);
+		}
+
 		/// <summary>Returns a converter for an <see cref="System.Collections.Immutable.ImmutableArray{T}"/></summary>
 		/// <param name="items">Converter for the items of the array</param>
 		[Pure]
@@ -247,6 +257,58 @@ namespace SnowBank.Data.Json
 
 		}
 
+		/// <summary>Writes a collection as an object with its private fields</summary>
+		private static void WriteFields<T>(CrystalJsonWriter writer, CrystalJsonDataContract.FieldForm form, T[]? items, IJsonConverter<T> converter)
+		{
+			var state = CrystalJsonDataContract.BeginFields(writer, form);
+			writer.VisitArray(items, converter);
+			CrystalJsonDataContract.EndFields(writer, form, items?.Length ?? 0, state);
+		}
+
+		/// <summary>Reads and writes an <see cref="System.ArraySegment{T}"/>, whose default value is written as <c>null</c></summary>
+		private sealed class ArraySegmentConverter<T> : ComposedConverter<ArraySegment<T>>
+		{
+
+			public ArraySegmentConverter(IJsonConverter<T> items)
+			{
+				this.Items = items;
+			}
+
+			private IJsonConverter<T> Items { get; }
+
+			private static T[]? GetItems(ArraySegment<T> instance) => instance.Array is null ? null : instance.AsSpan().ToArray();
+
+			/// <inheritdoc />
+			public override void Serialize(CrystalJsonWriter writer, ArraySegment<T> instance)
+			{
+				if (writer.Settings.DataContractValues)
+				{
+					WriteFields(writer, CrystalJsonDataContract.FieldForm.Segment, GetItems(instance), this.Items);
+				}
+				else
+				{
+					writer.VisitArray(GetItems(instance), this.Items);
+				}
+			}
+
+			/// <inheritdoc />
+			public override JsonValue Pack(ref CrystalJsonPackContext context, ArraySegment<T> instance)
+			{
+				var items = (JsonValue?) this.Items.PackArray(ref context, GetItems(instance)) ?? JsonNull.Null;
+				return context.Settings is { DataContractValues: true } ? CrystalJsonDataContract.PackFields(typeof(ArraySegment<T>), items, context.Settings) : items;
+			}
+
+			/// <inheritdoc />
+			public override ArraySegment<T> Unpack(JsonValue value, ICrystalJsonTypeResolver? resolver) => value switch
+			{
+				null or JsonNull => default,
+				JsonArray array => new ArraySegment<T>(this.Items.UnpackArray(array, resolver: resolver)!),
+				JsonObject obj when CrystalJsonDataContract.ReadFields(CrystalJsonDataContract.FieldForm.Segment, obj) is { } items => Unpack(items, resolver),
+				_ => throw CrystalJson.Errors.Parsing_CannotCastToJsonArray(value)
+			};
+
+		}
+
 		private sealed class SequenceConverter<TCollection, T> : ComposedConverter<TCollection>
 			where TCollection : class, IEnumerable<T>
 		{
@@ -261,17 +323,35 @@ namespace SnowBank.Data.Json
 
 			private Func<IJsonDeserializer<T>, JsonArray, ICrystalJsonTypeResolver?, TCollection> Reader { get; }
 
-			/// <inheritdoc />
-			public override void Serialize(CrystalJsonWriter writer, TCollection? instance) => writer.VisitArray(instance, this.Items);
+			/// <summary>Private fields that hold the items, in the documents of <c>DataContractJsonSerializer</c></summary>
+			private static readonly CrystalJsonDataContract.FieldForm Form = CrystalJsonDataContract.GetFieldForm(typeof(TCollection));
 
 			/// <inheritdoc />
-			public override JsonValue Pack(ref CrystalJsonPackContext context, TCollection instance) => (JsonValue?) this.Items.PackEnumerable(ref context, instance) ?? JsonNull.Null;
+			public override void Serialize(CrystalJsonWriter writer, TCollection? instance)
+			{
+				if (instance is not null && Form != CrystalJsonDataContract.FieldForm.None && writer.Settings.DataContractValues)
+				{
+					WriteFields(writer, Form, CrystalJsonDataContract.GetFieldItems<T>(Form, instance), this.Items);
+				}
+				else
+				{
+					writer.VisitArray(instance, this.Items);
+				}
+			}
+
+			/// <inheritdoc />
+			public override JsonValue Pack(ref CrystalJsonPackContext context, TCollection instance)
+			{
+				if (this.Items.PackEnumerable(ref context, instance) is not { } items) return JsonNull.Null;
+				return context.Settings is { DataContractValues: true } ? CrystalJsonDataContract.PackFields(typeof(TCollection), items, context.Settings) : items;
+			}
 
 			/// <inheritdoc />
 			public override TCollection Unpack(JsonValue value, ICrystalJsonTypeResolver? resolver) => value switch
 			{
 				null or JsonNull => null!,
 				JsonArray array => this.Reader(this.Items, array, resolver),
+				JsonObject obj when CrystalJsonDataContract.ReadFields(Form, obj) is JsonArray array => this.Reader(this.Items, array, resolver),
 				_ => throw CrystalJson.Errors.Parsing_CannotCastToJsonArray(value)
 			};
 

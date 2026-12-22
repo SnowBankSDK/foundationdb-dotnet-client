@@ -827,7 +827,7 @@ namespace SnowBank.Data.Json.Tests
 		}
 
 		[Test]
-		public void Test_DataContractCompat_Preset_Is_The_Five_Setting_Composition()
+		public void Test_DataContractCompat_Preset_Is_The_Six_Setting_Composition()
 		{
 			// settings are cached singletons: the named preset and the manual composition must be the SAME instance,
 			// which is also the proof that the two are byte-equivalent in the output
@@ -836,6 +836,7 @@ namespace SnowBank.Data.Json.Tests
 				.WithMicrosoftDates()
 				.WithIso8601Durations()
 				.WithDictionariesAsPairArrays()
+				.WithDataContractValues()
 				.WithNullMembers();
 			Assert.That(CrystalJsonSettings.DataContractCompat, Is.SameAs(composed));
 
@@ -845,6 +846,7 @@ namespace SnowBank.Data.Json.Tests
 				Assert.That(CrystalJsonSettings.DataContractCompat.DateFormatting, Is.EqualTo(CrystalJsonSettings.DateFormat.Microsoft));
 				Assert.That(CrystalJsonSettings.DataContractCompat.Iso8601Durations, Is.True);
 				Assert.That(CrystalJsonSettings.DataContractCompat.DictionariesAsPairArrays, Is.True);
+				Assert.That(CrystalJsonSettings.DataContractCompat.DataContractValues, Is.True);
 				Assert.That(CrystalJsonSettings.DataContractCompat.ShowNullMembers, Is.True);
 			}
 		}

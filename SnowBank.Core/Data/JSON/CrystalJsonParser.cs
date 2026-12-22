@@ -205,11 +205,11 @@ namespace SnowBank.Data.Json
 
 				if (c == 'I')
 				{ // +Infinity / -Infinity ?
-					if (literal is "+Infinity")
+					if (literal is "+Infinity" or "+INF")
 					{
 						return JsonNumber.PositiveInfinity;
 					}
-					if (literal is "-Infinity")
+					if (literal is "-Infinity" or "-INF")
 					{
 						return JsonNumber.NegativeInfinity;
 					}
@@ -861,7 +861,7 @@ namespace SnowBank.Data.Json
 				return typeDef.CustomBinder(data, type, resolver);
 			}
 
-			if (typeDef.IsOpaqueValueType && data.Count != 0)
+			if ((typeDef.IsOpaqueValueType || typeDef.IsSequence) && data.Count != 0)
 			{ // a JSON object is not a valid representation of this type. Binding one assigns no member and returns an
 			  // all-default value, which the caller cannot tell apart from a document whose values really are the defaults.
 				throw JsonBindingException.CannotBindJsonObjectToThisType(data, type);
@@ -1450,8 +1450,14 @@ namespace SnowBank.Data.Json
 					return JsonNumber.NaN;
 				}
 				case 'I':
-				{ // Infinity
+				{ // Infinity, or INF for DataContractJsonSerializer
 					sb.Append(c = reader.ReadOne());
+					if (c == 'N')
+					{
+						sb.Append(c = reader.ReadOne());
+						if (c != 'F') break;
+						return JsonNumber.PositiveInfinity;
+					}
 					if (c != 'n') break;
 					sb.Append(c = reader.ReadOne());
 					if (c != 'f') break;

@@ -40,6 +40,7 @@ namespace SnowBank.Data.Json
 {
 	using System.Collections;
 	using System.Collections.Concurrent;
+	using System.Collections.Frozen;
 	using System.Collections.Immutable;
 	using System.Collections.ObjectModel;
 	using System.Linq.Expressions;
@@ -645,6 +646,18 @@ namespace SnowBank.Data.Json
 								filler = nameof(FillList);
 							}
 						}
+						else if (type.IsSameGenericType(typeof(IImmutableQueue<>)))
+						{ // => ImmutableQueue<T>
+							filler = nameof(FillImmutableQueue);
+						}
+						else if (type.IsSameGenericType(typeof(IImmutableStack<>)))
+						{ // => ImmutableStack<T>
+							filler = nameof(FillImmutableStack);
+						}
+						else if (type.IsSameGenericType(typeof(IProducerConsumerCollection<>)))
+						{ // => ConcurrentQueue<T>
+							filler = nameof(FillConcurrentQueue);
+						}
 						else
 						{ // => caller does not care
 							filler = nameof(FillEnumerable);
@@ -704,6 +717,28 @@ namespace SnowBank.Data.Json
 						else if (type.IsSameGenericType(typeof(ConcurrentBag<>)))
 						{
 							filler = nameof(FillConcurrentBag);
+						}
+						else if (type.IsSameGenericType(typeof(ImmutableQueue<>)))
+						{
+							filler = nameof(FillImmutableQueue);
+						}
+						else if (type.IsSameGenericType(typeof(ImmutableStack<>)))
+						{
+							filler = nameof(FillImmutableStack);
+						}
+						else if (type.IsSameGenericType(typeof(FrozenSet<>)))
+						{
+							filler = nameof(FillFrozenSet);
+						}
+#if NET9_0_OR_GREATER
+						else if (type.IsSameGenericType(typeof(ReadOnlySet<>)))
+						{
+							filler = nameof(FillReadOnlySet);
+						}
+#endif
+						else if (type.IsSameGenericType(typeof(ArraySegment<>)))
+						{
+							filler = nameof(FillArraySegment);
 						}
 					}
 				}
@@ -785,9 +820,30 @@ namespace SnowBank.Data.Json
 				return CreateDefaultJsonArrayBinder_Binder(type, binder);
 			}
 
+			if (type == typeof(IDictionary))
+			{ // non-generic dictionary, from an array of { "Key": .., "Value": .. }
+				return CreateDefaultJsonArrayBinder_LegacyPairs(type);
+			}
+
 			if (type == typeof(ArrayList))
 			{ // legacy untyped list: elements are bound as CLR objects
 				return static (resolver, array) => array is null ? null : FillArrayList(resolver, array);
+			}
+
+			if (type == typeof(Queue))
+			{
+				return static (resolver, array) => array is null ? null : new Queue(FillArrayList(resolver, array));
+			}
+
+			if (type == typeof(Stack))
+			{ // the output holds the top of the stack first
+				return static (resolver, array) =>
+				{
+					if (array is null) return null;
+					var items = FillArrayList(resolver, array);
+					items.Reverse();
+					return new Stack(items);
+				};
 			}
 
 			if (type.IsConcrete() && type.GetConstructor(Type.EmptyTypes) != null)
@@ -1295,6 +1351,45 @@ namespace SnowBank.Data.Json
 				bag.Add(ConvertItem<TInput, TOutput>(array, i, convert));
 			}
 			return bag;
+		}
+
+		[UsedImplicitly]
+		public static ImmutableQueue<TOutput> FillImmutableQueue<TInput, TOutput>(IList<TInput> array, [InstantHandle] Func<Type, TInput, object> convert)
+		{
+			return ImmutableQueue.Create(FillArray<TInput, TOutput>(array, convert));
+		}
+
+		[UsedImplicitly]
+		public static ImmutableStack<TOutput> FillImmutableStack<TInput, TOutput>(IList<TInput> array, [InstantHandle] Func<Type, TInput, object> convert)
+		{
+			// same rule as FillStack: the output holds the top of the stack first
+			var stack = ImmutableStack<TOutput>.Empty;
+			for (int i = array.Count - 1; i >= 0; i--)
+			{
+				stack = stack.Push(ConvertItem<TInput, TOutput>(array, i, convert));
+			}
+			return stack;
+		}
+
+		[UsedImplicitly]
+		public static FrozenSet<TOutput> FillFrozenSet<TInput, TOutput>(IList<TInput> array, [InstantHandle] Func<Type, TInput, object> convert)
+		{
+			return FillArray<TInput, TOutput>(array, convert).ToFrozenSet();
+		}
+
+#if NET9_0_OR_GREATER
+		// ReadOnlySet<T> does not exist before .NET 9
+		[UsedImplicitly]
+		public static ReadOnlySet<TOutput> FillReadOnlySet<TInput, TOutput>(IList<TInput> array, [InstantHandle] Func<Type, TInput, object> convert)
+		{
+			return new ReadOnlySet<TOutput>(FillHashSet<TInput, TOutput>(array, convert));
+		}
+#endif
+
+		[UsedImplicitly]
+		public static ArraySegment<TOutput> FillArraySegment<TInput, TOutput>(IList<TInput> array, [InstantHandle] Func<Type, TInput, object> convert)
+		{
+			return new ArraySegment<TOutput>(FillArray<TInput, TOutput>(array, convert));
 		}
 
 		[UsedImplicitly]
@@ -2726,7 +2821,10 @@ namespace SnowBank.Data.Json
 			Func<JsonObject, ICrystalJsonTypeResolver, object>? constructorBinder = null;
 
 			// classified once, here, so that the binder pays a single flag test per value instead of this scan
-			var typeFlags = binder == null && IsOpaqueValueType(type, members) ? CrystalJsonTypeFlags.OpaqueValueType : CrystalJsonTypeFlags.None;
+			var typeFlags = binder != null ? CrystalJsonTypeFlags.None
+				: IsOpaqueValueType(type, members) ? CrystalJsonTypeFlags.OpaqueValueType
+				: IsFrameworkSequence(type) ? CrystalJsonTypeFlags.Sequence
+				: CrystalJsonTypeFlags.None;
 
 			if (binder == null)
 			{ // we need to generate one ourselves for this type
@@ -2944,13 +3042,7 @@ namespace SnowBank.Data.Json
 		/// </remarks>
 		private static bool IsOpaqueValueType(Type type, CrystalJsonMemberDefinition[] members)
 		{
-			if (!type.IsValueType) return false;
-
-			var ns = type.Namespace;
-			if (ns is null || (!string.Equals(ns, "System", StringComparison.Ordinal) && !ns.StartsWith("System.", StringComparison.Ordinal)))
-			{
-				return false;
-			}
+			if (!type.IsValueType || !IsFrameworkType(type)) return false;
 
 			foreach (var member in members)
 			{
@@ -2958,6 +3050,17 @@ namespace SnowBank.Data.Json
 			}
 			return true;
 		}
+
+		/// <summary>Tests if a type is in the <c>System</c> namespace, or in one of its child namespaces</summary>
+		private static bool IsFrameworkType(Type type)
+			=> type.Namespace is { } ns && (string.Equals(ns, "System", StringComparison.Ordinal) || ns.StartsWith("System.", StringComparison.Ordinal));
+
+		/// <summary>Tests if a type is a framework collection whose items are only in a JSON array, such as <see cref="Queue{T}"/> or <see cref="ImmutableList{T}"/></summary>
+		/// <remarks>
+		/// <para>The member binder assigns none of the items, and the result is an empty collection with no error.</para>
+		/// <para>Dictionaries have a custom binder, and are not tested here. Application types are excluded, because they can have members of their own.</para>
+		/// </remarks>
+		private static bool IsFrameworkSequence(Type type) => type.IsAssignableTo<IEnumerable>() && IsFrameworkType(type);
 
 		/// <summary>Extracts the type definition for the Nullable&lt;T&gt; version of a struct</summary>
 		/// <param name="nullableType">Nullable type (ex: Nullable&lt;AcmeStruct&gt;)</param>
@@ -3047,12 +3150,10 @@ namespace SnowBank.Data.Json
 				{
 					return CreateBinderForImmutableDictionary(nameof(BindImmutableSortedDictionary), type);
 				}
-#if NET8_0_OR_GREATER
-				if (type.IsSameGenericType(typeof(System.Collections.Frozen.FrozenDictionary<,>)))
+				if (type.IsSameGenericType(typeof(FrozenDictionary<,>)))
 				{
 					return CreateBinderForImmutableDictionary(nameof(BindFrozenDictionary), type);
 				}
-#endif
 
 				if (type.IsInterface)
 				{ // IDictionary<K,V> and derived interfaces: use Dictionary<K,V> as the implementation
@@ -3077,6 +3178,10 @@ namespace SnowBank.Data.Json
 			{ // the entries cannot be added after the creation of the instance
 				return static (v, t, _) => v.IsNullOrMissing() ? null : throw new JsonBindingException($"Cannot bind a JSON value to type '{t.GetFriendlyName()}': it only implements IReadOnlyDictionary<,>, which has no method to add the entries. Declare the member as IReadOnlyDictionary<,>, or give the type a custom converter.", v);
 			}
+			if (type == typeof(IDictionary))
+			{ // non-generic dictionary: use Hashtable as the implementation
+				return CreateBinderForDictionary_StringKey(static () => new Hashtable(), typeof(object));
+			}
 			if (type.IsAssignableTo<IDictionary>() && type.GetConstructor(Type.EmptyTypes) != null)
 			{ // non-generic dictionary (Hashtable, HybridDictionary, ListDictionary, ...):
 			  // keys are the JSON member names, values bind as CLR objects
@@ -3090,7 +3195,7 @@ namespace SnowBank.Data.Json
 				if (binder != null) return binder;
 			}
 
-			return null;
+			return CrystalJsonDataContract.GetObjectBinder(type);
 		}
 
 		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
@@ -3349,11 +3454,9 @@ namespace SnowBank.Data.Json
 			where TKey : notnull
 			=> ReadDictionary<TKey, TValue>(value, type, resolver)?.ToImmutableSortedDictionary();
 
-#if NET8_0_OR_GREATER
 		private static object? BindFrozenDictionary<TKey, TValue>(JsonValue? value, Type type, ICrystalJsonTypeResolver resolver)
 			where TKey : notnull
-			=> ReadDictionary<TKey, TValue>(value, type, resolver) is { } items ? System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary(items, items.Comparer) : null;
-#endif
+			=> ReadDictionary<TKey, TValue>(value, type, resolver) is { } items ? items.ToFrozenDictionary(items.Comparer) : null;
 
 		/// <summary>Reads the entries of a dictionary that cannot be changed after its creation</summary>
 		private static Dictionary<TKey, TValue?>? ReadDictionary<TKey, TValue>(JsonValue? value, Type type, ICrystalJsonTypeResolver resolver)
@@ -3687,15 +3790,22 @@ namespace SnowBank.Data.Json
 					);
 				}
 
-				// ValueTuple<T...> ValueTuple.Create<T...>(..., ..., ...)
-				var tupleMethod = typeof(ValueTuple)
-					.GetMethods(BindingFlags.Static | BindingFlags.Public)
-					.SingleOrDefault(m => m.Name == nameof(ValueTuple.Create) && m.GetGenericArguments().Length == args.Length);
-				Contract.Debug.Assert(tupleMethod != null, "Could not find a compatible ValueTuple.Create(...) method for this type!");
+				if (CrystalJsonDataContract.IsTupleClass(type))
+				{ // new Tuple<T...>(..., ..., ...)
+					expr = Expression.New(type.GetConstructor(args)!, items).BoxToObject();
+				}
+				else
+				{
+					// ValueTuple<T...> ValueTuple.Create<T...>(..., ..., ...)
+					var tupleMethod = typeof(ValueTuple)
+						.GetMethods(BindingFlags.Static | BindingFlags.Public)
+						.SingleOrDefault(m => m.Name == nameof(ValueTuple.Create) && m.GetGenericArguments().Length == args.Length);
+					Contract.Debug.Assert(tupleMethod != null, "Could not find a compatible ValueTuple.Create(...) method for this type!");
 
-				expr = Expression
-					.Call(tupleMethod.MakeGenericMethod(args), items)
-					.BoxToObject();
+					expr = Expression
+						.Call(tupleMethod.MakeGenericMethod(args), items)
+						.BoxToObject();
+				}
 			}
 			else
 			{

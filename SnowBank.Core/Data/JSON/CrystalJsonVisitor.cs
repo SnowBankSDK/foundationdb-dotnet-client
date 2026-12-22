@@ -250,6 +250,21 @@ namespace SnowBank.Data.Json
 				return CreateVisitorForTaskLikeType(type);
 			}
 
+			if (CrystalJsonDataContract.IsTupleClass(type))
+			{
+				return static (v, dt, rt, writer) =>
+				{
+					if (v is not null && writer.Settings.DataContractValues)
+					{ // '{ "m_Item1": .., "m_Item2": .. }'
+						CrystalJsonDataContract.WriteTuple(writer, v);
+					}
+					else
+					{ // '{ "Item1": .., "Item2": .. }'
+						VisitCustomClassOrStruct(v, dt, rt, writer);
+					}
+				};
+			}
+
 			#endregion
 
 			// class ?
@@ -464,8 +479,14 @@ namespace SnowBank.Data.Json
 				return;
 			}
 
-			// '[ KEY, VALUE ]'
 			var kvp = (KeyValuePair<int, TValue>) value;
+			if (writer.Settings.DataContractValues)
+			{ // '{ "key": KEY, "value": VALUE }'
+				CrystalJsonDataContract.WriteKeyValuePair(writer, kvp.Key, kvp.Value);
+				return;
+			}
+
+			// '[ KEY, VALUE ]'
 			writer.WriteInlinePair<TValue>(kvp.Key, kvp.Value);
 		}
 
@@ -478,8 +499,14 @@ namespace SnowBank.Data.Json
 				return;
 			}
 
-			// '[ KEY, VALUE ]'
 			var kvp = (KeyValuePair<string, string>) value;
+			if (writer.Settings.DataContractValues)
+			{ // '{ "key": KEY, "value": VALUE }'
+				CrystalJsonDataContract.WriteKeyValuePair(writer, kvp.Key, kvp.Value);
+				return;
+			}
+
+			// '[ KEY, VALUE ]'
 			writer.WriteInlinePair(kvp.Key, kvp.Value);
 		}
 
@@ -492,8 +519,14 @@ namespace SnowBank.Data.Json
 				return;
 			}
 
-			// '[ KEY, VALUE ]'
 			var kvp = (KeyValuePair<string, TValue>) value;
+			if (writer.Settings.DataContractValues)
+			{ // '{ "key": KEY, "value": VALUE }'
+				CrystalJsonDataContract.WriteKeyValuePair(writer, kvp.Key, kvp.Value);
+				return;
+			}
+
+			// '[ KEY, VALUE ]'
 			writer.WriteInlinePair<TValue>(kvp.Key, kvp.Value);
 		}
 
@@ -506,8 +539,14 @@ namespace SnowBank.Data.Json
 				return;
 			}
 
+			var kvp = (KeyValuePair<TKey, TValue>) value;
+			if (writer.Settings.DataContractValues)
+			{ // '{ "key": KEY, "value": VALUE }'
+				CrystalJsonDataContract.WriteKeyValuePair(writer, kvp.Key, kvp.Value);
+				return;
+			}
+
 			// '[ KEY, VALUE ]'
-			var kvp = (KeyValuePair<TKey, TValue>)value;
 			var state = writer.BeginArray();
 			{
 				writer.WriteHeadSeparator();
@@ -521,6 +560,18 @@ namespace SnowBank.Data.Json
 		private static readonly JsonEncodedPropertyName s_pairKeyName = new("Key");
 
 		private static readonly JsonEncodedPropertyName s_pairValueName = new("Value");
+
+		/// <summary>Returns the text form of a key that is written as <c>null</c> when it is a value</summary>
+		/// <returns>Text of the key if it is an empty identifier, such as <see cref="Guid.Empty"/>. Otherwise, <see langword="null"/>.</returns>
+		private static string? GetEmptyKeyLiteral<TKey>(TKey key) => key switch
+		{
+			Guid x => x == Guid.Empty ? x.ToString() : null,
+			Uuid128 x => x == Uuid128.Empty ? x.ToString() : null,
+			Uuid96 x => x == Uuid96.Empty ? x.ToString() : null,
+			Uuid80 x => x == Uuid80.Empty ? x.ToString() : null,
+			Uuid64 x => x == Uuid64.Empty ? x.ToString() : null,
+			_ => null
+		};
 
 		/// <summary>Visit a typed dictionary using the legacy DataContractJsonSerializer output shape: <c>[ { "Key": ..., "Value": ... }, ... ]</c></summary>
 		/// <remarks>Used when <see cref="CrystalJsonSettings.DictionariesAsPairArrays"/> is set (interop with clients that cannot read a JSON object map)</remarks>
@@ -540,7 +591,7 @@ namespace SnowBank.Data.Json
 				if (first) { writer.WriteHeadSeparator(); first = false; } else { writer.WriteTailSeparator(); }
 				var obj = writer.BeginObject();
 				writer.WriteName(s_pairKeyName);
-				VisitValue<TKey>(kvp.Key, writer);
+				if (GetEmptyKeyLiteral(kvp.Key) is { } literal) writer.WriteValue(literal); else VisitValue<TKey>(kvp.Key, writer);
 				writer.WriteName(s_pairValueName);
 				VisitValue<TValue>(kvp.Value, writer);
 				writer.EndObject(obj);
@@ -568,7 +619,7 @@ namespace SnowBank.Data.Json
 				if (first) { writer.WriteHeadSeparator(); first = false; } else { writer.WriteTailSeparator(); }
 				var obj = writer.BeginObject();
 				writer.WriteName(s_pairKeyName);
-				VisitValue(entry.Key, keyType, writer);
+				if (GetEmptyKeyLiteral(entry.Key) is { } literal) writer.WriteValue(literal); else VisitValue(entry.Key, keyType, writer);
 				writer.WriteName(s_pairValueName);
 				VisitValue(entry.Value, valueType, writer);
 				writer.EndObject(obj);
@@ -631,7 +682,17 @@ namespace SnowBank.Data.Json
 
 			if (args[0] == typeof(byte))
 			{ // byte => Base64
-				return (v, _, _, w) => w.WriteBuffer(((ArraySegment<byte>) v!).AsSlice());
+				return (v, dt, rt, w) =>
+				{
+					if (w.Settings.DataContractValues)
+					{ // '{ "_array": [ .. ], "_count": .., "_offset": .. }'
+						VisitArraySegment<byte>(v, dt, rt, w);
+					}
+					else
+					{
+						w.WriteBuffer(((ArraySegment<byte>) v!).AsSlice());
+					}
+				};
 			}
 			else
 			{ // T => array
@@ -644,10 +705,32 @@ namespace SnowBank.Data.Json
 			}
 		}
 
+		/// <summary>Writes a collection as an object with its private fields</summary>
+		internal static void WriteFields<T>(CrystalJsonWriter writer, CrystalJsonDataContract.FieldForm form, IEnumerable<T> value)
+		{
+			var items = CrystalJsonDataContract.GetFieldItems<T>(form, value);
+			var state = CrystalJsonDataContract.BeginFields(writer, form);
+			if (items is byte[] bytes)
+			{
+				CrystalJsonDataContract.WriteBytes(writer, bytes);
+			}
+			else
+			{
+				writer.WriteArray<T>(items);
+			}
+			CrystalJsonDataContract.EndFields(writer, form, items?.Length ?? 0, state);
+		}
+
 		[UsedImplicitly]
 		private static void VisitArraySegment<T>(object? value, Type declaringType, Type? runtimeType, CrystalJsonWriter writer)
 		{
 			var array = value != null ? (ArraySegment<T>) value : default;
+			if (writer.Settings.DataContractValues)
+			{ // '{ "_array": [ .. ], "_count": .., "_offset": .. }'
+				WriteFields(writer, CrystalJsonDataContract.FieldForm.Segment, array);
+				return;
+			}
+
 			if (array.Count == 0)
 			{
 				if (array.Array == null)
@@ -685,6 +768,26 @@ namespace SnowBank.Data.Json
 			if (type == typeof (TimeSpan))
 			{ // TimeSpan
 				return static (v, _, _, writer) => writer.WriteValue((TimeSpan) v!);
+			}
+
+			if (type == typeof(System.Numerics.Complex))
+			{
+				return static (v, dt, rt, writer) =>
+				{
+					if (writer.Settings.DataContractValues)
+					{ // '{ "m_imaginary": .., "m_real": .. }'
+						CrystalJsonDataContract.PackComplex((System.Numerics.Complex) v!).JsonSerialize(writer);
+					}
+					else
+					{ // '{ "Real": .., "Imaginary": .., .. }'
+						VisitCustomClassOrStruct(v, dt, rt, writer);
+					}
+				};
+			}
+
+			if (type == typeof(System.Numerics.BigInteger))
+			{ // integer of any size
+				return static (v, _, _, writer) => (writer.Settings.DataContractValues ? CrystalJsonDataContract.PackBigInteger((System.Numerics.BigInteger) v!) : JsonNumber.FromBigInteger((System.Numerics.BigInteger) v!)).JsonSerialize(writer);
 			}
 
 			if (type == typeof (Guid))
@@ -875,6 +978,31 @@ namespace SnowBank.Data.Json
 		/// <param name="type">Type that implements IEnumerable</param>
 		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
 		private static CrystalJsonTypeVisitor CreateVisitorForEnumerableType([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.Interfaces)] Type type)
+		{
+			var form = CrystalJsonDataContract.GetFieldForm(type);
+			if (form == CrystalJsonDataContract.FieldForm.None) return CreateVisitorForItems(type);
+
+			var itemsVisitor = CreateVisitorForItems(type);
+			return (v, dt, rt, writer) =>
+			{
+				if (v is not null && writer.Settings.DataContractValues && !dt.IsInterface)
+				{ // '{ "_array": [ .. ], "_size": .. }'
+					var items = CrystalJsonDataContract.GetFieldItems(form, (ICollection) v);
+					var state = CrystalJsonDataContract.BeginFields(writer, form);
+					VisitValue(items, items.GetType(), writer);
+					CrystalJsonDataContract.EndFields(writer, form, items.Length, state);
+				}
+				else
+				{ // '[ .. ]'
+					itemsVisitor(v, dt, rt, writer);
+				}
+			};
+		}
+
+		/// <summary>Create a visitor that writes the items of a collection as an array, or the entries of a dictionary</summary>
+		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
+		[RequiresDynamicCode(AotMessages.RequiresDynamicCode)]
+		private static CrystalJsonTypeVisitor CreateVisitorForItems([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.Interfaces)] Type type)
 		{
 			if (type.IsAssignableTo<System.Collections.Specialized.NameObjectCollectionBase>())
 			{ // NameValueCollection and friends enumerate their KEYS only: serializing through IEnumerable would silently drop every value

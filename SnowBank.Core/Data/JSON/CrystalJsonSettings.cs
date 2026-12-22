@@ -98,6 +98,8 @@ namespace SnowBank.Data.Json
 			String = 2,
 			/// <summary>Use the <c>`null`</c> token when serializing <see cref="double.NaN"/>, <see cref="double.PositiveInfinity"/> or <see cref="double.NegativeInfinity"/>. The generated JSON will be conforming to RFC7159, but some information may be lost (all NaN and Inifinities will be replaced by null which may be deserialized as 0)</summary>
 			Null = 3,
+			/// <summary>Use the tokens of <c>DataContractJsonSerializer</c>: <c>NaN</c>, <c>INF</c> or <c>-INF</c>. Set by <see cref="WithDataContractValues"/> when there is no other format.</summary>
+			DataContract = 5,
 			/// <summary>Use the JavaScript notation (<c>Number.NaN</c>, <c>Number.POSITIVE_INFINITY</c>, ...). This will produce invalid JSON and is only valid when targeting JavaScript</summary>
 			JavaScript = 4,
 		}
@@ -175,6 +177,9 @@ namespace SnowBank.Data.Json
 			FloatFormat_Null       = 0x0_3_000000,
 			FloatFormat_JavaScript = 0x0_4_000000,
 			FloatFormat_Mask       = 0x0_7_000000, // all bits set
+
+			/// <summary>Write the values that <c>DataContractJsonSerializer</c> writes in a form of its own (<c>byte[]</c>, <see cref="DateTimeOffset"/>, <see cref="KeyValuePair{TKey,TValue}"/>, ...) in that form. See <see cref="CrystalJsonSettings.DataContractValues"/>.</summary>
+			DataContractValues     = 0x0_8_000000,
 
 			// Mutability
 			Mutability_Mutable     = 0x00_000000,
@@ -476,7 +481,7 @@ namespace SnowBank.Data.Json
 
 		private static OptionFlags SetFloatFormatting(OptionFlags flags, FloatFormat value)
 		{
-			return value is >= FloatFormat.Default and <= FloatFormat.Null ? (flags & ~OptionFlags.FloatFormat_Mask) | (OptionFlags) (((int) value & 0x7) << 24) : FailInvalidFloatFormatting();
+			return value is (>= FloatFormat.Default and <= FloatFormat.Null) or FloatFormat.DataContract ? (flags & ~OptionFlags.FloatFormat_Mask) | (OptionFlags) (((int) value & 0x7) << 24) : FailInvalidFloatFormatting();
 
 			[DoesNotReturn, StackTraceHidden]
 			static OptionFlags FailInvalidFloatFormatting() => throw new ArgumentException("Invalid float formatting mode", nameof(value));
@@ -608,6 +613,40 @@ namespace SnowBank.Data.Json
 
 		private static OptionFlags SetIso8601Durations(OptionFlags flags, bool value)
 			=> value ? flags | OptionFlags.Iso8601Durations : flags & ~OptionFlags.Iso8601Durations;
+
+		/// <summary>Tests if the values that <c>DataContractJsonSerializer</c> writes in a form of its own are written in that form</summary>
+		/// <remarks>
+		/// <para>The types and their forms are:</para>
+		/// <list type="table">
+		///   <listheader><term>Type</term><description>Form</description></listheader>
+		///   <item><term><c>byte[]</c></term><description><c>[ 1, 2, 3 ]</c></description></item>
+		///   <item><term><see cref="DateTimeOffset"/></term><description><c>{ "DateTime": "\/Date(1704157445000)\/", "OffsetMinutes": 120 }</c></description></item>
+		///   <item><term><see cref="KeyValuePair{TKey,TValue}"/></term><description><c>{ "key": "a", "value": 1 }</c></description></item>
+		///   <item><term><see cref="Tuple{T1,T2}"/>, up to 7 items</term><description><c>{ "m_Item1": 1, "m_Item2": "a" }</c></description></item>
+		///   <item><term><see cref="Version"/></term><description><c>{ "_Build": 3, "_Major": 1, "_Minor": 2, "_Revision": -1 }</c></description></item>
+		///   <item><term><see cref="Guid.Empty"/></term><description><c>"00000000-0000-0000-0000-000000000000"</c></description></item>
+		///   <item><term><see cref="System.Numerics.BigInteger"/></term><description><c>{ "_bits": null, "_sign": 123 }</c></description></item>
+		///   <item><term><see cref="System.Numerics.Complex"/></term><description><c>{ "m_imaginary": 2, "m_real": 1 }</c></description></item>
+		///   <item><term>Infinite numbers</term><description><c>INF</c> and <c>-INF</c></description></item>
+		///   <item><term><see cref="System.Collections.ObjectModel.ReadOnlyCollection{T}"/></term><description><c>{ "list": [ 1, 2 ] }</c></description></item>
+		///   <item><term><see cref="ArraySegment{T}"/>, <see cref="Queue{T}"/>, <see cref="Stack{T}"/></term><description><c>{ "_array": [ 1, 2 ], "_size": 2, .. }</c></description></item>
+		/// </list>
+		/// <para>This only affects serialization: on read, both forms are always accepted.</para>
+		/// </remarks>
+		public bool DataContractValues
+		{
+			[Pure]
+			get => (m_flags & OptionFlags.DataContractValues) != 0;
+		}
+
+		/// <summary>Serialize <c>byte[]</c>, <see cref="DateTimeOffset"/>, <see cref="KeyValuePair{TKey,TValue}"/>, <see cref="Tuple{T1,T2}"/>, <see cref="Version"/>, <see cref="Guid.Empty"/>, <see cref="Queue{T}"/> and the other types listed by <see cref="DataContractValues"/> in the form used by the legacy DataContractJsonSerializer</summary>
+		/// <remarks>Only for interoperability with legacy readers; these forms are also always accepted on read, without this setting. See <see cref="DataContractValues"/> for the form of each type.</remarks>
+		[Pure]
+		public CrystalJsonSettings WithDataContractValues() => Update(m_flags | OptionFlags.DataContractValues);
+
+		/// <summary>Serialize every value in the form used by this library (the default)</summary>
+		[Pure]
+		public CrystalJsonSettings WithoutDataContractValues() => Update(m_flags & ~OptionFlags.DataContractValues);
 
 		/// <summary>Serialize dictionaries as an array of <c>{ "Key": ..., "Value": ... }</c> objects, the output shape produced by the legacy DataContractJsonSerializer</summary>
 		/// <remarks>Only for interoperability with clients that cannot read a JSON object map; the shape is also always accepted on read, without this setting.</remarks>
@@ -806,12 +845,12 @@ namespace SnowBank.Data.Json
 
 		/// <summary>Serialize the COMPLETE legacy output of <c>DataContractJsonSerializer</c>: numeric enums, <c>\/Date(...)\/</c> dates, ISO 8601 duration strings for <see cref="TimeSpan"/>, dictionaries as <c>[{"Key":..,"Value":..}]</c> pair arrays, and explicit <c>null</c> members</summary>
 		/// <remarks>
-		/// <para>Equivalent to <c>CrystalJsonSettings.Json.WithEnumAsNumbers().WithMicrosoftDates().WithIso8601Durations().WithDictionariesAsPairArrays().WithNullMembers()</c>, as one named, cached preset.</para>
+		/// <para>Equivalent to <c>CrystalJsonSettings.Json.WithEnumAsNumbers().WithMicrosoftDates().WithIso8601Durations().WithDictionariesAsPairArrays().WithDataContractValues().WithNullMembers()</c>, as one named, cached preset.</para>
 		/// <para>This preset reproduces every DCJS output construct that has a settings-level recipe, so an endpoint using it feeds an unchanged legacy reader without any per-construct configuration.</para>
 		/// <para>Scope it to the endpoints that feed an unchanged legacy reader: <see cref="CrystalJsonSettings.WithNullMembers"/> in particular is pure verbosity for every consumer that is not a frozen legacy reader.</para>
 		/// <para>Reading never needs this preset: the legacy date, duration and dictionary shapes, and numbers or numeric strings for enums, are all accepted on read by default.</para>
 		/// </remarks>
-		public static CrystalJsonSettings DataContractCompat { get; } = new CrystalJsonSettings(OptionFlags.Target_Json | OptionFlags.EnumsAsNumbers | OptionFlags.DateFormat_Microsoft | OptionFlags.Iso8601Durations | OptionFlags.DictionariesAsPairArrays | OptionFlags.ShowNullMembers);
+		public static CrystalJsonSettings DataContractCompat { get; } = new CrystalJsonSettings(OptionFlags.Target_Json | OptionFlags.EnumsAsNumbers | OptionFlags.DateFormat_Microsoft | OptionFlags.Iso8601Durations | OptionFlags.DictionariesAsPairArrays | OptionFlags.DataContractValues | OptionFlags.ShowNullMembers);
 
 		#endregion
 

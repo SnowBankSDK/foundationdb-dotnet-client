@@ -502,7 +502,13 @@ namespace SnowBank.Data.Json.Tests
 			typeof(System.Collections.Immutable.ImmutableList<>), typeof(System.Collections.Immutable.ImmutableArray<>),
 			typeof(System.Collections.Immutable.ImmutableHashSet<>), typeof(System.Collections.Immutable.ImmutableSortedSet<>),
 			typeof(Queue<>), typeof(Stack<>), typeof(AddOnlyBag<>),
-			typeof(ConcurrentQueue<>), typeof(ConcurrentStack<>), typeof(ConcurrentBag<>),
+			typeof(ConcurrentQueue<>), typeof(ConcurrentStack<>), typeof(ConcurrentBag<>), typeof(IProducerConsumerCollection<>),
+			typeof(System.Collections.Immutable.ImmutableQueue<>), typeof(System.Collections.Immutable.IImmutableQueue<>),
+			typeof(System.Collections.Immutable.ImmutableStack<>), typeof(System.Collections.Immutable.IImmutableStack<>),
+			typeof(System.Collections.Frozen.FrozenSet<>), typeof(ArraySegment<>),
+#if NET9_0_OR_GREATER
+			typeof(ReadOnlySet<>),
+#endif
 		];
 
 		private static IEnumerable<Type> CollectionsOf(Type itemType)
@@ -524,6 +530,68 @@ namespace SnowBank.Data.Json.Tests
 
 				var host = typeof(ItemHost<>).MakeGenericType(type);
 				Assert.That(() => JsonObject.Parse("""{ "Value": [ 1, "zz", 3 ] }""").Bind(host), Throws.InstanceOf<JsonBindingException>().With.Message.Contains("Value"), "the error names the member");
+			}
+		}
+
+		[TestCaseSource(nameof(CollectionsOfInt32))]
+		public void Test_A_Collection_Reads_Back(Type type)
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				var json = JsonArray.Parse("[ 1, 2, 3 ]");
+				var items = json.Bind(type);
+				Assert.That(items, Is.InstanceOf(type).And.EquivalentTo((int[]) [ 1, 2, 3 ]));
+				if (!type.Name.Contains("Bag`") && !type.Name.Contains("HashSet"))
+				{ // the order of the items is part of the value
+					Assert.That(CrystalJson.Serialize(items, type), Is.EqualTo("[ 1, 2, 3 ]"));
+					Assert.That(JsonValue.FromValue(items).ToJsonText(), Is.EqualTo("[ 1, 2, 3 ]"));
+				}
+
+				Assert.That(JsonArray.Parse("[ ]").Bind(type), Is.InstanceOf(type).And.Empty);
+				if (type.Namespace!.StartsWith("System", StringComparison.Ordinal))
+				{ // the other types can have members of their own
+					Assert.That(() => JsonObject.Parse("""{ "X": 1 }""").Bind(type), Throws.InstanceOf<JsonBindingException>(), "an object is not an empty collection");
+				}
+			}
+		}
+
+		[TestCase(typeof(System.Collections.Immutable.ImmutableDictionary<string, int>))]
+		[TestCase(typeof(System.Collections.Immutable.ImmutableSortedDictionary<string, int>))]
+		[TestCase(typeof(System.Collections.Immutable.IImmutableDictionary<string, int>))]
+		[TestCase(typeof(System.Collections.Frozen.FrozenDictionary<string, int>))]
+		public void Test_An_Immutable_Dictionary_Reads_Back(Type type)
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var json in (string[]) [ """{ "a": 1, "b": 2 }""", """[ { "Key": "a", "Value": 1 }, { "Key": "b", "Value": 2 } ]""" ])
+				{
+					var items = JsonValue.Parse(json).Bind(type);
+					Assert.That(items, Is.InstanceOf(type).And.EquivalentTo(new Dictionary<string, int> { ["a"] = 1, ["b"] = 2 }), json);
+					Assert.That(JsonObject.Parse(CrystalJson.Serialize(items, type)), IsJson.EqualTo(JsonObject.Create([ ("a", 1), ("b", 2) ])));
+					Assert.That(JsonValue.FromValue(items), IsJson.EqualTo(JsonObject.Create([ ("a", 1), ("b", 2) ])));
+				}
+
+				Assert.That(JsonObject.Parse("{ }").Bind(type), Is.InstanceOf(type).And.Empty);
+				Assert.That(() => JsonObject.Parse("""{ "a": "zz" }""").Bind(type), Throws.InstanceOf<Exception>(), "a value that is not a number");
+			}
+		}
+
+		[Test]
+		public void Test_Collections_Without_An_Item_Type_Read_Back()
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				var queue = CrystalJson.Deserialize<System.Collections.Queue>(CrystalJson.Serialize(new System.Collections.Queue(new object[] { 1, "a" })));
+				Assert.That(queue, Is.EqualTo(new object[] { 1, "a" }));
+
+				var stack = new System.Collections.Stack(new object[] { 1, "a" });
+				Assert.That(CrystalJson.Serialize(stack), Is.EqualTo("""[ "a", 1 ]"""));
+				Assert.That(CrystalJson.Deserialize<System.Collections.Stack>(CrystalJson.Serialize(stack)), Is.EqualTo(new object[] { "a", 1 }));
+
+				foreach (var json in (string[]) [ """{ "a": 1 }""", """[ { "Key": "a", "Value": 1 } ]""" ])
+				{
+					Assert.That(CrystalJson.Deserialize<System.Collections.IDictionary>(json)["a"], Is.EqualTo(1), json);
+				}
 			}
 		}
 

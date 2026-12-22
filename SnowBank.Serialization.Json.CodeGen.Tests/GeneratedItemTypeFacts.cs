@@ -27,8 +27,11 @@
 namespace SnowBank.Serialization.Json.CodeGen.Tests
 {
 	using System.Collections;
+	using System.Collections.Concurrent;
 	using System.Collections.Frozen;
 	using System.Collections.Immutable;
+	using System.Collections.ObjectModel;
+	using System.Numerics;
 	using Microsoft.CodeAnalysis;
 	using NodaTime;
 
@@ -165,6 +168,82 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		public TimeOnly Time { get; set; }
 	}
 
+	/// <summary>Collections that are created from all their items at once</summary>
+	public sealed record ItemSequences
+	{
+		public ImmutableQueue<ItemPart>? Queue { get; set; }
+		public IImmutableQueue<ItemPart>? AnyQueue { get; set; }
+		public ImmutableStack<ItemPart>? Stack { get; set; }
+		public IImmutableStack<ItemPart>? AnyStack { get; set; }
+		public ImmutableStack<ItemPoint?>? Points { get; set; }
+		public FrozenSet<ItemPart>? FixedSet { get; set; }
+		public IProducerConsumerCollection<ItemPart>? Shared { get; set; }
+		public ArraySegment<ItemPart> Segment { get; set; }
+		public Dictionary<string, ImmutableQueue<ItemPart>>? QueueByName { get; set; }
+		public ImmutableQueue<int>? Numbers { get; set; }
+		public ImmutableStack<int>? NumberStack { get; set; }
+		public FrozenSet<string>? Names { get; set; }
+#if NET9_0_OR_GREATER
+		public ReadOnlySet<ItemPart>? LockedSet { get; set; }
+		public ReadOnlySet<int>? ReadOnlyNumbers { get; set; }
+#endif
+	}
+
+	public sealed record ItemSegments
+	{
+		public ArraySegment<ItemPart> Parts { get; set; }
+		public ArraySegment<int> Numbers { get; set; }
+	}
+
+	/// <summary>Values that <c>DataContractJsonSerializer</c> writes in a form of its own</summary>
+	public sealed record ItemLegacyValues
+	{
+		public byte[]? Data { get; set; }
+		public byte[]? NoData { get; set; }
+		public List<byte[]>? Chunks { get; set; }
+		public Guid Id { get; set; }
+		public Guid EmptyId { get; set; }
+		public Guid? EmptyIdOrNull { get; set; }
+		public Guid? NoId { get; set; }
+		public Guid[]? Ids { get; set; }
+		public DateTimeOffset Date { get; set; }
+		public DateTimeOffset MinDate { get; set; }
+		public DateTimeOffset? DateOrNull { get; set; }
+		public List<DateTimeOffset>? Dates { get; set; }
+		public KeyValuePair<string, int> Pair { get; set; }
+		public List<KeyValuePair<string, Guid>>? Pairs { get; set; }
+		public TimeSpan Delay { get; set; }
+		public TimeSpan? DelayOrNull { get; set; }
+		public TimeSpan[]? Delays { get; set; }
+		public Tuple<int, string>? Tuple { get; set; }
+		public Version? Version { get; set; }
+		public double Infinity { get; set; }
+		public float[]? Numbers { get; set; }
+		public BigInteger Big { get; set; }
+		public Complex Complex { get; set; }
+		public char Nul { get; set; }
+	}
+
+	/// <summary>Collections that <c>DataContractJsonSerializer</c> writes as an object with their private fields</summary>
+	public sealed record ItemLegacyCollections
+	{
+		public Queue<int>? Numbers { get; set; }
+		public Queue<ItemPart>? Queue { get; set; }
+		public Queue<ItemPart>? NoQueue { get; set; }
+		public Stack<int>? Steps { get; set; }
+		public Stack<ItemPart>? Stack { get; set; }
+		public ReadOnlyCollection<string>? Names { get; set; }
+		public ReadOnlyCollection<ItemPart>? Parts { get; set; }
+		public ReadOnlyCollection<byte>? Octets { get; set; }
+		public ArraySegment<int> Range { get; set; }
+		public ArraySegment<byte> Bytes { get; set; }
+		public ArraySegment<ItemPart> PartRange { get; set; }
+		public ArraySegment<ItemPart> NoRange { get; set; }
+		public List<Queue<ItemPart>>? Queues { get; set; }
+		public Dictionary<string, Stack<int>>? StepsByName { get; set; }
+		public IEnumerable<int>? Sequence { get; set; }
+	}
+
 	public sealed record ItemOwner
 	{
 		public int Rank { get; set; }
@@ -181,15 +260,22 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 
 	[CrystalJsonConverter]
 	[CrystalSerializable(typeof(ItemForms))]
+	[CrystalSerializable(typeof(ItemSequences))]
+	[CrystalSerializable(typeof(ItemLegacyValues))]
+	[CrystalSerializable(typeof(ItemLegacyCollections))]
+	[CrystalSerializable(typeof(ItemSegments))]
 	public static partial class ItemFormsConverters;
 
 	[CrystalJsonConverter(CrystalJsonSerializerDefaults.Web)]
 	[CrystalSerializable(typeof(ItemForms))]
 	[CrystalSerializable(typeof(ItemBytes))]
+	[CrystalSerializable(typeof(ItemSequences))]
 	public static partial class ItemFormsWebConverters;
 
 	[CrystalJsonConverter(CrystalJsonSerializerDefaults.DataContractCompat)]
 	[CrystalSerializable(typeof(ItemBytes))]
+	[CrystalSerializable(typeof(ItemLegacyValues))]
+	[CrystalSerializable(typeof(ItemLegacyCollections))]
 	public static partial class ItemBytesCompatConverters;
 
 	#endregion
@@ -342,6 +428,167 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				{
 					Assert.That(ItemBytesCompatConverters.ItemBytes.Deserialize(json).Data, Is.EqualTo(value.Data), json);
 				}
+			}
+		}
+
+		[Test]
+		public void Test_Immutable_Queues_Stacks_And_Sets_Read_Back()
+		{
+			ItemPart a = new() { ItemName = "a" }, b = new() { ItemName = "b" };
+			var value = new ItemSequences
+			{
+				Queue = [ a, b ],
+				AnyQueue = [ a, b ],
+				Stack = ImmutableStack.Create(a, b),
+				AnyStack = ImmutableStack.Create(a, b),
+				Points = ImmutableStack.Create<ItemPoint?>(null, new() { PosX = 1 }),
+				FixedSet = new[] { a, b }.ToFrozenSet(),
+				Shared = new ConcurrentQueue<ItemPart>([ a, b ]),
+				Segment = new([ a, b, a ], 0, 2),
+				QueueByName = new() { ["x"] = [ a, b ] },
+				Numbers = [ 1, 2 ],
+				NumberStack = ImmutableStack.Create(1, 2),
+				Names = new[] { "x" }.ToFrozenSet(),
+#if NET9_0_OR_GREATER
+				LockedSet = new(new HashSet<ItemPart> { a, b }),
+				ReadOnlyNumbers = new(new HashSet<int> { 1, 2 }),
+#endif
+			};
+
+			using (Assert.EnterMultipleScope())
+			{
+				var json = CrystalJson.Serialize(value);
+				VerifySameMembers(ItemFormsConverters.ItemSequences.ToJsonText(value), json, "text");
+				VerifySameMembers(ItemFormsConverters.ItemSequences.Pack(value).ToJsonText(), json, "Pack");
+				VerifySameMembers(CrystalJson.Serialize(CrystalJson.Deserialize<ItemSequences>(json)), json, "runtime");
+
+				var back = ItemFormsConverters.ItemSequences.Deserialize(json);
+				VerifySameMembers(CrystalJson.Serialize(back), json, "generated");
+				Assert.That(back.Queue, Is.EqualTo(new[] { a, b }));
+				Assert.That(back.Stack, Is.EqualTo(new[] { b, a }), "the last item that was pushed is the top");
+				Assert.That(back.Shared, Is.InstanceOf<ConcurrentQueue<ItemPart>>());
+
+				var web = ItemFormsWebConverters.ItemSequences.Pack(value).AsObject();
+				Assert.That(web["queue"].ToJsonText(), Is.EqualTo("""[ { "itemName": "a" }, { "itemName": "b" } ]"""));
+				Assert.That(web["stack"].ToJsonText(), Is.EqualTo("""[ { "itemName": "b" }, { "itemName": "a" } ]"""));
+				VerifySameMembers(CrystalJson.Serialize(ItemFormsWebConverters.ItemSequences.Unpack(web)), json, "naming policy");
+
+				var proxy = ItemFormsWebConverters.ItemSequences.ToReadOnly(value);
+				Assert.That(proxy.Queue[1].ItemName, Is.EqualTo("b"));
+				Assert.That(proxy.Stack[0].ItemName, Is.EqualTo("b"));
+				VerifySameMembers(CrystalJson.Serialize(proxy.ToValue()), json, "proxy");
+			}
+		}
+
+		[Test]
+		public void Test_Array_Segments_Without_An_Array()
+		{
+			var value = new ItemSegments();
+			using (Assert.EnterMultipleScope())
+			{
+				var json = CrystalJson.Serialize(value);
+				Assert.That(ItemFormsConverters.ItemSegments.ToJsonText(value), Is.EqualTo(json));
+				Assert.That(ItemFormsConverters.ItemSegments.Pack(value)["Parts"], IsJson.Null);
+				Assert.That(JsonValue.FromValue(value)["Parts"], IsJson.Null);
+				Assert.That(ItemFormsConverters.ItemSegments.Deserialize(json).Parts.Array, Is.Null);
+				Assert.That(CrystalJson.Deserialize<ItemSegments>(json).Parts.Array, Is.Null);
+			}
+		}
+
+		[Test]
+		public void Test_The_Output_Follows_The_Settings_For_The_Values_With_A_Legacy_Form()
+		{
+			var date = new DateTimeOffset(2024, 1, 2, 3, 4, 5, TimeSpan.FromHours(2));
+			var value = new ItemLegacyValues
+			{
+				Data = [ 1, 2, 3 ],
+				Chunks = [ [ 1 ], [ ] ],
+				Id = new("b8c5f1a0-6c3e-4a54-9b7d-0d6a8f5a1c11"),
+				Ids = [ Guid.Empty ],
+				Date = date,
+				DateOrNull = date,
+				Dates = [ date ],
+				Pair = new("a", 1),
+				Pairs = [ new("a", Guid.Empty) ],
+				Delay = TimeSpan.FromSeconds(90),
+				DelayOrNull = TimeSpan.FromSeconds(90),
+				Delays = [ TimeSpan.FromSeconds(90) ],
+				Tuple = System.Tuple.Create(1, "a"),
+				Version = new(1, 2, 3),
+				Infinity = double.NegativeInfinity,
+				Numbers = [ float.PositiveInfinity, float.NaN ],
+				Big = 12345,
+				Complex = new(1, 2),
+			};
+
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var settings in (CrystalJsonSettings[]) [ CrystalJsonSettings.Json, CrystalJsonSettings.DataContractCompat ])
+				{
+					var expected = CrystalJson.Serialize(value, settings);
+					var packed = JsonValue.FromValue(value, settings).ToJsonText(settings);
+					var label = settings.DataContractValues ? "compat" : "default";
+					VerifySameMembers(ItemFormsConverters.ItemLegacyValues.ToJsonText(value, settings), expected, label + " text");
+					VerifySameMembers(ItemFormsConverters.ItemLegacyValues.Pack(value, settings).ToJsonText(settings), packed, label + " Pack");
+					VerifySameMembers(ItemBytesCompatConverters.ItemLegacyValues.ToJsonText(value, settings), expected, label + " text of a compat container");
+					VerifySameMembers(ItemBytesCompatConverters.ItemLegacyValues.Pack(value, settings).ToJsonText(settings), packed, label + " Pack of a compat container");
+					VerifySameMembers(CrystalJson.Serialize(ItemFormsConverters.ItemLegacyValues.Deserialize(expected), settings), expected, label + " read");
+					VerifySameMembers(CrystalJson.Serialize(CrystalJson.Deserialize<ItemLegacyValues>(expected), settings), expected, label + " runtime read");
+				}
+
+				value = value with { EmptyIdOrNull = Guid.Empty };
+				var legacy = CrystalJson.Serialize(value, CrystalJsonSettings.DataContractCompat);
+				VerifySameMembers(ItemBytesCompatConverters.ItemLegacyValues.ToJsonText(value), legacy, "profile");
+				VerifySameMembers(ItemBytesCompatConverters.ItemLegacyValues.Pack(value).ToJsonText(CrystalJsonSettings.DataContractCompat), legacy, "packed with the profile");
+			}
+		}
+
+		[Test]
+		public void Test_The_Output_Follows_The_Settings_For_The_Collections_With_A_Legacy_Form()
+		{
+			ItemPart a = new() { ItemName = "a" }, b = new() { ItemName = "b" };
+			var value = new ItemLegacyCollections
+			{
+				Numbers = new([ 1, 2 ]),
+				Queue = new([ a, b ]),
+				Steps = new([ 1, 2 ]),
+				Stack = new([ a, b ]),
+				Names = new([ "x", "y" ]),
+				Parts = new([ a, b ]),
+				Octets = new([ 1, 2 ]),
+				Range = new([ 1, 2, 3, 4 ], 1, 2),
+				Bytes = new([ 1, 2, 3 ]),
+				PartRange = new([ a, b ]),
+				Queues = [ new([ a ]), new() ],
+				StepsByName = new() { ["s"] = new([ 1, 2 ]) },
+				Sequence = new Queue<int>([ 1, 2 ]),
+			};
+
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var settings in (CrystalJsonSettings[]) [ CrystalJsonSettings.Json, CrystalJsonSettings.DataContractCompat ])
+				{
+					var expected = CrystalJson.Serialize(value, settings);
+					var packed = JsonValue.FromValue(value, settings).ToJsonText(settings);
+					var label = settings.DataContractValues ? "compat" : "default";
+					VerifySameMembers(ItemFormsConverters.ItemLegacyCollections.ToJsonText(value, settings), expected, label + " text");
+					VerifySameMembers(ItemFormsConverters.ItemLegacyCollections.Pack(value, settings).ToJsonText(settings), packed, label + " Pack");
+					VerifySameMembers(ItemBytesCompatConverters.ItemLegacyCollections.ToJsonText(value, settings), expected, label + " text of a compat container");
+					VerifySameMembers(ItemBytesCompatConverters.ItemLegacyCollections.Pack(value, settings).ToJsonText(settings), packed, label + " Pack of a compat container");
+					foreach (var json in (string[]) [ expected, packed ])
+					{
+						VerifySameMembers(CrystalJson.Serialize(ItemFormsConverters.ItemLegacyCollections.Deserialize(json), settings), expected, label + " read");
+						VerifySameMembers(CrystalJson.Serialize(CrystalJson.Deserialize<ItemLegacyCollections>(json), settings), expected, label + " runtime read");
+					}
+				}
+
+				var legacy = JsonObject.Parse(ItemBytesCompatConverters.ItemLegacyCollections.ToJsonText(value));
+				Assert.That(legacy["Stack"], IsJson.EqualTo(JsonObject.Parse("""{ "_array": [ { "ItemName": "a" }, { "ItemName": "b" } ], "_size": 2, "_version": 0 }""")));
+				Assert.That(legacy["Range"], IsJson.EqualTo(JsonObject.Parse("""{ "_array": [ 2, 3 ], "_count": 2, "_offset": 0 }""")));
+				Assert.That(legacy["Sequence"], IsJson.EqualTo(JsonArray.Parse("[ 1, 2 ]")), "the declared type is an interface");
+
+				var proxy = ItemBytesCompatConverters.ItemLegacyCollections.ToReadOnly(value);
+				VerifySameMembers(CrystalJson.Serialize(proxy.ToValue()), CrystalJson.Serialize(value), "proxy");
 			}
 		}
 

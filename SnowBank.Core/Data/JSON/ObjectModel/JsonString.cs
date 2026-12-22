@@ -1054,6 +1054,10 @@ namespace SnowBank.Data.Json
 					return ToUInt128();
 				}
 #endif
+				else if (typeof(System.Numerics.BigInteger) == type)
+				{
+					return string.IsNullOrEmpty(m_value) ? default : System.Numerics.BigInteger.Parse(m_value, NumberStyles.Integer, NumberFormatInfo.InvariantInfo);
+				}
 				else if (typeof(char[]) == type)
 				{
 					return m_value.ToCharArray();
@@ -2433,7 +2437,7 @@ namespace SnowBank.Data.Json
 		public Uri? ToUri()
 		{
 			//note: new Uri("") is not valid, so we return null if this is the case
-			return string.IsNullOrEmpty(m_value) ? null : new Uri(m_value);
+			return string.IsNullOrEmpty(m_value) ? null : new Uri(m_value, UriKind.RelativeOrAbsolute);
 		}
 
 		public bool TryConvertToUri([MaybeNullWhen(false)] out Uri result) => TryConvertToUri(m_value, out result);

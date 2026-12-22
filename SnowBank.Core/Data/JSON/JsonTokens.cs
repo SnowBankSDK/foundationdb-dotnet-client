@@ -38,6 +38,8 @@ namespace SnowBank.Data.Json
 		public const string SymbolNaN = "NaN";
 		public const string SymbolInfinityPos = "Infinity";
 		public const string SymbolInfinityNeg = "-Infinity";
+		public const string DataContractInfinityPos = "INF";
+		public const string DataContractInfinityNeg = "-INF";
 		public const string StringNaN = "\"NaN\"";
 		public const string StringInfinityPos = "\"Infinity\"";
 		public const string StringInfinityNeg = "\"-Infinity\"";

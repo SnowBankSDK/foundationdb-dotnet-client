@@ -172,6 +172,7 @@ namespace SnowBank.Data.Json
 				CrystalJsonSettings.FloatFormat.String => JsonTokens.StringNaN,
 				CrystalJsonSettings.FloatFormat.Null => JsonTokens.Null,
 				CrystalJsonSettings.FloatFormat.JavaScript => JsonTokens.JavaScriptNaN,
+				CrystalJsonSettings.FloatFormat.DataContract => JsonTokens.SymbolNaN,
 				_ => throw new ArgumentException(null, nameof(format))
 			};
 
@@ -183,6 +184,7 @@ namespace SnowBank.Data.Json
 				CrystalJsonSettings.FloatFormat.String => JsonTokens.StringInfinityPos,
 				CrystalJsonSettings.FloatFormat.Null => JsonTokens.Null,
 				CrystalJsonSettings.FloatFormat.JavaScript => JsonTokens.JavaScriptInfinityPos,
+				CrystalJsonSettings.FloatFormat.DataContract => JsonTokens.DataContractInfinityPos,
 				_ => throw new ArgumentException(null, nameof(format))
 			};
 
@@ -194,6 +196,7 @@ namespace SnowBank.Data.Json
 				CrystalJsonSettings.FloatFormat.String => JsonTokens.StringInfinityNeg,
 				CrystalJsonSettings.FloatFormat.Null => JsonTokens.Null,
 				CrystalJsonSettings.FloatFormat.JavaScript => JsonTokens.JavaScriptInfinityNeg,
+				CrystalJsonSettings.FloatFormat.DataContract => JsonTokens.DataContractInfinityNeg,
 				_ => throw new ArgumentException(null, nameof(format))
 			};
 

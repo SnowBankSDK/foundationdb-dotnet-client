@@ -30,6 +30,7 @@ namespace SnowBank.Data.Json
 {
 	using System.Buffers;
 	using System.Collections.Generic;
+	using System.Collections.ObjectModel;
 	using System.Globalization;
 	using System.IO;
 	using System.Net;
@@ -211,7 +212,7 @@ namespace SnowBank.Data.Json
 				m_indented = settings.IsIndentedLayout();
 				m_state.Indentation = string.Empty;
 				m_dateFormat = settings.DateFormatting != CrystalJsonSettings.DateFormat.Default ? settings.DateFormatting : (m_javascript ? CrystalJsonSettings.DateFormat.JavaScript : CrystalJsonSettings.DateFormat.TimeStampIso8601);
-				m_floatFormat = settings.FloatFormatting != CrystalJsonSettings.FloatFormat.Default ? settings.FloatFormatting : (m_javascript ? CrystalJsonSettings.FloatFormat.JavaScript : CrystalJsonSettings.FloatFormat.Symbol);
+				m_floatFormat = settings.FloatFormatting != CrystalJsonSettings.FloatFormat.Default ? settings.FloatFormatting : (m_javascript ? CrystalJsonSettings.FloatFormat.JavaScript : settings.DataContractValues ? CrystalJsonSettings.FloatFormat.DataContract : CrystalJsonSettings.FloatFormat.Symbol);
 				m_discardDefaults = settings.HideDefaultValues;
 				m_discardNulls = m_discardDefaults || !settings.ShowNullMembers;
 				m_discardClass = settings.HideClassId;
@@ -1746,8 +1747,8 @@ namespace SnowBank.Data.Json
 		/// <example><code>writer.WriteValue('A'); // => `"A"`</code></example>
 		public void WriteValue(char value)
 		{
-			// replace the NUL character (\0) by 'null'
-			if (value == '\0')
+			// replace the NUL character (\0) by 'null' (a legacy reader does not read null into a char)
+			if (value == '\0' && !this.Settings.DataContractValues)
 			{
 				WriteNull();
 			}
@@ -2451,6 +2452,12 @@ namespace SnowBank.Data.Json
 		/// <summary>Write a <c>DateTimeOffset</c>, using the configured formatting</summary>
 		public void WriteValue(DateTimeOffset value)
 		{
+			if (this.Settings.DataContractValues)
+			{
+				CrystalJsonDataContract.WriteDateTimeOffset(this, value);
+				return;
+			}
+
 			switch(m_dateFormat)
 			{
 				// CrystalJsonSettings.DateFormat.Default:
@@ -2789,7 +2796,14 @@ namespace SnowBank.Data.Json
 		{
 			if (value == Guid.Empty)
 			{
-				WriteNull();
+				if (this.Settings.DataContractValues)
+				{
+					WriteValue(value.ToString());
+				}
+				else
+				{
+					WriteNull();
+				}
 			}
 #if NET8_0_OR_GREATER
 			else
@@ -3191,6 +3205,11 @@ namespace SnowBank.Data.Json
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		public void WriteValue(Version? value)
 		{
+			if (value is not null && this.Settings.DataContractValues)
+			{
+				CrystalJsonDataContract.WriteVersion(this, value);
+				return;
+			}
 			WriteValue(value?.ToString());
 		}
 
@@ -3216,7 +3235,14 @@ namespace SnowBank.Data.Json
 			}
 			else
 			{
-				WriteBuffer(new ReadOnlySpan<byte>(bytes));
+				if (this.Settings.DataContractValues)
+				{
+					CrystalJsonDataContract.WriteBytes(this, bytes);
+				}
+				else
+				{
+					WriteBuffer(new ReadOnlySpan<byte>(bytes));
+				}
 			}
 		}
 
@@ -4700,6 +4726,30 @@ namespace SnowBank.Data.Json
 
 		#endregion
 
+		#region WriteField(..., byte[])
+
+		/// <summary>Writes a field with a sequence of bytes, in the form that the settings select</summary>
+		public void WriteField(string name, byte[]? value)
+		{
+			if (value != null || !m_discardNulls)
+			{
+				WriteName(name);
+				WriteBuffer(value);
+			}
+		}
+
+		/// <summary>Writes a field with a sequence of bytes, in the form that the settings select</summary>
+		public void WriteField(JsonEncodedPropertyName name, byte[]? value)
+		{
+			if (value != null || !m_discardNulls)
+			{
+				WriteName(name);
+				WriteBuffer(value);
+			}
+		}
+
+		#endregion
+
 		#region WriteField(..., Version)
 
 		public void WriteField(string name, Version? value)
@@ -5531,6 +5581,51 @@ namespace SnowBank.Data.Json
 			{
 				WriteName(name);
 				WriteNull();
+			}
+		}
+
+		/// <summary>Writes a field with a read-only collection, in the form that the settings select</summary>
+		public void WriteFieldArray<T>(JsonEncodedPropertyName name, ReadOnlyCollection<T>? items) => WriteFieldCollection(name, items);
+
+		/// <summary>Writes a field with a queue, in the form that the settings select</summary>
+		public void WriteFieldArray<T>(JsonEncodedPropertyName name, Queue<T>? items) => WriteFieldCollection(name, items);
+
+		/// <summary>Writes a field with a stack, in the form that the settings select</summary>
+		public void WriteFieldArray<T>(JsonEncodedPropertyName name, Stack<T>? items) => WriteFieldCollection(name, items);
+
+		/// <summary>Writes a field with a segment of an array, in the form that the settings select</summary>
+		public void WriteFieldArray<T>(JsonEncodedPropertyName name, ArraySegment<T> items)
+		{
+			WriteName(name);
+			if (this.Settings.DataContractValues)
+			{ // '{ "_array": [ .. ], "_count": .., "_offset": .. }'
+				CrystalJsonVisitor.WriteFields(this, CrystalJsonDataContract.FieldForm.Segment, items);
+			}
+			else if (items.Array is null)
+			{
+				WriteNull();
+			}
+			else if (items is ArraySegment<byte> bytes)
+			{ // byte => Base64
+				WriteBuffer(bytes.AsSlice());
+			}
+			else
+			{
+				WriteArray<T>(items.AsSpan());
+			}
+		}
+
+		/// <summary>Writes a field with a collection that <c>DataContractJsonSerializer</c> writes as an object with its private fields</summary>
+		private void WriteFieldCollection<T>(JsonEncodedPropertyName name, IEnumerable<T>? items)
+		{
+			if (items is not null && this.Settings.DataContractValues && CrystalJsonDataContract.GetFieldForm(items.GetType()) is not CrystalJsonDataContract.FieldForm.None and var form)
+			{
+				WriteName(name);
+				CrystalJsonVisitor.WriteFields(this, form, items);
+			}
+			else
+			{
+				WriteFieldArray<T>(name, items);
 			}
 		}
 

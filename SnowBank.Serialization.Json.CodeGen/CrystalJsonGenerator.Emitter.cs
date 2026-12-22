@@ -1271,7 +1271,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 									}
 								}
 							}
-							else if (!IsReadOnlyDictionary(member.Type) && !IsWrittenAsBase64(member.Type) && member.Type.IsEnumerable(out var elemType))
+							else if (!IsReadOnlyDictionary(member.Type) && !IsNotWrittenAsArray(member.Type) && member.Type.IsEnumerable(out var elemType))
 							{
 								if (HasLocalItemProxy(elemType, out target))
 								{
@@ -1655,7 +1655,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 									//TODO: other types?
 								}
 							}
-							else if (!IsWrittenAsBase64(member.Type) && member.Type.IsEnumerable(out var elemType))
+							else if (!IsNotWrittenAsArray(member.Type) && member.Type.IsEnumerable(out var elemType))
 							{
 								if (HasLocalItemProxy(elemType, out target))
 								{
@@ -3144,7 +3144,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					}
 				}
 
-				// AFTER the null check, and not before: the arguments of AddIfNotNull are evaluated eagerly, so the deepest
+				// AFTER the null check, and not before: the arguments of AddMember are evaluated eagerly, so the deepest
 				// object of a legal graph still calls this method once more for its own null member, one level past itself
 				sb.Comment("a reference cycle has no JSON representation here, and an unguarded recursion would die on a StackOverflowException that no caller can catch: the context counts the levels and tracks the open ancestors");
 				sb.AppendLine(typeDef.Type.IsValueType() ? "context.Enter();" : "context.Enter(instance);");
@@ -3209,7 +3209,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					}
 					else if (member.Type.IsNullableOfT())
 					{
-						sb.AppendLine($"obj.AddIfNotNull({GetLocalPropertyNameRef(member)}, {packerExpr});");
+						sb.AppendLine($"{KnownTypeSymbols.JsonSerializerExtensionsFullName}.AddMember(obj, {GetLocalPropertyNameRef(member)}, {packerExpr}, settings);");
 					}
 					else if (member.IsNotNull)
 					{
@@ -3217,7 +3217,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					}
 					else
 					{
-						sb.AppendLine($"obj.AddIfNotNull({GetLocalPropertyNameRef(member)}, {packerExpr});");
+						sb.AppendLine($"{KnownTypeSymbols.JsonSerializerExtensionsFullName}.AddMember(obj, {GetLocalPropertyNameRef(member)}, {packerExpr}, settings);");
 					}
 					sb.NewLine();
 				}
@@ -3501,11 +3501,16 @@ namespace SnowBank.Serialization.Json.CodeGen
 				}
 				var concrete = caseType.NullableOfType ?? caseType;
 				if (concrete.IsBooleanLike()) return $"{KnownTypeSymbols.JsonBooleanFullName}.Return({valueExpr})";
+				if (IsPackedWithSettings(concrete)) return $"{KnownTypeSymbols.JsonSerializerExtensionsFullName}.PackValue({valueExpr}, settings)";
 				if (concrete.IsStringLike()) return $"{KnownTypeSymbols.JsonStringFullName}.Return({valueExpr})";
 				if (concrete.IsNumberLike()) return $"{KnownTypeSymbols.JsonNumberFullName}.Return({valueExpr})";
 				if (concrete.IsDateLike()) return $"{KnownTypeSymbols.JsonDateTimeFullName}.Return({valueExpr})";
 				return $"{KnownTypeSymbols.JsonValueFullName}.FromValue({valueExpr}, settings, resolver)";
 			}
+
+			/// <summary>Tests if the settings change the value that a scalar is packed into</summary>
+			/// <remarks>The default form of these types cannot hold <c>Guid.Empty</c>, or the offset of <c>DateTimeOffset.MinValue</c>.</remarks>
+			private static bool IsPackedWithSettings(TypeMetadata type) => type.IsGuid() || type.IsDateTimeOffset();
 
 			private string GetMemberPackerExpression(CrystalJsonMemberMetadata member, string getterExpr)
 			{
@@ -3558,6 +3563,10 @@ namespace SnowBank.Serialization.Json.CodeGen
 				{
 					return $"/* fast-boolean */ {KnownTypeSymbols.JsonBooleanFullName}.Return({getterExpr})";
 				}
+				if (IsPackedWithSettings(concreteType))
+				{
+					return $"/* packed-with-settings */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.PackValue({getterExpr}, settings)";
+				}
 				if (concreteType.IsStringLike())
 				{
 					return $"/* fast-string */ {KnownTypeSymbols.JsonStringFullName}.Return({getterExpr})";
@@ -3605,7 +3614,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					}
 					// any other dictionary is packed as an object by the runtime, and not as a sequence of pairs
 				}
-				else if (!IsReadOnlyDictionary(concreteType) && !IsWrittenAsBase64(concreteType) && concreteType.IsEnumerable(out var elemType))
+				else if (!IsReadOnlyDictionary(concreteType) && !IsByteSequence(concreteType) && concreteType.IsEnumerable(out var elemType))
 				{
 					// if the elem type is a local type, we will use the generated serializer
 					if (IsLocallyGeneratedType(elemType, out target, out _))
@@ -3742,10 +3751,16 @@ namespace SnowBank.Serialization.Json.CodeGen
 				=> type.ElementType is { SpecialType: SpecialType.System_Byte }
 				&& (type.IsArray() || type is { NameSpace: "System.Collections.Immutable", Name: "ImmutableArray" });
 
-			/// <summary>Tests if a type is written as a Base64 string, like the runtime serializer does</summary>
-			/// <remarks><c>DataContractJsonSerializer</c> writes a <c>byte[]</c> as an array of numbers.</remarks>
-			private bool IsWrittenAsBase64(TypeMetadata type)
-				=> IsByteSequence(type) && !(type.IsArray() && this.Metadata.OutputProfile == "DataContractCompat");
+			/// <summary>Tests if a sequence is not an array in the documents of this container, and cannot have an array proxy</summary>
+			/// <remarks><c>DataContractJsonSerializer</c> writes a <c>byte[]</c> as an array of numbers, and some collections as an object with their private fields.</remarks>
+			private bool IsNotWrittenAsArray(TypeMetadata type)
+			{
+				bool isLegacy = this.Metadata.OutputProfile == "DataContractCompat";
+				return IsByteSequence(type) ? !(isLegacy && type.IsArray()) : isLegacy && (type.NameSpace, type.Name) is
+					("System", "ArraySegment")
+					or ("System.Collections.Generic", "Queue" or "Stack")
+					or ("System.Collections.ObjectModel", "ReadOnlyCollection");
+			}
 
 			/// <summary>Test if a type has some locally generated serialization methods</summary>
 			private bool IsLocallyGeneratedType(TypeMetadata type, [MaybeNullWhen(false)] out CrystalJsonTypeMetadata metadata, out bool nullableOfT)
@@ -3798,12 +3813,14 @@ namespace SnowBank.Serialization.Json.CodeGen
 					case "System.Collections.ObjectModel":
 					{
 						if (type.Name is "ReadOnlyCollection") return $"new {type.FullyQualifiedName}(items)";
+						if (type.Name is "ReadOnlySet") return $"new {type.FullyQualifiedName}(new global::System.Collections.Generic.HashSet<{item}>(items))";
 						break;
 					}
 					case "System.Collections.Concurrent":
 					{
 						switch (type.Name)
 						{
+							case "IProducerConsumerCollection": return $"new global::System.Collections.Concurrent.ConcurrentQueue<{item}>(items)";
 							case "ConcurrentQueue" or "ConcurrentBag": return $"new {type.FullyQualifiedName}(items)";
 							case "ConcurrentStack": return $"new {type.FullyQualifiedName}(global::System.Linq.Enumerable.Reverse<{item}>(items))";
 						}
@@ -3816,7 +3833,14 @@ namespace SnowBank.Serialization.Json.CodeGen
 							case "ImmutableList" or "IImmutableList": return $"global::System.Collections.Immutable.ImmutableList.Create<{item}>(items)";
 							case "ImmutableHashSet" or "IImmutableSet": return $"global::System.Collections.Immutable.ImmutableHashSet.Create<{item}>(items)";
 							case "ImmutableSortedSet": return $"global::System.Collections.Immutable.ImmutableSortedSet.Create<{item}>(items)";
+							case "ImmutableQueue" or "IImmutableQueue": return $"global::System.Collections.Immutable.ImmutableQueue.Create<{item}>(items)";
+							case "ImmutableStack" or "IImmutableStack": return $"global::System.Collections.Immutable.ImmutableStack.CreateRange<{item}>(global::System.Linq.Enumerable.Reverse<{item}>(items))"; // the first item of the document is the top of the stack
 						}
+						break;
+					}
+					case "System.Collections.Frozen":
+					{
+						if (type.Name is "FrozenSet") return $"global::System.Collections.Frozen.FrozenSet.ToFrozenSet<{item}>(items)";
 						break;
 					}
 				}
@@ -3853,10 +3877,10 @@ namespace SnowBank.Serialization.Json.CodeGen
 				}
 
 				expr = null;
-				if (type is { NameSpace: "System.Collections.Immutable", Name: "ImmutableArray", ElementType: { } immutableItem })
+				if (type is { NameSpace: "System.Collections.Immutable", Name: "ImmutableArray", ElementType: not null } or { NameSpace: "System", Name: "ArraySegment", ElementType: not null })
 				{
-					if (!TryGetConverterExpr(immutableItem, out var immutableItemExpr)) return false;
-					expr = $"{KnownTypeSymbols.JsonCollectionConvertersFullName}.ImmutableArray<{immutableItem.FullyQualifiedName}>({immutableItemExpr})";
+					if (!TryGetConverterExpr(type.ElementType, out var structItemExpr)) return false;
+					expr = $"{KnownTypeSymbols.JsonCollectionConvertersFullName}.{type.Name}<{type.ElementType.FullyQualifiedName}>({structItemExpr})";
 					return true;
 				}
 
@@ -4158,8 +4182,8 @@ namespace SnowBank.Serialization.Json.CodeGen
 						return;
 					}
 				}
-				else if (!IsReadOnlyDictionary(member.Type) && !IsWrittenAsBase64(member.Type) && member.Type.IsEnumerable(out var elemType))
-				{
+				else if (!IsReadOnlyDictionary(member.Type) && !IsByteSequence(member.Type) && member.Type.IsEnumerable(out var elemType))
+				{ // the settings of the writer select the form of a sequence of bytes
 					if (IsLocallyGeneratedType(elemType, out subDef, out _))
 					{ // we have a local generated serializer for this!
 						sb.AppendLine($"writer.WriteFieldArray({propertyName}, {getterExpr}!, {this.GetLocalSerializerRef(subDef)}!); // enumerable-local-serializer");

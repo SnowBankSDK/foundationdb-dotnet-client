@@ -579,7 +579,7 @@ namespace SnowBank.Data.Json
 		public static implicit operator JsonValue(Uri? value) => JsonString.Return(value);
 
 		[Pure]
-		public static explicit operator Uri?(JsonValue? value) => value.IsNullOrMissing() ? null : new Uri(value.ToString());
+		public static explicit operator Uri?(JsonValue? value) => value.IsNullOrMissing() ? null : new Uri(value.ToString(), UriKind.RelativeOrAbsolute);
 
 		#endregion
 

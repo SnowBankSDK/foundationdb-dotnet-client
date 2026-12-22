@@ -32,6 +32,7 @@ namespace SnowBank.Data.Json
 	using System.Buffers;
 	using System.ComponentModel;
 	using System.Globalization;
+	using System.Numerics;
 	using System.Runtime.InteropServices;
 	using NodaTime;
 	using SnowBank.Buffers;
@@ -1446,6 +1447,33 @@ namespace SnowBank.Data.Json
 
 #endif
 
+		/// <summary>Maximum length of an integer that is written as a JSON number</summary>
+		/// <remarks>The parser stops at 64 characters.</remarks>
+		private const int MaxIntegerLiteralLength = 63;
+
+		/// <summary>Returns the equivalent JSON number, or a JSON string for a value of more than 63 characters, which is over the limit of the parser</summary>
+		[Pure]
+		internal static JsonValue FromBigInteger(BigInteger value)
+		{
+			if (value >= long.MinValue && value <= long.MaxValue) return Create((long) value);
+			if (value.Sign > 0 && value <= ulong.MaxValue) return Create((ulong) value);
+			if (value >= (BigInteger) decimal.MinValue && value <= (BigInteger) decimal.MaxValue) return Create((decimal) value);
+
+			var literal = value.ToString(CultureInfo.InvariantCulture);
+			return literal.Length <= MaxIntegerLiteralLength
+				? new JsonNumber(new Number((double) value), Kind.Double, literal) // the literal holds all the digits
+				: JsonString.Return(literal);
+		}
+
+		/// <summary>Returns the integer part of this number</summary>
+		internal BigInteger ToBigInteger() => m_kind switch
+		{
+			Kind.Signed => m_value.Signed,
+			Kind.Unsigned => m_value.Unsigned,
+			Kind.Decimal => (BigInteger) m_value.Decimal,
+			_ => BigInteger.TryParse(this.Literal, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var exact) ? exact : (BigInteger) m_value.Double,
+		};
+
 		/// <summary>Returns the equivalent <see cref="JsonNumber"/></summary>
 		[Pure]
 		public static JsonNumber Create(Uuid48 value) => new(new Number(value.ToUInt64()), Kind.Unsigned, StringConverters.ToString(value.ToUInt64()));
@@ -2240,6 +2268,7 @@ namespace SnowBank.Data.Json
 			if (type == typeof(UInt128)) return ToUInt128();
 #endif
 			if (type == typeof(Uuid48)) return ToUuid48();
+			if (type == typeof(BigInteger)) return ToBigInteger();
 
 			if (type == typeof(JsonValue) || type == typeof(JsonNumber))
 			{ // this is already a JSON value!
@@ -2344,7 +2373,7 @@ namespace SnowBank.Data.Json
 					case Kind.Signed:   writer.WriteRaw(m_value.Signed.ToString(CultureInfo.InvariantCulture)); return;
 					case Kind.Unsigned: writer.WriteRaw(m_value.Unsigned.ToString(CultureInfo.InvariantCulture)); return;
 					case Kind.Decimal:  writer.WriteRaw(m_value.Decimal.ToString(CultureInfo.InvariantCulture)); return;
-					default:            writer.WriteRaw(System.Numerics.BigInteger.Parse(this.Literal, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)); return; // the double does not hold all the digits
+					default:            writer.WriteRaw(BigInteger.Parse(this.Literal, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)); return; // the double does not hold all the digits
 				}
 			}
 

@@ -241,8 +241,8 @@ namespace SnowBank.Data.Json
 					throw new JsonSerializationException($"Cannot serialize multi-dimensional array of type '{runtimeType.GetFriendlyName()}': arrays with more than one dimension have no JSON representation, convert to a jagged array (T[][]) instead.");
 				}
 				if (value is byte[] bytes && runtimeType == typeof(byte[]))
-				{ // Base64 text, same as in the text writer
-					return JsonString.Return(bytes);
+				{ // Base64 text, or an array of numbers when DataContractValues is set, same as in the text writer
+					return m_settings.DataContractValues ? Complete(CrystalJsonDataContract.PackBytes(bytes)) : JsonString.Return(bytes);
 				}
 				if (CrystalJson.IsReflectionSupported && TryConvertListObject(ref context, (IList) value, runtimeType, out result))
 				{
@@ -266,6 +266,14 @@ namespace SnowBank.Data.Json
 				if (CrystalJson.IsReflectionSupported && TryConvertDictionaryObject(ref context, dict, runtimeType, out result))
 				{
 					return result;
+				}
+			}
+
+			if (m_settings.DataContractValues && !declaredType.IsInterface && value is IEnumerable collection && CrystalJsonDataContract.GetFieldForm(runtimeType) is not CrystalJsonDataContract.FieldForm.None and var form)
+			{ // '{ "_array": [ .. ], "_size": .. }'
+				if (CrystalJson.IsReflectionSupported && TryConvertEnumerableObject(ref context, collection, runtimeType, out result))
+				{
+					return Complete(CrystalJsonDataContract.PackFields(form, result));
 				}
 			}
 
@@ -299,7 +307,7 @@ namespace SnowBank.Data.Json
 
 				if (value is IVarTuple tuple)
 				{
-					return CrystalJsonVisitor.ConvertTupleToJson(tuple);
+					return PackTupleItems(ref context, tuple, tuple.Count, static (t, i) => ((IVarTuple) t)[i]);
 				}
 
 				if (CrystalJson.IsReflectionSupported && TryConvertEnumerableObject(ref context, enmr, runtimeType, out result))
@@ -330,7 +338,7 @@ namespace SnowBank.Data.Json
 					}
 					case System.Version v:
 					{
-						return JsonString.Return(v);
+						return m_settings.DataContractValues ? Complete(CrystalJsonDataContract.PackVersion(v)) : JsonString.Return(v);
 					}
 					case System.Uri uri:
 					{
@@ -352,13 +360,13 @@ namespace SnowBank.Data.Json
 				// System.Runtime.CompilerServices.ITuple is not visible to netstandard2.0
 				if (value is System.Runtime.CompilerServices.ITuple tuple)
 				{
-					return CrystalJsonVisitor.ConvertTupleToJson(tuple);
+					return PackTupleItems(ref context, tuple, tuple.Length, static (t, i) => ((System.Runtime.CompilerServices.ITuple) t)[i]);
 				}
 #else
 				// ITuple is not visible to the netstandard2.0 compiler, but the runtime usually carries it: probe dynamically
 				if (RuntimeITuple.IsInstance(value))
 				{
-					return CrystalJsonVisitor.ConvertBoxedTupleToJson(value);
+					return PackTupleItems(ref context, value, RuntimeITuple.GetLength(value), RuntimeITuple.GetItem);
 				}
 #endif
 				//TODO: detect ValueTask and ValueTask<T> ?
@@ -368,6 +376,11 @@ namespace SnowBank.Data.Json
 			if (CrystalJson.IsReflectionSupported && CrystalJsonTypeResolver.Combine(m_resolver).TryPackCustomType(value, runtimeType, m_settings, out result))
 			{ // the custom resolver has a converter for this type
 				return result;
+			}
+
+			if (m_settings.DataContractValues && CrystalJsonDataContract.IsTupleClass(runtimeType))
+			{ // '{ "m_Item1": .., "m_Item2": .. }'
+				return Complete(CrystalJsonDataContract.PackTuple(this, ref context, value));
 			}
 
 			if (CrystalJson.IsReflectionSupported && TryConvertFromTypeDefinition(ref context, value, declaredType, runtimeType, out result))
@@ -393,6 +406,20 @@ namespace SnowBank.Data.Json
 		#endregion
 
 		#region DOM Helpers...
+
+		/// <summary>Marks a new array or object as read-only, if this is the mode of this writer</summary>
+		private JsonValue Complete(JsonValue value) => m_readOnly ? value.Freeze() : value;
+
+		/// <summary>Converts the items of a tuple into an array, with the settings of this writer</summary>
+		private JsonValue PackTupleItems(ref VisitingContext context, object tuple, int count, Func<object, int, object?> getItem)
+		{
+			var array = BeginArray(count);
+			for (int i = 0; i < count; i++)
+			{
+				array.Add(ParseObjectInternal(ref context, getItem(tuple, i), typeof(object), null));
+			}
+			return Complete(array);
+		}
 
 		public JsonObject BeginObject(int capacity = 0)
 		{
@@ -513,7 +540,7 @@ namespace SnowBank.Data.Json
 			}
 			if (typeof(DateTimeOffset) == type)
 			{
-				result = JsonDateTime.Return((DateTimeOffset)value);
+				result = m_settings.DataContractValues ? new JsonDateTime((DateTimeOffset) value) : JsonDateTime.Return((DateTimeOffset) value); // the shared MinValue and MaxValue have no offset
 				return true;
 			}
 			if (typeof(TimeSpan) == type)
@@ -525,7 +552,17 @@ namespace SnowBank.Data.Json
 			}
 			if (typeof(Guid) == type)
 			{
-				result = JsonString.Return((Guid) value);
+				result = m_settings.DataContractValues ? JsonString.Return(((Guid) value).ToString()) : JsonString.Return((Guid) value);
+				return true;
+			}
+			if (typeof(System.Numerics.Complex) == type && m_settings.DataContractValues)
+			{
+				result = Complete(CrystalJsonDataContract.PackComplex((System.Numerics.Complex) value));
+				return true;
+			}
+			if (typeof(System.Numerics.BigInteger) == type)
+			{
+				result = m_settings.DataContractValues ? Complete(CrystalJsonDataContract.PackBigInteger((System.Numerics.BigInteger) value)) : JsonNumber.FromBigInteger((System.Numerics.BigInteger) value);
 				return true;
 			}
 			if (typeof(Decimal) == type)
@@ -662,19 +699,19 @@ namespace SnowBank.Data.Json
 				return TryConvertValueTypeObject(ref context, value, nullableType, out result);
 			}
 
-			if (type == typeof(KeyValuePair<string, string>))
+			if (type == typeof(KeyValuePair<string, string>) && !m_settings.DataContractValues)
 			{
-				result = VisitKeyValuePair((KeyValuePair<string, string>) value);
+				result = Complete(VisitKeyValuePair((KeyValuePair<string, string>) value));
 				return true;
 			}
-			if (type == typeof(KeyValuePair<long, long>))
+			if (type == typeof(KeyValuePair<long, long>) && !m_settings.DataContractValues)
 			{
-				result = VisitKeyValuePair((KeyValuePair<long, long>) value);
+				result = Complete(VisitKeyValuePair((KeyValuePair<long, long>) value));
 				return true;
 			}
 			if (type.Name == "KeyValuePair`2")
 			{
-				result = VisitKeyValuePair(ref context, value, type);
+				result = Complete(VisitKeyValuePair(ref context, value, type));
 				return true;
 			}
 
@@ -688,7 +725,7 @@ namespace SnowBank.Data.Json
 				result = JsonString.Return(((ImmutableArray<byte>) value).AsSpan());
 				return true;
 			}
-			if (typeof(ArraySegment<byte>) == type)
+			if (typeof(ArraySegment<byte>) == type && !m_settings.DataContractValues)
 			{
 				result = JsonString.Return((ArraySegment<byte>)value);
 				return true;
@@ -741,6 +778,14 @@ namespace SnowBank.Data.Json
 
 		private static JsonValue VisitKeyValuePairGeneric<TKey, TValue>(CrystalJsonDomWriter writer, ref VisitingContext context, KeyValuePair<TKey, TValue> value)
 		{
+			if (writer.Settings.DataContractValues)
+			{ // '{ "key": KEY, "value": VALUE }'
+				return CrystalJsonDataContract.PackKeyValuePair(
+					JsonValue.FromValue<TKey>(writer, ref context, value.Key),
+					JsonValue.FromValue<TValue>(writer, ref context, value.Value)
+				);
+			}
+
 			return new JsonArray([
 				JsonValue.FromValue<TKey>(value.Key), //REVIEW: we assume the key as a "simple" type (string, int, ...)
 				JsonValue.FromValue<TValue>(writer, ref context, value.Value)
@@ -931,6 +976,12 @@ namespace SnowBank.Data.Json
 		{
 			Contract.Debug.Requires(values != null && sequenceType != null);
 
+			if (sequenceType.IsGenericInstanceOf(typeof(ArraySegment<>)) && values.Equals(Activator.CreateInstance(sequenceType)))
+			{ // the default value has no array, and cannot be enumerated
+				result = JsonNull.Null;
+				return true;
+			}
+
 			// try to pre-allocate the array if we know the number of elements in advance
 			int? l = values is ICollection coll ? coll.Count : null;
 			if (l == 0)
@@ -978,7 +1029,7 @@ namespace SnowBank.Data.Json
 				return true;
 			}
 
-			if (typeDef.CustomBinder != null && !typeDef.IsAnonymousType)
+			if (typeDef.CustomBinder != null && !typeDef.IsAnonymousType && !CrystalJsonDataContract.IsWrittenFromMembers(runtimeType))
 			{
 				result = null!;
 				return false;

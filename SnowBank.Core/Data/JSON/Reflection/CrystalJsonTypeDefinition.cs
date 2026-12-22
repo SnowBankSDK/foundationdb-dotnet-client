@@ -41,6 +41,8 @@ namespace SnowBank.Data.Json
 		Anonymous = 1 << 5,
 		/// <summary>A framework value type whose state no member can carry, so a JSON object is not a valid representation of it</summary>
 		OpaqueValueType = 1 << 6,
+		/// <summary>A framework collection whose items are only in a JSON array, so a JSON object is not a valid representation of it</summary>
+		Sequence = 1 << 7,
 	}
 
 	[DebuggerDisplay("Type={Type.FullName}")]
@@ -134,6 +136,10 @@ namespace SnowBank.Data.Json
 		/// <summary>Specifies that a JSON object is not a valid representation of this type, so the member binder must reject one</summary>
 		/// <remarks>Classified once, when the contract is built. See <see cref="CrystalJsonTypeFlags.OpaqueValueType"/>.</remarks>
 		public bool IsOpaqueValueType => this.Flags.HasFlag(CrystalJsonTypeFlags.OpaqueValueType);
+
+		/// <summary>Specifies that this type is a framework collection, whose items can only be read from a JSON array</summary>
+		/// <remarks>Classified once, when the contract is built. See <see cref="CrystalJsonTypeFlags.Sequence"/>.</remarks>
+		public bool IsSequence => this.Flags.HasFlag(CrystalJsonTypeFlags.Sequence);
 
 		/// <summary>Specifies if this is an anonymous type that does not have a valid name</summary>
 		/// <remarks>ex: <c>CrystalJson.Serialize(new { "Hello": "World" })</c></remarks>

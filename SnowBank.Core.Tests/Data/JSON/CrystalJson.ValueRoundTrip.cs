@@ -31,6 +31,7 @@ namespace SnowBank.Data.Json.Tests
 	using System.Collections.ObjectModel;
 	using System.Diagnostics.CodeAnalysis;
 	using System.Net;
+	using System.Numerics;
 	using NodaTime;
 
 	/// <summary>Every value has one JSON form, whatever the writer (text or DOM) and the place (root, item, dictionary value, member), and each reader returns the original value</summary>
@@ -114,6 +115,12 @@ namespace SnowBank.Data.Json.Tests
 			yield return Case(new LocalDate(2024, 1, 2), "\"2024-01-02\"");
 			yield return Case(Slice.FromString("hello"), "\"aGVsbG8=\"");
 			yield return Case(new byte[] { 1, 2, 3 }, "\"AQID\"");
+			yield return Case(new Uri("a/b", UriKind.Relative), "\"a/b\"");
+			yield return Case(new BigInteger(-12345), "-12345");
+			yield return Case(BigInteger.Pow(10, 62), "1" + new string('0', 62));
+			yield return Case(BigInteger.Pow(10, 63), "\"1" + new string('0', 63) + "\"");
+			yield return Case(new Complex(3, 0), "{ \"Real\": 3, \"Imaginary\": 0, \"Magnitude\": 3, \"Phase\": 0 }");
+			yield return Case(Tuple.Create(1, "a"), "{ \"Item1\": 1, \"Item2\": \"a\" }");
 			yield return Case(new Uri("http://example.org/a%20b"), "\"http://example.org/a%20b\"");
 			yield return Case(new Version(1, 2, 3), "\"1.2.3\"");
 			yield return Case(IPAddress.Parse("10.0.0.1"), "\"10.0.0.1\"");

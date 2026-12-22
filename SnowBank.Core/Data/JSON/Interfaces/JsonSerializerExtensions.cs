@@ -28,6 +28,7 @@ namespace SnowBank.Data.Json
 {
 	using System.Buffers;
 	using System.Collections.Immutable;
+	using System.Collections.ObjectModel;
 	using System.ComponentModel;
 	using System.Runtime.InteropServices;
 #if NETSTANDARD2_0
@@ -1458,7 +1459,7 @@ namespace SnowBank.Data.Json
 
 			for (int i = 0; i < items.Length; i++)
 			{
-				buf[i] = JsonString.Return(items[i]);
+				buf[i] = PackValue(items[i], settings);
 			}
 
 			if (settings.IsReadOnly())
@@ -2012,6 +2013,30 @@ namespace SnowBank.Data.Json
 			return JsonArray.FromValues(items, settings, resolver);
 		}
 
+		/// <summary>Converts a read-only collection into a JSON value, in the form that the settings select</summary>
+		[return: NotNullIfNotNull(nameof(items))]
+		public static JsonValue? PackEnumerable<TValue>(ReadOnlyCollection<TValue>? items, CrystalJsonSettings? settings, ICrystalJsonTypeResolver? resolver)
+			=> PackCollection(items, settings, resolver);
+
+		/// <summary>Converts a queue into a JSON value, in the form that the settings select</summary>
+		[return: NotNullIfNotNull(nameof(items))]
+		public static JsonValue? PackEnumerable<TValue>(Queue<TValue>? items, CrystalJsonSettings? settings, ICrystalJsonTypeResolver? resolver)
+			=> PackCollection(items, settings, resolver);
+
+		/// <summary>Converts a stack into a JSON value, in the form that the settings select</summary>
+		[return: NotNullIfNotNull(nameof(items))]
+		public static JsonValue? PackEnumerable<TValue>(Stack<TValue>? items, CrystalJsonSettings? settings, ICrystalJsonTypeResolver? resolver)
+			=> PackCollection(items, settings, resolver);
+
+		[return: NotNullIfNotNull(nameof(items))]
+		private static JsonValue? PackCollection<TValue>(IEnumerable<TValue>? items, CrystalJsonSettings? settings, ICrystalJsonTypeResolver? resolver)
+		{
+			if (items is null) return null;
+
+			var array = PackEnumerable<TValue>(items!, settings, resolver);
+			return settings is { DataContractValues: true } ? CrystalJsonDataContract.PackFields(items.GetType(), array, settings) : array;
+		}
+
 		/// <summary>Converts a sequence of items that implements <see cref="IJsonPackable"/> into the equivalent <see cref="JsonArray"/></summary>
 		/// <param name="items">Sequence to convert</param>
 		/// <param name="settings">Serialization settings</param>
@@ -2404,6 +2429,47 @@ namespace SnowBank.Data.Json
 			where TEnum : struct, Enum
 		{
 			return CrystalJsonEnumCache.GetNumber(typeof(TEnum), value);
+		}
+
+		/// <summary>Packs a <see cref="Guid"/> in the form that the settings select</summary>
+		/// <remarks>Used by source-generated converters. <see cref="Guid.Empty"/> is packed as <c>null</c>, or as text when <see cref="CrystalJsonSettings.DataContractValues"/> is set.</remarks>
+		[Pure]
+		[EditorBrowsable(EditorBrowsableState.Never)]
+		public static JsonValue PackValue(Guid value, CrystalJsonSettings? settings)
+			=> settings is { DataContractValues: true } ? JsonString.Return(value.ToString()) : JsonString.Return(value);
+
+		/// <inheritdoc cref="PackValue(Guid,CrystalJsonSettings?)"/>
+		[Pure]
+		[EditorBrowsable(EditorBrowsableState.Never)]
+		public static JsonValue PackValue(Guid? value, CrystalJsonSettings? settings)
+			=> value is null ? JsonNull.Null : PackValue(value.Value, settings);
+
+		/// <summary>Packs a <see cref="DateTimeOffset"/> in the form that the settings select</summary>
+		/// <remarks>Used by source-generated converters. The packed value always has an offset when <see cref="CrystalJsonSettings.DataContractValues"/> is set.</remarks>
+		[Pure]
+		[EditorBrowsable(EditorBrowsableState.Never)]
+		public static JsonValue PackValue(DateTimeOffset value, CrystalJsonSettings? settings)
+			=> settings is { DataContractValues: true } ? new JsonDateTime(value) : JsonDateTime.Return(value);
+
+		/// <inheritdoc cref="PackValue(DateTimeOffset,CrystalJsonSettings?)"/>
+		[Pure]
+		[EditorBrowsable(EditorBrowsableState.Never)]
+		public static JsonValue PackValue(DateTimeOffset? value, CrystalJsonSettings? settings)
+			=> value is null ? JsonNull.Null : PackValue(value.Value, settings);
+
+		/// <summary>Adds the packed value of a member that can be null</summary>
+		/// <remarks>Used by source-generated converters. A null member is omitted, unless <see cref="CrystalJsonSettings.ShowNullMembers"/> is set without <see cref="CrystalJsonSettings.HideDefaultValues"/>.</remarks>
+		[EditorBrowsable(EditorBrowsableState.Never)]
+		public static void AddMember(JsonObject obj, string name, JsonValue? value, CrystalJsonSettings? settings)
+		{
+			if (value is not (null or JsonNull))
+			{
+				obj.Add(name, value);
+			}
+			else if (settings is { ShowNullMembers: true, HideDefaultValues: false })
+			{
+				obj.Add(name, JsonNull.Null);
+			}
 		}
 
 		/// <summary>Packs a numeric value into its string form: the number's own literal, as a string</summary>
