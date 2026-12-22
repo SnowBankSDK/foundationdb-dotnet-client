@@ -1056,7 +1056,7 @@ namespace SnowBank.Data.Json
 #endif
 				else if (typeof(System.Numerics.BigInteger) == type)
 				{
-					return string.IsNullOrEmpty(m_value) ? default : System.Numerics.BigInteger.Parse(m_value, NumberStyles.Integer, NumberFormatInfo.InvariantInfo);
+					return CrystalJsonDataContract.ParseBigInteger(this);
 				}
 				else if (typeof(char[]) == type)
 				{

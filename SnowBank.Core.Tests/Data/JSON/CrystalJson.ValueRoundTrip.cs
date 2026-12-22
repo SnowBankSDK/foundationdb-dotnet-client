@@ -126,6 +126,21 @@ namespace SnowBank.Data.Json.Tests
 			yield return Case(IPAddress.Parse("10.0.0.1"), "\"10.0.0.1\"");
 		}
 
+		[Test]
+		public void Test_A_Very_Large_Integer_Is_Not_Read()
+		{
+			static string Words(int count, uint word) => "{ \"_bits\": [ " + string.Join(", ", Enumerable.Repeat(word, count)) + " ], \"_sign\": 1 }";
+
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(CrystalJson.Deserialize<BigInteger>("\"1" + new string('0', 9_999) + "\""), Is.EqualTo(BigInteger.Pow(10, 9_999)));
+				Assert.That(() => CrystalJson.Deserialize<BigInteger>("\"1" + new string('0', 10_000) + "\""), Throws.InstanceOf<JsonBindingException>());
+
+				Assert.That(CrystalJson.Deserialize<BigInteger>(Words(1_039, uint.MaxValue)), Is.EqualTo(BigInteger.Pow(2, 1_039 * 32) - 1));
+				Assert.That(() => CrystalJson.Deserialize<BigInteger>(Words(1_040, 0)), Throws.InstanceOf<JsonBindingException>());
+			}
+		}
+
 		[TestCaseSource(nameof(Values))]
 		public void Test_A_Value_Has_One_Json_Form<T>(T value, string json)
 		{

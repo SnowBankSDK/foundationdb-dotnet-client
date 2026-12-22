@@ -361,7 +361,25 @@ namespace SnowBank.Data.Json
 				? new Complex(real.ToDouble(), imaginary.ToDouble())
 				: null;
 
+		/// <summary>Maximum number of characters of a <see cref="BigInteger"/> that is read from a text</summary>
+		/// <remarks>The time to parse or to format an integer grows faster than its length, and the text can come from an untrusted source.</remarks>
+		private const int MaxBigIntegerTextLength = 10_000;
+
+		/// <summary>Maximum number of 32-bit words of a <see cref="BigInteger"/> that is read from an object</summary>
+		/// <remarks>Same magnitude as <see cref="MaxBigIntegerTextLength"/> digits.</remarks>
+		private const int MaxBigIntegerWords = 1_039;
+
+		/// <summary>Reads an integer from its text</summary>
+		/// <exception cref="JsonBindingException">If the text has more than 10,000 characters</exception>
+		public static BigInteger ParseBigInteger(JsonString value)
+		{
+			var text = value.Value;
+			if (text.Length > MaxBigIntegerTextLength) throw new JsonBindingException($"Cannot read an integer of {text.Length} characters: the maximum is {MaxBigIntegerTextLength}.");
+			return text.Length == 0 ? default : BigInteger.Parse(text, System.Globalization.NumberStyles.Integer, System.Globalization.NumberFormatInfo.InvariantInfo);
+		}
+
 		/// <summary>Reads an integer from an object: <c>{ "_bits": null, "_sign": 123 }</c></summary>
+		/// <exception cref="JsonBindingException">If the integer has more than 1,039 words</exception>
 		private static object? ReadBigInteger(JsonObject value)
 		{
 			if (!value.TryGetValue("_sign", out var signValue)) return null;
@@ -369,11 +387,14 @@ namespace SnowBank.Data.Json
 			int sign = signValue.ToInt32();
 			if (value["_bits"] is not JsonArray words) return new BigInteger(sign);
 
-			var result = BigInteger.Zero;
-			for (int i = words.Count - 1; i >= 0; i--)
+			if (words.Count > MaxBigIntegerWords) throw new JsonBindingException($"Cannot read an integer of {words.Count} words: the maximum is {MaxBigIntegerWords}.");
+
+			var bytes = new byte[(words.Count * 4) + 1]; // little-endian, and the last byte stays at 0 for a positive value
+			for (int i = 0; i < words.Count; i++)
 			{
-				result = (result << 32) | words[i].ToUInt32();
+				System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(i * 4), words[i].ToUInt32());
 			}
+			var result = new BigInteger(bytes);
 			return sign < 0 ? -result : result;
 		}
 
