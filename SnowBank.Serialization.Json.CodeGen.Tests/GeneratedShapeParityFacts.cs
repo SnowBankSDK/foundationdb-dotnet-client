@@ -335,11 +335,30 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		public Dictionary<string, ShapePart[]>? AlwaysNested { get; set; }
 	}
 
+	/// <summary>A type that is only used as the nullable item of a list</summary>
+	public sealed record ShapeOnlyInList
+	{
+		public string? FirstName { get; init; }
+	}
+
+	/// <summary>A type that is only used as the nullable value of a dictionary</summary>
+	public sealed record ShapeOnlyInMap
+	{
+		public string? FirstName { get; init; }
+	}
+
+	public sealed record ShapeNullableItems
+	{
+		public List<ShapeOnlyInList?>? List { get; set; }
+		public Dictionary<string, ShapeOnlyInMap?>? ByName { get; set; }
+	}
+
 	// the same type is registered twice, and has a single converter
 	[CrystalJsonConverter(CrystalJsonSerializerDefaults.Web)]
 	[CrystalSerializable(typeof(ShapeNested))]
 	[CrystalSerializable(typeof(ShapeNestedRequired))]
 	[CrystalSerializable(typeof(ShapeNestedCustom))]
+	[CrystalSerializable(typeof(ShapeNullableItems))]
 	[CrystalSerializable(typeof(ShapeCamel))]
 	[CrystalSerializable(typeof(ShapeCamel))]
 	public static partial class ShapeCamelConverters;
@@ -1182,6 +1201,19 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			Assert.That(() => ShapeCamelConverters.ShapeNested.Deserialize("""{ "listOfArrays": [ { "a": 1 } ] }"""), Throws.InstanceOf<JsonBindingException>());
 			Assert.That(() => ShapeCamelConverters.ShapeNested.Deserialize("""{ "mapByName": { "a": 1 } }"""), Throws.InstanceOf<JsonBindingException>());
 			Assert.That(() => ShapeCamelConverters.ShapeNestedRequired.Deserialize("{ }"), Throws.InstanceOf<JsonBindingException>());
+		}
+
+		[Test]
+		public void Test_The_Naming_Policy_Applies_To_Types_That_Are_Only_Nullable_Items()
+		{
+			var value = new ShapeNullableItems() { List = [ null, new() { FirstName = "a" } ], ByName = new() { ["k"] = new() { FirstName = "b" } } };
+			const string EXPECTED = """{"list":[null,{"firstName":"a"}],"byName":{"k":{"firstName":"b"}}}""";
+			Assert.That(ShapeCamelConverters.ShapeNullableItems.ToJsonText(value, CrystalJsonSettings.JsonCompact), Is.EqualTo(EXPECTED));
+			Assert.That(ShapeCamelConverters.ShapeNullableItems.Pack(value), IsJson.EqualTo(JsonObject.Parse(EXPECTED)));
+
+			var decoded = ShapeCamelConverters.ShapeNullableItems.Deserialize(EXPECTED);
+			Assert.That(decoded.List, Is.EqualTo(value.List));
+			Assert.That(decoded.ByName, Is.EqualTo(value.ByName));
 		}
 
 		[Test]

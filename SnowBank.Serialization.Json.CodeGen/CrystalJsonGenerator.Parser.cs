@@ -1646,7 +1646,8 @@ namespace SnowBank.Serialization.Json.CodeGen
 					return;
 				}
 
-				var target = this.KnownSymbols.Compilation.GetBestTypeByMetadataName(metadata.FullName);
+				// the name of a nullable reference type ends with '?', which is not part of the name of the type
+				var target = this.KnownSymbols.Compilation.GetBestTypeByMetadataName(metadata.FullName.TrimEnd('?'));
 				Kenobi($"--> Item<{metadata.FullName}>: {(target?.ToString() ?? "<no target>")}");
 				if (target is not null)
 				{

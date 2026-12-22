@@ -3595,7 +3595,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					{
 						if (concreteType.IsArray())
 						{
-							return $"/* local-pack-array */ {GetLocalSerializerRef(target)}.PackArray(ref context, {getterExpr}!)";
+							return $"/* local-pack-array */ {GetLocalSerializerRef(target)}!.PackArray(ref context, {getterExpr}!)";
 						}
 						if (concreteType.IsList())
 						{
@@ -3603,7 +3603,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 						}
 						if (!elemType.IsValueType())
 						{
-							return $"/* local-pack-enumerable */ {GetLocalSerializerRef(target)}.PackEnumerable(ref context, {getterExpr}!)";
+							return $"/* local-pack-enumerable */ {GetLocalSerializerRef(target)}!.PackEnumerable(ref context, {getterExpr}!)";
 						}
 					}
 					else if (elemType.IsPrimitive)
@@ -4097,7 +4097,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					{
 						if (IsLocallyGeneratedType(valueType, out subDef, out _))
 						{
-							sb.AppendLine($"writer.WriteFieldDictionary({propertyName}, {getterExpr}, {GetLocalSerializerRef(subDef)}); // dict-local-serializer");
+							sb.AppendLine($"writer.WriteFieldDictionary({propertyName}, {getterExpr}!, {GetLocalSerializerRef(subDef)}!); // dict-local-serializer");
 						}
 						else
 						{
@@ -4107,7 +4107,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					}
 					if (keyType.IsInt32() && member.Type is { NameSpace: "System.Collections.Generic", Name: "Dictionary" } && IsLocallyGeneratedType(valueType, out subDef, out var isNullableValue) && !isNullableValue)
 					{
-						sb.AppendLine($"writer.WriteFieldDictionary({propertyName}, {getterExpr}, {GetLocalSerializerRef(subDef)}); // dict-int-local-serializer");
+						sb.AppendLine($"writer.WriteFieldDictionary({propertyName}, {getterExpr}!, {GetLocalSerializerRef(subDef)}!); // dict-int-local-serializer");
 						return;
 					}
 				}
@@ -4115,7 +4115,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				{
 					if (IsLocallyGeneratedType(elemType, out subDef, out _))
 					{ // we have a local generated serializer for this!
-						sb.AppendLine($"writer.WriteFieldArray({propertyName}, {getterExpr}, {this.GetLocalSerializerRef(subDef)}); // enumerable-local-serializer");
+						sb.AppendLine($"writer.WriteFieldArray({propertyName}, {getterExpr}!, {this.GetLocalSerializerRef(subDef)}!); // enumerable-local-serializer");
 						return;
 					}
 
