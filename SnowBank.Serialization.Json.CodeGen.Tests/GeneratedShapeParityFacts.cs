@@ -255,8 +255,87 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		public int lower { get; init; }
 	}
 
+	/// <summary>Collection with its own format, which the generated converters do not replace</summary>
+	[JsonConvertWith(typeof(Converter))]
+	public sealed class ShapeCustomList : List<ShapePart>
+	{
+		public sealed class Converter : IJsonMemberConverter<ShapeCustomList>
+		{
+			public JsonValue Pack(ref CrystalJsonPackContext context, ShapeCustomList instance) => JsonString.Return(string.Join("+", instance.Select(x => x.Label)));
+
+			public ShapeCustomList Unpack(JsonValue value, ICrystalJsonTypeResolver? resolver)
+			{
+				var res = new ShapeCustomList();
+				res.AddRange(value.Required<string>().Split('+').Select(x => new ShapePart() { Label = x }));
+				return res;
+			}
+		}
+	}
+
+	/// <summary>A type that is only used inside a nested collection</summary>
+	public sealed record ShapeHidden
+	{
+		public string? FirstName { get; init; }
+	}
+
+	/// <summary>Collections of generated types, nested or without a dedicated method in the generated converters</summary>
+	public sealed record ShapeNested
+	{
+		public ShapePart[][]? ArrayOfArrays { get; set; }
+		public List<ShapePart>[]? ArrayOfLists { get; set; }
+		public List<ShapePart[]>? ListOfArrays { get; set; }
+		public List<ShapePart?[]?>? ListOfNullableArrays { get; set; }
+		public IReadOnlyList<HashSet<ShapePart>>? SequenceOfSets { get; set; }
+		public List<Dictionary<string, ShapePart>>? ListOfMaps { get; set; }
+		public Dictionary<string, ShapePart[]>? ArrayByName { get; set; }
+		public Dictionary<string, List<ShapePart?>?>? ListByName { get; set; }
+		public Dictionary<string, Dictionary<int, ShapePart>>? MapByName { get; set; }
+		public Dictionary<int, ShapePart[]>? ArrayByNumber { get; set; }
+		public Dictionary<int, List<ShapePart>>? ListByNumber { get; set; }
+		public Dictionary<Guid, List<ShapePart>>? ListByUid { get; set; }
+		public IReadOnlyDictionary<string, IReadOnlyList<ShapePart>>? ReadOnlyByName { get; set; }
+		public Dictionary<string, List<ShapeHidden[]>>? ThreeLevels { get; set; }
+		public List<ShapePoint[]>? ListOfStructs { get; set; }
+
+		public IList<ShapePart>? AsList { get; set; }
+		public ICollection<ShapePart>? AsCollection { get; set; }
+		public IEnumerable<ShapePart>? AsEnumerable { get; set; }
+		public IReadOnlyList<ShapePart>? AsReadOnlyList { get; set; }
+		public ISet<ShapePart>? AsSet { get; set; }
+		public Queue<ShapePart>? AsQueue { get; set; }
+		public Stack<ShapePart>? AsStack { get; set; }
+		public System.Collections.Immutable.ImmutableList<ShapePart>? AsImmutable { get; set; }
+		public SortedDictionary<string, ShapePart>? Sorted { get; set; }
+	}
+
+	public sealed record ShapeNestedCustom
+	{
+		public List<ShapeCustomList>? Lists { get; set; }
+	}
+
+	/// <summary>Required members, and members that are written when they are null</summary>
+	public sealed record ShapeNestedRequired
+	{
+		public required List<ShapePart[]> Required { get; set; }
+
+		[STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.Never)]
+		public ShapePart? AlwaysSingle { get; set; }
+
+		[STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.Never)]
+		public ShapePoint? AlwaysPoint { get; set; }
+
+		[STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.Never)]
+		public List<ShapePart>? AlwaysList { get; set; }
+
+		[STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.Never)]
+		public Dictionary<string, ShapePart[]>? AlwaysNested { get; set; }
+	}
+
 	// the same type is registered twice, and has a single converter
 	[CrystalJsonConverter(CrystalJsonSerializerDefaults.Web)]
+	[CrystalSerializable(typeof(ShapeNested))]
+	[CrystalSerializable(typeof(ShapeNestedRequired))]
+	[CrystalSerializable(typeof(ShapeNestedCustom))]
 	[CrystalSerializable(typeof(ShapeCamel))]
 	[CrystalSerializable(typeof(ShapeCamel))]
 	public static partial class ShapeCamelConverters;
@@ -500,6 +579,8 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 
 	[CrystalJsonConverter]
 	[CrystalSerializable(typeof(ShapeScalars))]
+	[CrystalSerializable(typeof(ShapeNested))]
+	[CrystalSerializable(typeof(ShapeNestedRequired))]
 	[CrystalSerializable(typeof(ShapeAnimal))]
 	[CrystalSerializable(typeof(ShapeZoo))]
 	[CrystalSerializable(typeof(ShapeAccess))]
@@ -919,6 +1000,179 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 
 			var decoded = ShapeCamelConverters.ShapeCamel.Deserialize(EXPECTED);
 			Assert.That(ShapeCamelConverters.ShapeCamel.ToJsonText(decoded, CrystalJsonSettings.JsonCompact), Is.EqualTo(EXPECTED), "each item is read with the names that were written");
+		}
+
+		private static ShapeNested MakeNested()
+		{
+			ShapePart a = new() { Label = "a", Weight = 1 }, b = new() { Label = "b" };
+			var uid = Guid.Parse("7f3c1f0e-93c1-4d3b-9e0f-3f1f5b2f6a10");
+			return new()
+			{
+				ArrayOfArrays = [ [ a, b ], [ ] ],
+				ArrayOfLists = [ [ a ], [ b ] ],
+				ListOfArrays = [ [ a ], [ b ] ],
+				ListOfNullableArrays = [ [ a, null ], null ],
+				SequenceOfSets = [ [ a ] ],
+				ListOfMaps = [ new() { ["k"] = a } ],
+				ArrayByName = new() { ["k"] = [ a, b ] },
+				ListByName = new() { ["k"] = [ a, null ], ["n"] = null },
+				MapByName = new() { ["k"] = new() { [1] = a } },
+				ArrayByNumber = new() { [1] = [ a ] },
+				ListByNumber = new() { [-1] = [ a ] },
+				ListByUid = new() { [uid] = [ a ] },
+				ReadOnlyByName = new Dictionary<string, IReadOnlyList<ShapePart>>() { ["k"] = [ a ] },
+				ThreeLevels = new() { ["k"] = [ [ new() { FirstName = "c" } ] ] },
+				ListOfStructs = [ [ new() { X = 1, Y = 2 } ] ],
+				AsList = [ a, b ],
+				AsCollection = [ a, b ],
+				AsEnumerable = [ a, b ],
+				AsReadOnlyList = [ a, b ],
+				AsSet = new HashSet<ShapePart>() { a },
+				AsQueue = new([ a, b ]),
+				AsStack = new([ a, b ]),
+				AsImmutable = [ a, b ],
+				Sorted = new() { ["k"] = a },
+			};
+		}
+
+		private static ShapeNestedRequired MakeNestedRequired() => new()
+		{
+			Required = [ [ new() { Label = "a" } ] ],
+			AlwaysSingle = new() { Label = "b" },
+			AlwaysPoint = new() { X = 1 },
+			AlwaysList = [ new() { Label = "c" } ],
+			AlwaysNested = new() { ["k"] = [ new() { Label = "d" } ] },
+		};
+
+		/// <summary>Returns the output of the runtime serializer, with the names of the members in camelCase (the keys of the dictionaries are all in lowercase)</summary>
+		private static JsonObject InCamelCase(object value)
+			=> JsonObject.Parse(System.Text.RegularExpressions.Regex.Replace(CrystalJson.Serialize(value, value.GetType(), CrystalJsonSettings.JsonCompact), "\"([A-Z])([A-Za-z]*)\":", static (m) => $"\"{m.Groups[1].Value.ToLowerInvariant()}{m.Groups[2].Value}\":"));
+
+		[Test]
+		public void Test_Nested_Collections_Match_The_Runtime_Serializer()
+		{
+			VerifyParity(ShapeConverters.ShapeNested.Default, MakeNested());
+			VerifyParity(ShapeConverters.ShapeNestedRequired.Default, MakeNestedRequired(), withNulls: false);
+		}
+
+		[Test]
+		public void Test_The_Naming_Policy_Applies_Inside_Nested_Collections()
+		{
+			Verify(ShapeCamelConverters.ShapeNested.Default, MakeNested());
+			Verify(ShapeCamelConverters.ShapeNestedRequired.Default, MakeNestedRequired());
+
+			static void Verify<T>(IJsonConverter<T> converter, T value) where T : notnull
+			{
+				var expected = InCamelCase(value);
+				Log($"{expected:C}");
+				Assert.That(expected.ToJsonText(), Does.Contain("\"label\"").And.Not.Contain("\"Label\""));
+
+				using (Assert.EnterMultipleScope())
+				{
+					var text = JsonObject.Parse(CrystalJson.Serialize(value, converter, CrystalJsonSettings.JsonCompact));
+					var packed = (JsonObject) converter.Pack(value);
+					var decoded = InCamelCase(converter.Unpack(expected, null)!);
+					Assert.That(text.Keys, Is.EquivalentTo(expected.Keys));
+					foreach (var (name, item) in expected)
+					{
+						Assert.That(text[name], IsJson.EqualTo(item), $"text of {name}");
+						Assert.That(packed[name], IsJson.EqualTo(item), $"Pack of {name}");
+						Assert.That(decoded[name], IsJson.EqualTo(item), $"Unpack of {name}");
+					}
+				}
+			}
+		}
+
+		[Test]
+		public void Test_The_Naming_Policy_Applies_Inside_The_Proxies_Of_Nested_Collections()
+		{
+			var value = MakeNested();
+			var document = InCamelCase(value);
+
+			var readOnly = ShapeCamelConverters.ShapeNested.ToReadOnly(document.ToReadOnly());
+			var writable = ShapeCamelConverters.ShapeNested.ToMutable(value);
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(readOnly.ArrayOfArrays[0], Is.EqualTo(value.ArrayOfArrays![0]));
+				Assert.That(readOnly.ListOfNullableArrays[0], Is.EqualTo(value.ListOfNullableArrays![0]));
+				Assert.That(readOnly.ArrayByName["k"], Is.EqualTo(value.ArrayByName!["k"]));
+				Assert.That(readOnly.ListByName["k"], Is.EqualTo(value.ListByName!["k"]));
+				Assert.That(readOnly.ListByNumber[-1], Is.EqualTo(value.ListByNumber![-1]));
+				Assert.That(readOnly.ListByUid, Is.EqualTo(value.ListByUid));
+
+				Assert.That(writable.ListOfArrays, Is.EqualTo(value.ListOfArrays));
+				Assert.That(writable.ListByName, Is.EqualTo(value.ListByName));
+				Assert.That(writable.ListByUid, Is.EqualTo(value.ListByUid));
+			}
+
+			ShapePart c = new() { Label = "c" };
+			writable.ListOfArrays = [ [ c ] ];
+			writable.ListByName = new() { ["z"] = [ c ] };
+			writable.ListByUid = null;
+			writable.ArrayByNumber = new() { [3] = [ c ] };
+			var changed = writable.ToJsonValue();
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(changed["listOfArrays"], IsJson.EqualTo(JsonArray.Parse("""[ [ { "label": "c", "weight": 0 } ] ]""")));
+				Assert.That(changed["listByName"], IsJson.EqualTo(JsonObject.Parse("""{ "z": [ { "label": "c", "weight": 0 } ] }""")));
+				Assert.That(changed["arrayByNumber"], IsJson.EqualTo(JsonObject.Parse("""{ "3": [ { "label": "c", "weight": 0 } ] }""")));
+				Assert.That(changed["listByUid"].IsNullOrMissing(), Is.True);
+			}
+		}
+
+		[Test]
+		public void Test_Dictionaries_Without_String_Keys_Follow_The_Naming_Policy_In_Writable_Proxies()
+		{
+			var writable = ShapeCamelConverters.ShapeCamel.ToMutable(new ShapeCamel());
+			writable.ByNumber = new() { [7] = new() { FirstName = "b" } };
+			Assert.That(writable.ToJsonValue()["byNumber"], IsJson.EqualTo(JsonObject.Parse("""{ "7": { "firstName": "b" } }""")));
+		}
+
+		[Test]
+		public void Test_A_Nested_Collection_With_Its_Own_Converter_Has_Its_Own_Format()
+		{
+			var value = new ShapeNestedCustom() { Lists = [ [ new() { Label = "a" }, new() { Label = "b" } ] ] };
+			var text = ShapeCamelConverters.ShapeNestedCustom.ToJsonText(value, CrystalJsonSettings.JsonCompact);
+			Assert.That(text, Is.EqualTo("""{"lists":["a+b"]}"""));
+			Assert.That(ShapeCamelConverters.ShapeNestedCustom.Deserialize(text).Lists, Is.EqualTo(value.Lists));
+		}
+
+		[Test]
+		public void Test_Nested_Dictionaries_Are_Written_As_Pairs()
+		{
+			var value = new ShapeNested()
+			{
+				MapByName = new() { ["k"] = new() { [1] = new() { Label = "a" } } },
+				ListByUid = new() { [Guid.Parse("7f3c1f0e-93c1-4d3b-9e0f-3f1f5b2f6a10")] = [ new() { Label = "b" } ] },
+			};
+			var settings = CrystalJsonSettings.JsonCompact.WithDictionariesAsPairArrays();
+			var text = ShapeCamelConverters.ShapeNested.ToJsonText(value, settings);
+			Assert.That(text, Is.EqualTo("""{"mapByName":[{"Key":"k","Value":[{"Key":1,"Value":{"label":"a","weight":0}}]}],"listByUid":[{"Key":"7f3c1f0e-93c1-4d3b-9e0f-3f1f5b2f6a10","Value":[{"label":"b","weight":0}]}]}"""));
+
+			var decoded = ShapeCamelConverters.ShapeNested.Deserialize(text);
+			Assert.That(ShapeCamelConverters.ShapeNested.ToJsonText(decoded, settings), Is.EqualTo(text));
+		}
+
+		[Test]
+		public void Test_Nested_Collections_Are_Read_Only_When_The_Settings_Ask_For_It()
+		{
+			var packed = ShapeCamelConverters.ShapeNested.Pack(MakeNested(), CrystalJsonSettings.JsonReadOnly);
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(packed["arrayByName"].IsReadOnly, Is.True);
+				Assert.That(packed["arrayByName"]["k"].IsReadOnly, Is.True);
+				Assert.That(packed["mapByName"]["k"].IsReadOnly, Is.True);
+				Assert.That(packed["listByUid"].IsReadOnly, Is.True);
+			}
+		}
+
+		[Test]
+		public void Test_Nested_Collections_With_The_Wrong_Shape_Throw()
+		{
+			Assert.That(() => ShapeCamelConverters.ShapeNested.Deserialize("""{ "listOfArrays": { "a": 1 } }"""), Throws.InstanceOf<JsonBindingException>());
+			Assert.That(() => ShapeCamelConverters.ShapeNested.Deserialize("""{ "listOfArrays": [ { "a": 1 } ] }"""), Throws.InstanceOf<JsonBindingException>());
+			Assert.That(() => ShapeCamelConverters.ShapeNested.Deserialize("""{ "mapByName": { "a": 1 } }"""), Throws.InstanceOf<JsonBindingException>());
+			Assert.That(() => ShapeCamelConverters.ShapeNestedRequired.Deserialize("{ }"), Throws.InstanceOf<JsonBindingException>());
 		}
 
 		[Test]

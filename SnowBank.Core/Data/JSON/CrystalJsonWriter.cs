@@ -6500,6 +6500,64 @@ namespace SnowBank.Data.Json
 			EndObject(state); // "}"
 		}
 
+		/// <summary>Writes a dictionary with any type of key, with the same output as the overloads for <see cref="string"/> and <see cref="int"/> keys</summary>
+		internal void VisitDictionary<TKey, TValue>(IEnumerable<KeyValuePair<TKey, TValue>>? items, IJsonSerializer<TValue> serializer)
+			where TKey : notnull
+		{
+			switch (items)
+			{ // these keys have a dedicated overload
+				case null:
+				{
+					WriteNull();
+					return;
+				}
+				case Dictionary<string, TValue> dict:
+				{
+					VisitDictionary(dict, serializer);
+					return;
+				}
+				case Dictionary<int, TValue> dict:
+				{
+					VisitDictionary(dict, serializer);
+					return;
+				}
+			}
+
+			if (this.Settings.DictionariesAsPairArrays)
+			{ // the legacy DCJS output shape was requested
+				var pairs = BeginArray();
+				bool first = true;
+				foreach (var kvp in items)
+				{
+					if (first) { WriteHeadSeparator(); first = false; } else { WriteTailSeparator(); }
+					var obj = BeginObject();
+					WriteName(s_pairKeyName);
+					VisitValue<TKey>(kvp.Key);
+					WriteName(s_pairValueName);
+					serializer.Serialize(this, kvp.Value);
+					EndObject(obj);
+				}
+				EndArray(pairs);
+				return;
+			}
+
+			using var it = items.GetEnumerator();
+			if (!it.MoveNext())
+			{ // empty => "{}"
+				WriteEmptyObject(); // "{}"
+				return;
+			}
+
+			var state = BeginObject();
+			do
+			{
+				WriteNameEscaped(SnowBank.Runtime.TypeHelper.ConvertKeyToString(it.Current.Key)!);
+				serializer.Serialize(this, it.Current.Value);
+			}
+			while (it.MoveNext());
+			EndObject(state); // "}"
+		}
+
 		private static readonly JsonEncodedPropertyName s_pairKeyName = new("Key");
 
 		private static readonly JsonEncodedPropertyName s_pairValueName = new("Value");

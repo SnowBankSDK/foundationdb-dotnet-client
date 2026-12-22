@@ -1594,51 +1594,8 @@ namespace SnowBank.Serialization.Json.CodeGen
 					return;
 				}
 
-				// is this a dictionary, or a set?
-				if (metadata.KeyType is not null)
-				{
-					if (!metadata.KeyType.IsPrimitive)
-					{
-						var target = this.KnownSymbols.Compilation.GetBestTypeByMetadataName(metadata.KeyType.FullName);
-						Kenobi($"--> KeyType<{metadata.KeyType.FullName}>: {(target?.ToString() ?? "<no target>")}");
-						if (target is not null)
-						{
-							MaybeAddLinkedType(metadata.KeyType, target, mappedTypes, work);
-						}
-					}
-					if (metadata.ValueType is not null && !metadata.ValueType.IsPrimitive)
-					{
-						var target = this.KnownSymbols.Compilation.GetBestTypeByMetadataName(metadata.ValueType.FullName);
-						Kenobi($"--> ValueType<{metadata.ValueType.FullName}>: {(target?.ToString() ?? "<no target>")}");
-						if (target is not null)
-						{
-							MaybeAddLinkedType(metadata.ValueType, target, mappedTypes, work);
-						}
-						else if (metadata.ValueType.IsEnumerable(out var elemType))
-						{ // try again if the type is an enumerable (array, list, ...)
-							target = this.KnownSymbols.Compilation.GetBestTypeByMetadataName(elemType.FullName);
-							Kenobi($"--> ValueType<Enumerable of {elemType.FullName}>: {(target?.ToString() ?? "<no target>")}");
-							if (target is not null)
-							{
-								MaybeAddLinkedType(elemType, target, mappedTypes, work);
-							}
-						}
-					}
-					return;
-				}
-
-				// is this a collection of something that we could be interested in?
-				if (metadata.ElementType is not null)
-				{
-					if (!metadata.ElementType.IsPrimitive)
-					{
-						var target = this.KnownSymbols.Compilation.GetBestTypeByMetadataName(metadata.ElementType.FullName);
-						Kenobi($"--> ElementType<{metadata.ElementType.FullName}>: {target}");
-						if (target is not null)
-						{
-							MaybeAddLinkedType(metadata.ElementType, target, mappedTypes, work);
-						}
-					}
+				if (MaybeAddItemTypes(metadata, mappedTypes, work))
+				{ // this is a collection, only the types of its items are of interest
 					return;
 				}
 
@@ -1653,6 +1610,47 @@ namespace SnowBank.Serialization.Json.CodeGen
 				{
 					Kenobi("### Include " + type);
 					work.Enqueue(type);
+				}
+			}
+
+			/// <summary>Adds the types of the keys, values or items of a collection, at any depth</summary>
+			/// <returns><see langword="true"/> if the type is a collection; otherwise, <see langword="false"/></returns>
+			private bool MaybeAddItemTypes(TypeMetadata metadata, HashSet<INamedTypeSymbol> mappedTypes, Queue<INamedTypeSymbol> work)
+			{
+				var keyType = metadata.KeyType ?? metadata.ReadOnlyKeyType;
+				if (keyType is not null)
+				{
+					MaybeAddItemType(keyType, mappedTypes, work);
+					var valueType = metadata.ValueType ?? metadata.ReadOnlyValueType;
+					if (valueType is not null)
+					{
+						MaybeAddItemType(valueType, mappedTypes, work);
+					}
+					return true;
+				}
+
+				if (metadata.ElementType is not null)
+				{
+					MaybeAddItemType(metadata.ElementType, mappedTypes, work);
+					return true;
+				}
+
+				return false;
+			}
+
+			private void MaybeAddItemType(TypeMetadata metadata, HashSet<INamedTypeSymbol> mappedTypes, Queue<INamedTypeSymbol> work)
+			{
+				metadata = metadata.NullableOfType ?? metadata;
+				if (metadata.IsPrimitive || MaybeAddItemTypes(metadata, mappedTypes, work))
+				{
+					return;
+				}
+
+				var target = this.KnownSymbols.Compilation.GetBestTypeByMetadataName(metadata.FullName);
+				Kenobi($"--> Item<{metadata.FullName}>: {(target?.ToString() ?? "<no target>")}");
+				if (target is not null)
+				{
+					MaybeAddLinkedType(metadata, target, mappedTypes, work);
 				}
 			}
 
@@ -3293,9 +3291,9 @@ namespace SnowBank.Serialization.Json.CodeGen
 				{
 					MaybeAddLinkedType(type, named, mappedTypes, work);
 				}
-				else if (type.ElementType is not null && typeSymbol is IArrayTypeSymbol array && array.ElementType is INamedTypeSymbol elemType)
-				{
-					MaybeAddLinkedType(type.ElementType, elemType, mappedTypes, work);
+				else
+				{ // an array has no named symbol
+					MaybeAddItemTypes(type, mappedTypes, work);
 				}
 
 				var memberAttributes = member.GetAttributes();

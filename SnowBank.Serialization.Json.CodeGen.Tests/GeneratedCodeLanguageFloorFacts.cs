@@ -84,9 +84,23 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 					public SnowBank.Data.Json.JsonObject? Extras { get; init; }
 				}
 
+				public sealed record ProbeNested
+				{
+					public System.Collections.Generic.List<ProbeItem[]>? Lists { get; init; }
+					public System.Collections.Generic.List<ProbeItem?[]?>? NullableLists { get; init; }
+					public System.Collections.Generic.IReadOnlyList<ProbeItem?>? NullableItems { get; init; }
+					public System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<ProbeItem?>?>? NullableValues { get; init; }
+					public System.Collections.Generic.Dictionary<int, System.Collections.Generic.Dictionary<string, ProbeItem?>>? ByNumber { get; init; }
+					public required System.Collections.Generic.List<ProbeItem?[]> Required { get; init; }
+					public System.Collections.Generic.List<ProbeItem[]> NotNull { get; init; } = new();
+					[System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
+					public System.Collections.Generic.List<ProbeItem?>? Always { get; init; }
+				}
+
 				[SnowBank.Data.Json.CrystalJsonConverter]
 				[SnowBank.Data.CrystalSerializable(typeof(ProbeUser))]
 				[SnowBank.Data.CrystalSerializable(typeof(ProbeAnimal))]
+				[SnowBank.Data.CrystalSerializable(typeof(ProbeNested))]
 				public static partial class ProbeConverters
 				{
 				}
@@ -127,6 +141,8 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 					public System.Collections.Generic.Dictionary<string, string> Labels { get; set; }
 					public string Fixed { get; set; } = "";
 					public System.DateTime When { get; set; }
+					public System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<LegacyProbeDto>> Nested { get; set; }
+					public System.Collections.Generic.IList<LegacyProbeDto> Others { get; set; }
 				}
 
 				[SnowBank.Data.Json.CrystalJsonConverter]

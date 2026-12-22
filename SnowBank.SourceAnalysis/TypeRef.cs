@@ -342,6 +342,20 @@ namespace SnowBank.SourceAnalysis
 				}
 				else
 				{
+					if (this.Ref is { NameSpace: "System.Collections.Generic", Name: "IReadOnlyDictionary" })
+					{ // this is IReadOnlyDictionary<TKey, TValue> explicitly, which is not an IDictionary<TKey, TValue>
+						this.ReadOnlyKeyType = Create(named.TypeArguments[0]);
+						this.ReadOnlyValueType = Create(named.TypeArguments[1]);
+					}
+
+					foreach (var attribute in named.GetAttributes())
+					{
+						if (attribute.AttributeClass?.Name is "JsonConvertWithAttribute" or "JsonConverterAttribute")
+						{
+							this.HasJsonConverterAttribute = true;
+						}
+					}
+
 					// note: inspect ALL interfaces, including inherited ones: a user subclass of Collection<T> or
 					// KeyedCollection<TKey, TItem> declares no interface directly, they all come from its base type
 					foreach (var iface in named.AllInterfaces)
@@ -503,6 +517,16 @@ namespace SnowBank.SourceAnalysis
 
 		/// <summary>If this is a dictionary type (ex: <c>Dictionary&lt;int, string&gt;</c>), references the type of the values of the dictionary (ex: <c>string</c>).</summary>
 		public TypeMetadata? ValueType { get; }
+
+		/// <summary>The type has a <c>[JsonConvertWith]</c> or <c>[JsonConverter]</c> attribute</summary>
+		public bool HasJsonConverterAttribute { get; }
+
+		/// <summary>If this is <see cref="IReadOnlyDictionary{TKey,TValue}"/> itself, references the type of the keys; otherwise, <c>null</c></summary>
+		/// <remarks>This interface does not implement <see cref="IDictionary{TKey,TValue}"/>: <see cref="KeyType"/> and <see cref="ValueType"/> are <c>null</c>, and <see cref="ElementType"/> is a <see cref="KeyValuePair{TKey,TValue}"/>.</remarks>
+		public TypeMetadata? ReadOnlyKeyType { get; }
+
+		/// <summary>If this is <see cref="IReadOnlyDictionary{TKey,TValue}"/> itself, references the type of the values; otherwise, <c>null</c></summary>
+		public TypeMetadata? ReadOnlyValueType { get; }
 
 		public NullableAnnotation Nullability { get; }
 

@@ -625,7 +625,7 @@ namespace SnowBank.Data.Json
 		}
 
 		/// <summary>Fills a dictionary from the legacy DataContractJsonSerializer shape, <c>[ { "Key": ..., "Value": ... }, ... ]</c>, with either casing of the member names</summary>
-		private static Dictionary<TKey, TValue> FillFromLegacyPairs<TKey, TValue>(Dictionary<TKey, TValue> res, IJsonDeserializer<TValue> serializer, JsonArray pairs, Func<JsonValue, TKey> keyReader, ICrystalJsonTypeResolver? resolver)
+		internal static Dictionary<TKey, TValue> FillFromLegacyPairs<TKey, TValue>(Dictionary<TKey, TValue> res, IJsonDeserializer<TValue> serializer, JsonArray pairs, Func<JsonValue, TKey> keyReader, ICrystalJsonTypeResolver? resolver)
 			where TKey : notnull
 		{
 			for (int i = 0; i < pairs.Count; i++)

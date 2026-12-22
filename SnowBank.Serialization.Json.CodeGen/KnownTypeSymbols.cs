@@ -83,6 +83,8 @@ namespace SnowBank.Serialization.Json.CodeGen
 		public const string CrystalJsonMarshallFullName = CrystalJsonNamespace + ".CrystalJsonMarshall";
 		public const string JsonSerializerExtensionsFullName = CrystalJsonNamespace + ".JsonSerializerExtensions";
 
+		public const string JsonCollectionConvertersFullName = CrystalJsonNamespace + ".JsonCollectionConverters";
+
 		public const string ICrystalJsonTypeResolverFullName = CrystalJsonNamespace + ".ICrystalJsonTypeResolver";
 		public const string CrystalJsonTypeDefinitionFullName = CrystalJsonNamespace + ".CrystalJsonTypeDefinition";
 		public const string CrystalJsonTypeFlagsFullName = CrystalJsonNamespace + ".CrystalJsonTypeFlags";
