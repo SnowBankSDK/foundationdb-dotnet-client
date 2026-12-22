@@ -3887,13 +3887,6 @@ namespace SnowBank.Serialization.Json.CodeGen
 					&& (type.IsArray() || type.IsList() || (!elemType.IsValueType() && type is { TypeKind: TypeKind.Class, IsAbstract: false, HasDefaultConstructor: true, ImplementsGenericICollection: true }));
 			}
 
-			/// <summary>Tests if the runtime handles this dictionary of a generated type</summary>
-			private bool IsRuntimeDictionary(TypeMetadata type)
-				=> (type.ValueType ?? type.ReadOnlyValueType) is { } valueType
-				&& IsLocallyGeneratedType(valueType, out _, out _)
-				&& !HasDedicatedCollectionMethods(type)
-				&& type.KeyType?.IsString() is not true;
-
 			/// <summary>Returns the name of the generated property with the converter for the collection stored in a member</summary>
 			/// <param name="member">Member of the type that is being generated</param>
 			/// <param name="converterRef">Receives the name of the property, relative to the generated <c>JsonConverter</c></param>
@@ -3904,7 +3897,6 @@ namespace SnowBank.Serialization.Json.CodeGen
 				if (member.CustomConverterType != null
 				 || IsLocallyGeneratedType(member.Type, out _, out _)
 				 || (!allShapes && HasDedicatedCollectionMethods(member.Type))
-				 || IsRuntimeDictionary(member.Type)
 				 || !TryGetConverterExpr(member.Type, out _))
 				{
 					converterRef = null;

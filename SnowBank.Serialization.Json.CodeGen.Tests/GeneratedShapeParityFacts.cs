@@ -306,6 +306,10 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		public Stack<ShapePart>? AsStack { get; set; }
 		public System.Collections.Immutable.ImmutableList<ShapePart>? AsImmutable { get; set; }
 		public SortedDictionary<string, ShapePart>? Sorted { get; set; }
+		public IReadOnlyDictionary<string, ShapePart>? ReadOnlyMap { get; set; }
+		public IDictionary<int, ShapePart>? ByNumber { get; set; }
+		public Dictionary<long, ShapePart>? ByLong { get; set; }
+		public Dictionary<Guid, ShapePart>? ByUid { get; set; }
 	}
 
 	public sealed record ShapeNestedCustom
@@ -1032,6 +1036,10 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				AsStack = new([ a, b ]),
 				AsImmutable = [ a, b ],
 				Sorted = new() { ["k"] = a },
+				ReadOnlyMap = new Dictionary<string, ShapePart>() { ["k"] = a },
+				ByNumber = new Dictionary<int, ShapePart>() { [1] = a },
+				ByLong = new() { [1L << 40] = a },
+				ByUid = new() { [uid] = a },
 			};
 		}
 
@@ -1099,6 +1107,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				Assert.That(readOnly.ListByName["k"], Is.EqualTo(value.ListByName!["k"]));
 				Assert.That(readOnly.ListByNumber[-1], Is.EqualTo(value.ListByNumber![-1]));
 				Assert.That(readOnly.ListByUid, Is.EqualTo(value.ListByUid));
+				Assert.That(readOnly.ReadOnlyMap, Is.EqualTo(value.ReadOnlyMap));
 
 				Assert.That(writable.ListOfArrays, Is.EqualTo(value.ListOfArrays));
 				Assert.That(writable.ListByName, Is.EqualTo(value.ListByName));
@@ -1108,7 +1117,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			ShapePart c = new() { Label = "c" };
 			writable.ListOfArrays = [ [ c ] ];
 			writable.ListByName = new() { ["z"] = [ c ] };
-			writable.ListByUid = null;
+			writable.ByUid = null;
 			writable.ArrayByNumber = new() { [3] = [ c ] };
 			var changed = writable.ToJsonValue();
 			using (Assert.EnterMultipleScope())
@@ -1116,7 +1125,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				Assert.That(changed["listOfArrays"], IsJson.EqualTo(JsonArray.Parse("""[ [ { "label": "c", "weight": 0 } ] ]""")));
 				Assert.That(changed["listByName"], IsJson.EqualTo(JsonObject.Parse("""{ "z": [ { "label": "c", "weight": 0 } ] }""")));
 				Assert.That(changed["arrayByNumber"], IsJson.EqualTo(JsonObject.Parse("""{ "3": [ { "label": "c", "weight": 0 } ] }""")));
-				Assert.That(changed["listByUid"].IsNullOrMissing(), Is.True);
+				Assert.That(changed["byUid"].IsNullOrMissing(), Is.True);
 			}
 		}
 
@@ -1143,11 +1152,11 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			var value = new ShapeNested()
 			{
 				MapByName = new() { ["k"] = new() { [1] = new() { Label = "a" } } },
-				ListByUid = new() { [Guid.Parse("7f3c1f0e-93c1-4d3b-9e0f-3f1f5b2f6a10")] = [ new() { Label = "b" } ] },
+				ByLong = new() { [2] = new() { Label = "b" } },
 			};
 			var settings = CrystalJsonSettings.JsonCompact.WithDictionariesAsPairArrays();
 			var text = ShapeCamelConverters.ShapeNested.ToJsonText(value, settings);
-			Assert.That(text, Is.EqualTo("""{"mapByName":[{"Key":"k","Value":[{"Key":1,"Value":{"label":"a","weight":0}}]}],"listByUid":[{"Key":"7f3c1f0e-93c1-4d3b-9e0f-3f1f5b2f6a10","Value":[{"label":"b","weight":0}]}]}"""));
+			Assert.That(text, Is.EqualTo("""{"mapByName":[{"Key":"k","Value":[{"Key":1,"Value":{"label":"a","weight":0}}]}],"byLong":[{"Key":2,"Value":{"label":"b","weight":0}}]}"""));
 
 			var decoded = ShapeCamelConverters.ShapeNested.Deserialize(text);
 			Assert.That(ShapeCamelConverters.ShapeNested.ToJsonText(decoded, settings), Is.EqualTo(text));
@@ -1162,7 +1171,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				Assert.That(packed["arrayByName"].IsReadOnly, Is.True);
 				Assert.That(packed["arrayByName"]["k"].IsReadOnly, Is.True);
 				Assert.That(packed["mapByName"]["k"].IsReadOnly, Is.True);
-				Assert.That(packed["listByUid"].IsReadOnly, Is.True);
+				Assert.That(packed["byUid"].IsReadOnly, Is.True);
 			}
 		}
 

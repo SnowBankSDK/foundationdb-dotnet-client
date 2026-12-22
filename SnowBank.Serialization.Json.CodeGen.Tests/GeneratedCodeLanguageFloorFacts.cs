@@ -91,7 +91,9 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 					public System.Collections.Generic.IReadOnlyList<ProbeItem?>? NullableItems { get; init; }
 					public System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<ProbeItem?>?>? NullableValues { get; init; }
 					public System.Collections.Generic.Dictionary<int, System.Collections.Generic.Dictionary<string, ProbeItem?>>? ByNumber { get; init; }
+					public System.Collections.Generic.IReadOnlyDictionary<System.Guid, ProbeItem?>? ByUid { get; init; }
 					public required System.Collections.Generic.List<ProbeItem?[]> Required { get; init; }
+					public required System.Collections.Generic.Dictionary<System.Guid, ProbeItem?> RequiredByUid { get; init; }
 					public System.Collections.Generic.List<ProbeItem[]> NotNull { get; init; } = new();
 					[System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
 					public System.Collections.Generic.List<ProbeItem?>? Always { get; init; }
