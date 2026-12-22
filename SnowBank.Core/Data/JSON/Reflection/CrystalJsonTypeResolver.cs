@@ -44,6 +44,7 @@ namespace SnowBank.Data.Json
 	using System.Collections.ObjectModel;
 	using System.Linq.Expressions;
 	using System.Reflection;
+	using System.Runtime.ExceptionServices;
 	using System.Runtime.Serialization;
 	using SnowBank.Data.Tuples;
 	using SnowBank.Collections.Caching;
@@ -802,7 +803,7 @@ namespace SnowBank.Data.Json
 			{
 				try
 				{
-					collection.Add((TElement) resolver.BindJsonValue(elementType, item)!);
+					collection.Add(resolver.BindJsonValue(elementType, item) is { } value ? (TElement) value : default!);
 				}
 				catch (Exception ex)
 				{
@@ -855,6 +856,7 @@ namespace SnowBank.Data.Json
 			{ // some Add methods return a value (ex: the ArrayList style "public int Add(..)"), which an Action<> body cannot carry
 				call = Expression.Block(typeof(void), call);
 			}
+			var defaultItem = elementType.GetDefaultValue(); // a null item cannot be cast to a value type
 			var adder = Expression.Lambda<Action<object, object?>>(call, "<>_" + type.GetFriendlyName() + "_Add", true, [ prmCollection, prmItem ]).Compile();
 
 			return (resolver, array) =>
@@ -866,7 +868,7 @@ namespace SnowBank.Data.Json
 				{
 					try
 					{
-						adder(instance, resolver.BindJsonValue(elementType, item));
+						adder(instance, resolver.BindJsonValue(elementType, item) ?? defaultItem);
 					}
 					catch (Exception ex)
 					{
@@ -923,7 +925,15 @@ namespace SnowBank.Data.Json
 			JsonArray? array
 		)
 		{
-			return GetFillerMethod(this.GetType(), name, type).Invoke(this, [ array, m_cachedValueBinder ??= this.BindJsonValue ]);
+			try
+			{
+				return GetFillerMethod(this.GetType(), name, type).Invoke(this, [ array, m_cachedValueBinder ??= this.BindJsonValue ]);
+			}
+			catch (TargetInvocationException e) when (e.InnerException != null)
+			{ // an item failed to bind: report its own exception, not the reflection wrapper
+				ExceptionDispatchInfo.Capture(e.InnerException).Throw();
+				throw;
+			}
 		}
 
 		#region Filler Methods...
@@ -989,24 +999,32 @@ namespace SnowBank.Data.Json
 			}
 		}
 
+		/// <summary>Converts one item of an array into an item of the resulting collection</summary>
+		/// <remarks>A null item reads as the default value of its type. An item that cannot be converted fails the whole collection.</remarks>
+		private static TOutput ConvertItem<TInput, TOutput>(IList<TInput> array, int index, [InstantHandle] Func<Type, TInput, object?> convert)
+		{
+			var item = array[index];
+			try
+			{
+				return convert(typeof(TOutput), item) is { } value ? (TOutput) value : default!;
+			}
+			catch (Exception ex)
+			{
+				if (TryMapException(ex, index, typeof(TOutput), item as JsonValue, out var mapped))
+				{
+					throw mapped;
+				}
+				throw;
+			}
+		}
+
 		[UsedImplicitly]
 		public static TOutput[] FillArray<TInput, TOutput>(IList<TInput> array, [InstantHandle] Func<Type, TInput, object> convert)
 		{
-			var type = typeof(TOutput);
 			var list = new TOutput[array.Count];
-			for (int i = 0; i < list.Length; i++)
+			for (int i = 0; i < array.Count; i++)
 			{
-				try
-				{
-					list[i] = (TOutput) convert(type, array[i]);
-				}
-				catch (Exception ex)
-				{
-					if (TryMapException(ex, i, typeof(TOutput), array[i] as JsonValue, out var mapped))
-					{
-						throw mapped;
-					}
-				}
+				list[i] = ConvertItem<TInput, TOutput>(array, i, convert);
 			}
 			return list;
 		}
@@ -1014,21 +1032,10 @@ namespace SnowBank.Data.Json
 		[UsedImplicitly]
 		public static List<TOutput> FillList<TInput, TOutput>(IList<TInput> array, [InstantHandle] Func<Type, TInput, object> convert)
 		{
-			var type = typeof(TOutput);
 			var list = new List<TOutput>(array.Count);
-			foreach (var item in array)
+			for (int i = 0; i < array.Count; i++)
 			{
-				try
-				{
-					list.Add((TOutput) convert(type, item));
-				}
-				catch (Exception ex)
-				{
-					if (TryMapException(ex, list.Count, typeof(TOutput), item as JsonValue, out var mapped))
-					{
-						throw mapped;
-					}
-				}
+				list.Add(ConvertItem<TInput, TOutput>(array, i, convert));
 			}
 			return list;
 		}
@@ -1036,87 +1043,45 @@ namespace SnowBank.Data.Json
 		[UsedImplicitly]
 		public static HashSet<TOutput> FillHashSet<TInput, TOutput>(IList<TInput> array, [InstantHandle] Func<Type, TInput, object> convert)
 		{
-			var type = typeof(TOutput);
-			var list = new HashSet<TOutput>();
-			foreach (var item in array)
+			var set = new HashSet<TOutput>();
+			for (int i = 0; i < array.Count; i++)
 			{
-				try
-				{
-					list.Add((TOutput) convert(type, item));
-				}
-				catch (Exception ex)
-				{
-					if (TryMapException(ex, list.Count, typeof(TOutput), item as JsonValue, out var mapped))
-					{
-						throw mapped;
-					}
-				}
+				set.Add(ConvertItem<TInput, TOutput>(array, i, convert));
 			}
-			return list;
+			return set;
 		}
 
+		[UsedImplicitly]
 		public static ImmutableList<TOutput> FillImmutableList<TInput, TOutput>(IList<TInput> array, [InstantHandle] Func<Type, TInput, object> convert)
 		{
-			var type = typeof(TOutput);
 			var list = ImmutableList.CreateBuilder<TOutput>();
-			foreach (var item in array)
+			for (int i = 0; i < array.Count; i++)
 			{
-				try
-				{
-					list.Add((TOutput) convert(type, item));
-				}
-				catch (Exception ex)
-				{
-					if (TryMapException(ex, list.Count, typeof(TOutput), item as JsonValue, out var mapped))
-					{
-						throw mapped;
-					}
-				}
-			}
-			return list.ToImmutable();
-		}
-
-		public static ImmutableArray<TOutput> FillImmutableArray<TInput, TOutput>(IList<TInput> array, [InstantHandle] Func<Type, TInput, object> convert)
-		{
-			var type = typeof(TOutput);
-			var list = ImmutableArray.CreateBuilder<TOutput>();
-			foreach (var item in array)
-			{
-				try
-				{
-					list.Add((TOutput) convert(type, item));
-				}
-				catch (Exception ex)
-				{
-					if (TryMapException(ex, list.Count, typeof(TOutput), item as JsonValue, out var mapped))
-					{
-						throw mapped;
-					}
-				}
+				list.Add(ConvertItem<TInput, TOutput>(array, i, convert));
 			}
 			return list.ToImmutable();
 		}
 
 		[UsedImplicitly]
+		public static ImmutableArray<TOutput> FillImmutableArray<TInput, TOutput>(IList<TInput> array, [InstantHandle] Func<Type, TInput, object> convert)
+		{
+			var list = ImmutableArray.CreateBuilder<TOutput>(array.Count);
+			for (int i = 0; i < array.Count; i++)
+			{
+				list.Add(ConvertItem<TInput, TOutput>(array, i, convert));
+			}
+			return list.MoveToImmutable();
+		}
+
+		[UsedImplicitly]
 		public static ImmutableHashSet<TOutput> FillImmutableHashSet<TInput, TOutput>(IList<TInput> array, [InstantHandle] Func<Type, TInput, object> convert)
 		{
-			var type = typeof(TOutput);
-			var hashSet = ImmutableHashSet.CreateBuilder<TOutput>();
-			foreach (var item in array)
+			var set = ImmutableHashSet.CreateBuilder<TOutput>();
+			for (int i = 0; i < array.Count; i++)
 			{
-				try
-				{
-					hashSet.Add((TOutput) convert(type, item));
-				}
-				catch (Exception ex)
-				{
-					if (TryMapException(ex, hashSet.Count, typeof(TOutput), item as JsonValue, out var mapped))
-					{
-						throw mapped;
-					}
-				}
+				set.Add(ConvertItem<TInput, TOutput>(array, i, convert));
 			}
-			return hashSet.ToImmutable();
+			return set.ToImmutable();
 		}
 
 		[UsedImplicitly]
@@ -1128,22 +1093,10 @@ namespace SnowBank.Data.Json
 		[UsedImplicitly]
 		public static ImmutableSortedSet<TOutput> FillImmutableSortedSet<TInput, TOutput>(IList<TInput> array, [InstantHandle] Func<Type, TInput, object> convert)
 		{
-			var type = typeof(TOutput);
 			var set = ImmutableSortedSet.CreateBuilder<TOutput>();
-			foreach (var item in array)
+			for (int i = 0; i < array.Count; i++)
 			{
-				try
-				{
-					set.Add((TOutput) convert(type, item));
-				}
-				catch (Exception ex)
-				{
-					if (TryMapException(ex, set.Count, type, item as JsonValue, out var mapped))
-					{
-						throw mapped;
-					}
-					throw;
-				}
+				set.Add(ConvertItem<TInput, TOutput>(array, i, convert));
 			}
 			return set.ToImmutable();
 		}
@@ -1151,22 +1104,10 @@ namespace SnowBank.Data.Json
 		[UsedImplicitly]
 		public static Queue<TOutput> FillQueue<TInput, TOutput>(IList<TInput> array, [InstantHandle] Func<Type, TInput, object> convert)
 		{
-			var type = typeof(TOutput);
 			var queue = new Queue<TOutput>(array.Count);
-			foreach (var item in array)
+			for (int i = 0; i < array.Count; i++)
 			{
-				try
-				{
-					queue.Enqueue((TOutput) convert(type, item));
-				}
-				catch (Exception ex)
-				{
-					if (TryMapException(ex, queue.Count, type, item as JsonValue, out var mapped))
-					{
-						throw mapped;
-					}
-					throw;
-				}
+				queue.Enqueue(ConvertItem<TInput, TOutput>(array, i, convert));
 			}
 			return queue;
 		}
@@ -1176,22 +1117,10 @@ namespace SnowBank.Data.Json
 		{
 			// the output holds the enumeration order (top of the stack first): push in reverse so that
 			// serializing the result again produces the same output (round-trip preserves the order)
-			var type = typeof(TOutput);
 			var stack = new Stack<TOutput>(array.Count);
 			for (int i = array.Count - 1; i >= 0; i--)
 			{
-				try
-				{
-					stack.Push((TOutput) convert(type, array[i]));
-				}
-				catch (Exception ex)
-				{
-					if (TryMapException(ex, i, type, array[i] as JsonValue, out var mapped))
-					{
-						throw mapped;
-					}
-					throw;
-				}
+				stack.Push(ConvertItem<TInput, TOutput>(array, i, convert));
 			}
 			return stack;
 		}
@@ -1199,24 +1128,10 @@ namespace SnowBank.Data.Json
 		[UsedImplicitly]
 		public static ConcurrentQueue<TOutput> FillConcurrentQueue<TInput, TOutput>(IList<TInput> array, [InstantHandle] Func<Type, TInput, object> convert)
 		{
-			var type = typeof(TOutput);
 			var queue = new ConcurrentQueue<TOutput>();
-			int index = 0;
-			foreach (var item in array)
+			for (int i = 0; i < array.Count; i++)
 			{
-				try
-				{
-					queue.Enqueue((TOutput) convert(type, item));
-				}
-				catch (Exception ex)
-				{
-					if (TryMapException(ex, index, type, item as JsonValue, out var mapped))
-					{
-						throw mapped;
-					}
-					throw;
-				}
-				++index;
+				queue.Enqueue(ConvertItem<TInput, TOutput>(array, i, convert));
 			}
 			return queue;
 		}
@@ -1225,22 +1140,10 @@ namespace SnowBank.Data.Json
 		public static ConcurrentStack<TOutput> FillConcurrentStack<TInput, TOutput>(IList<TInput> array, [InstantHandle] Func<Type, TInput, object> convert)
 		{
 			// same round-trip-preserving rule as FillStack: the output holds the top of the stack first
-			var type = typeof(TOutput);
 			var stack = new ConcurrentStack<TOutput>();
 			for (int i = array.Count - 1; i >= 0; i--)
 			{
-				try
-				{
-					stack.Push((TOutput) convert(type, array[i]));
-				}
-				catch (Exception ex)
-				{
-					if (TryMapException(ex, i, type, array[i] as JsonValue, out var mapped))
-					{
-						throw mapped;
-					}
-					throw;
-				}
+				stack.Push(ConvertItem<TInput, TOutput>(array, i, convert));
 			}
 			return stack;
 		}
@@ -1249,24 +1152,10 @@ namespace SnowBank.Data.Json
 		public static ConcurrentBag<TOutput> FillConcurrentBag<TInput, TOutput>(IList<TInput> array, [InstantHandle] Func<Type, TInput, object> convert)
 		{
 			// note: a bag is unordered by contract, so round-trip preserves the CONTENT, not the order
-			var type = typeof(TOutput);
 			var bag = new ConcurrentBag<TOutput>();
-			int index = 0;
-			foreach (var item in array)
+			for (int i = 0; i < array.Count; i++)
 			{
-				try
-				{
-					bag.Add((TOutput) convert(type, item));
-				}
-				catch (Exception ex)
-				{
-					if (TryMapException(ex, index, type, item as JsonValue, out var mapped))
-					{
-						throw mapped;
-					}
-					throw;
-				}
-				++index;
+				bag.Add(ConvertItem<TInput, TOutput>(array, i, convert));
 			}
 			return bag;
 		}

@@ -468,6 +468,80 @@ namespace SnowBank.Data.Json.Tests
 			Assert.That(() => JsonValue.FromValue(nvc), Throws.InstanceOf<JsonSerializationException>());
 		}
 
+
+		#region Items that cannot be read, and null items...
+
+		public readonly record struct ItemPoint : IComparable<ItemPoint>
+		{
+			public int X { get; init; }
+
+			public int CompareTo(ItemPoint other) => this.X.CompareTo(other.X);
+		}
+
+		public sealed class ItemHost<T>
+		{
+			public T? Value { get; set; }
+		}
+
+		/// <summary>Collection that is only known by its <c>Add</c> method</summary>
+		public sealed class AddOnlyBag<T> : IEnumerable<T>
+		{
+			private List<T> Items { get; } = [ ];
+
+			public void Add(T item) => this.Items.Add(item);
+
+			public IEnumerator<T> GetEnumerator() => this.Items.GetEnumerator();
+
+			System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => this.GetEnumerator();
+		}
+
+		private static readonly Type[] CollectionTypes =
+		[
+			typeof(List<>), typeof(IReadOnlyList<>), typeof(IEnumerable<>), typeof(HashSet<>), typeof(ISet<>),
+			typeof(Collection<>), typeof(ReadOnlyCollection<>),
+			typeof(System.Collections.Immutable.ImmutableList<>), typeof(System.Collections.Immutable.ImmutableArray<>),
+			typeof(System.Collections.Immutable.ImmutableHashSet<>), typeof(System.Collections.Immutable.ImmutableSortedSet<>),
+			typeof(Queue<>), typeof(Stack<>), typeof(AddOnlyBag<>),
+			typeof(ConcurrentQueue<>), typeof(ConcurrentStack<>), typeof(ConcurrentBag<>),
+		];
+
+		private static IEnumerable<Type> CollectionsOf(Type itemType)
+			=> CollectionTypes.Select(t => t.MakeGenericType(itemType)).Append(itemType.MakeArrayType());
+
+		private static IEnumerable<Type> CollectionsOfInt32() => CollectionsOf(typeof(int));
+
+		private static IEnumerable<Type> CollectionsOfEnum() => CollectionsOf(typeof(DayOfWeek));
+
+		private static IEnumerable<Type> CollectionsOfStruct() => CollectionsOf(typeof(ItemPoint));
+
+		[TestCaseSource(nameof(CollectionsOfInt32))]
+		public void Test_An_Item_That_Cannot_Be_Read_Fails_The_Collection(Type type)
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(() => JsonArray.Parse("""[ 1, "zz", 3 ]""").Bind(type), Throws.InstanceOf<FormatException>());
+				Assert.That(() => JsonArray.Parse("""[ 1, 99999999999, 3 ]""").Bind(type), Throws.InstanceOf<OverflowException>());
+
+				var host = typeof(ItemHost<>).MakeGenericType(type);
+				Assert.That(() => JsonObject.Parse("""{ "Value": [ 1, "zz", 3 ] }""").Bind(host), Throws.InstanceOf<JsonBindingException>().With.Message.Contains("Value"), "the error names the member");
+			}
+		}
+
+		[TestCaseSource(nameof(CollectionsOfEnum))]
+		public void Test_The_Error_Of_An_Item_Has_The_Path_Of_The_Item(Type type)
+		{
+			Assert.That(() => JsonArray.Parse("""[ "Friday", "zz" ]""").Bind(type), Throws.InstanceOf<JsonBindingException>().With.Property(nameof(JsonBindingException.Path)).EqualTo(JsonPath.Create(1)));
+		}
+
+		[TestCaseSource(nameof(CollectionsOfStruct))]
+		public void Test_A_Null_Item_Reads_As_The_Default_Value_Of_A_Struct(Type type)
+		{
+			var items = (System.Collections.IEnumerable) JsonArray.Parse("""[ null, { "X": 1 } ]""").Bind(type)!;
+			Assert.That(items, Is.EquivalentTo(new[] { default, new ItemPoint() { X = 1 } }));
+		}
+
+		#endregion
+
 	}
 
 }
