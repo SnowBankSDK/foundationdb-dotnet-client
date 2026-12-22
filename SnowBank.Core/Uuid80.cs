@@ -701,7 +701,7 @@ namespace System
 
 			switch(format)
 			{
-				case "D":
+				case "" or "D":
 				{ // Default format is "XXXX-XXXXXXXX-XXXXXXXX"
 					literal = Encode16(this.High, this.Low, separator: true, quotes: false, upper: true);
 					break;

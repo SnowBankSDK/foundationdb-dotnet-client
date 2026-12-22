@@ -36,6 +36,15 @@ namespace SnowBank.Core.Tests
 	{
 
 		[Test]
+		public void Test_Uuid80_TryFormat_Without_Format()
+		{
+			var guid = Uuid80.Parse("1234-56789ABC-DEF01234");
+			Span<char> buffer = stackalloc char[64];
+			Assert.That(guid.TryFormat(buffer, out int written, default, null), Is.True);
+			Assert.That(buffer[..written].ToString(), Is.EqualTo(guid.ToString()));
+		}
+
+		[Test]
 		public void Test_Uuid80_Empty()
 		{
 			Assert.Multiple(() =>
