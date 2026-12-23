@@ -43,7 +43,7 @@ namespace SnowBank.Data.Json
 
 		//REVIEW: => convert these to bit flags?
 		private readonly bool m_readOnly;
-		private readonly bool m_discardDefaults; //REVIEW: implement!
+		private readonly bool m_discardDefaults;
 		private readonly bool m_discardNulls;
 		private readonly bool m_discardClass;
 		private readonly bool m_markVisited;
@@ -439,8 +439,6 @@ namespace SnowBank.Data.Json
 		internal bool TryConvertPrimitiveObject(object value, Type type, [MaybeNullWhen(false)] out JsonValue result)
 		{
 			Contract.Debug.Requires(value != null && type != null);
-
-			//REVIEW:TODO: m_discardDefaults if we are inside a JsonObject !
 
 			// Cannot be an Enum because we checked for primitive types only
 			switch (Type.GetTypeCode(type))
@@ -1065,6 +1063,11 @@ namespace SnowBank.Data.Json
 						if (v == null) continue;
 					}
 					// AlwaysEmit: never skipped, including an explicit null
+					obj[FormatName(member.Name)] = v == null ? JsonNull.Null : PackMemberValue(ref context, member, v);
+				}
+				else if (m_discardDefaults)
+				{ // omit 0, false, null, or the declared default of the member
+					if (member.IsDefaultValue(v)) continue;
 					obj[FormatName(member.Name)] = v == null ? JsonNull.Null : PackMemberValue(ref context, member, v);
 				}
 				else if (v == null)

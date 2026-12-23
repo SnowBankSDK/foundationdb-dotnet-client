@@ -1407,6 +1407,19 @@ namespace SnowBank.Data.Json
 
 		#endregion
 
+		/// <summary>Converts the declared default value of a member into the type of the member</summary>
+		/// <remarks><c>DefaultValue = 7</c> is an <see cref="int"/>, whatever the type of the member.</remarks>
+		private static object ConvertDefaultValue(object value, Type type)
+		{
+			var target = Nullable.GetUnderlyingType(type) ?? type;
+			if (value.GetType() != target && value is sbyte or byte or short or ushort or int or uint or long or ulong or float or double)
+			{
+				if (target.IsEnum) return Enum.ToObject(target, value);
+				if (Type.GetTypeCode(target) is >= TypeCode.SByte and <= TypeCode.Decimal) return Convert.ChangeType(value, target, System.Globalization.CultureInfo.InvariantCulture);
+			}
+			return value;
+		}
+
 		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
 		private static bool FilterMemberByAttributes(MemberInfo member, bool hasDataContract, ref string name, ref object? defaultValue, ref CrystalJsonMemberFlags flags)
 		{
@@ -1964,7 +1977,7 @@ namespace SnowBank.Data.Json
 				object? defaultValue;
 				try
 				{
-					defaultValue = jp?.DefaultValue ?? fieldType.GetDefaultValue();
+					defaultValue = jp?.DefaultValue is { } declared ? ConvertDefaultValue(declared, fieldType) : fieldType.GetDefaultValue();
 				}
 				catch (Exception e)
 				{
@@ -2042,7 +2055,7 @@ namespace SnowBank.Data.Json
 				object? defaultValue;
 				try
 				{
-					defaultValue = jp?.DefaultValue ?? propertyType.GetDefaultValue();
+					defaultValue = jp?.DefaultValue is { } declared ? ConvertDefaultValue(declared, propertyType) : propertyType.GetDefaultValue();
 				}
 				catch (Exception e)
 				{

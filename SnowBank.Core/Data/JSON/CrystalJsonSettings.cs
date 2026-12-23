@@ -338,7 +338,8 @@ namespace SnowBank.Data.Json
 
 		/// <summary>If <see langword="true"/>, omit all fields that are equal to the default value of their type, including <see langword="null"/>, <see langword="0"/>, <see langword="false"/>, <c>DateTime.MinValue</c>, etc...</summary>
 		/// <remarks>
-		/// <para>By default, all Value Types will be serialized, and only Ref Types or <see cref="Nullable{T}"/> are omitted (unless <see cref="ShowNullMembers"/> is set)</para></remarks>
+		/// <para>By default, all Value Types will be serialized, and only Ref Types or <see cref="Nullable{T}"/> are omitted (unless <see cref="ShowNullMembers"/> is set)</para>
+		/// <para>A member with a declared default value (<see cref="JsonPropertyAttribute.DefaultValue"/>) is only omitted when it is equal to this value: <see langword="null"/>, <see langword="0"/> or <see langword="false"/> are then written.</para></remarks>
 		public bool HideDefaultValues
 		{
 			[Pure, MethodImpl(MethodImplOptions.AggressiveInlining)]

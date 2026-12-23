@@ -3562,17 +3562,10 @@ namespace SnowBank.Serialization.Json.CodeGen
 									// path reads that property whichever way it was filled, and this path must agree
 									name = nativePropertyName = propertyName;
 								}
-								else if (kv.Key == "DefaultValue")
+								else if (kv.Key == "DefaultValue" && !kv.Value.IsNull)
 								{
 									hasNonZeroDefault = true; // BUGBUG: detect if value is still the default for this type??
-									if (type.IsPrimitive)
-									{
-										defaultLiteral = kv.Value.ToCSharpString();
-									}
-									else
-									{
-										defaultLiteral = $"({type.FullyQualifiedName}) {kv.Value.ToCSharpString()}";
-									}
+									defaultLiteral = type.IsString() ? kv.Value.ToCSharpString() : $"({type.FullyQualifiedName}) ({kv.Value.ToCSharpString()})"; // "DefaultValue = 7" is an int, whatever the type of the member
 								}
 								else if (kv.Key == "EnumFormat" && kv.Value.Value is int ef)
 								{ // JsonEnumFormat: 0 = Inherits, 1 = Number, 2 = String

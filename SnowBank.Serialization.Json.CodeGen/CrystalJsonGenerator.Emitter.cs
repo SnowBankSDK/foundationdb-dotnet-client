@@ -2230,7 +2230,13 @@ namespace SnowBank.Serialization.Json.CodeGen
 					{
 						sb.AppendLine($"DefaultValue = {GetForgivingDefaultLiteral(member)},");
 					}
-					//TODO: Attributes? is it needed?
+					if (member.EnumFormat is not null || member.NumberFormat is not null)
+					{ // the runtime serializer reads the format of the member from the attribute
+						var formats = new List<string>();
+						if (member.EnumFormat is not null) formats.Add($"EnumFormat = global::SnowBank.Data.Json.JsonEnumFormat.{member.EnumFormat}");
+						if (member.NumberFormat is not null) formats.Add($"NumberFormat = global::SnowBank.Data.Json.JsonNumberFormat.{member.NumberFormat}");
+						sb.AppendLine($"Attributes = new global::{KnownTypeSymbols.JsonPropertyAttributeFullName}() {{ {string.Join(", ", formats)} }},");
+					}
 					string typedInstance = $"(({typeDef.Type.FullyQualifiedName}) instance)";
 					// a cast copies a boxed struct, and the setter must change the instance itself
 					string unboxedInstance = $"global::System.Runtime.CompilerServices.Unsafe.Unbox<{typeDef.Type.FullyQualifiedName}>(instance)";
@@ -3202,7 +3208,18 @@ namespace SnowBank.Serialization.Json.CodeGen
 					}
 					else if (member.IgnoreCondition == "WhenWritingDefault")
 					{ // omitted when equal to the member's default, regardless of the settings
-						sb.AppendLine($"if (!global::System.Collections.Generic.EqualityComparer<{member.Type.FullyQualifiedNameAnnotated}>.Default.Equals({getterExpr}, {GetForgivingDefaultLiteral(member)}))");
+						sb.AppendLine($"if ({GetIsNotDefaultExpr(member, getterExpr)})");
+						sb.EnterBlock();
+						sb.AppendLine($"obj.Add({GetLocalPropertyNameRef(member)}, {packerExpr});");
+						sb.LeaveBlock();
+					}
+					else if (member.HasNonZeroDefault && !member.IsNotNull)
+					{ // null is not the default of this member
+						sb.AppendLine("if (settings is not { HideDefaultValues: true })");
+						sb.EnterBlock();
+						sb.AppendLine($"{KnownTypeSymbols.JsonSerializerExtensionsFullName}.AddMember(obj, {GetLocalPropertyNameRef(member)}, {packerExpr}, settings);");
+						sb.LeaveBlock();
+						sb.AppendLine($"else if ({GetIsNotDefaultExpr(member, getterExpr)})");
 						sb.EnterBlock();
 						sb.AppendLine($"obj.Add({GetLocalPropertyNameRef(member)}, {packerExpr});");
 						sb.LeaveBlock();
@@ -3213,7 +3230,10 @@ namespace SnowBank.Serialization.Json.CodeGen
 					}
 					else if (member.IsNotNull)
 					{
+						sb.AppendLine($"if (settings is not {{ HideDefaultValues: true }} || {GetIsNotDefaultExpr(member, getterExpr)})");
+						sb.EnterBlock();
 						sb.AppendLine($"obj.Add({GetLocalPropertyNameRef(member)}, {packerExpr});");
+						sb.LeaveBlock();
 					}
 					else
 					{
@@ -4017,6 +4037,22 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 			#endregion
 
+			/// <summary>Returns the expression that tests if a member has another value than its default</summary>
+			private static string GetIsNotDefaultExpr(CrystalJsonMemberMetadata member, string getterExpr)
+				=> member.DefaultLiteral is "null"
+					? $"{getterExpr} is not null"
+					: $"!global::System.Collections.Generic.EqualityComparer<{member.Type.FullyQualifiedNameAnnotated}>.Default.Equals({getterExpr}!, {GetForgivingDefaultLiteral(member)})";
+
+			/// <summary>Tests if the output format of a member is declared on the member</summary>
+			private static bool HasDeclaredFormat(CrystalJsonMemberMetadata member)
+				=> member.EnumFormat is "String" or "Number" && (member.Type.NullableOfType ?? member.Type).IsEnum()
+				|| member.NumberFormat is "String" && IsNumberFormatCapable(member.Type.NullableOfType ?? member.Type);
+
+			/// <summary>Tests if the writer method for this member omits the default value of its type when the settings ask for it</summary>
+			private static bool IsDefaultOmittedByWriter(CrystalJsonMemberMetadata member)
+				=> !member.Type.IsValueType() || member.Type.IsNullableOfT()
+				|| (member.CustomConverterType is null && !HasDeclaredFormat(member) && (member.Type.IsGuid() || member.Type.SpecialType is (>= SpecialType.System_Boolean and <= SpecialType.System_Double) or SpecialType.System_DateTime));
+
 			private void WriteMemberSerializer(CSharpCodeBuilder sb, CrystalJsonTypeMetadata typeDef, CrystalJsonMemberMetadata member)
 			{
 				sb.NewLine();
@@ -4027,43 +4063,9 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 				switch (member.IgnoreCondition)
 				{
-					case "Never" when member.CustomConverterType != null:
-					{ // always emitted, and the member has a custom converter: pack through it, writing an explicit null
-						sb.AppendLine($"writer.WriteName({propertyName});");
-						if (!member.CustomConverterHasPacker)
-						{ // asymmetric converter without the packing facet: any attempt to serialize throws
-							sb.AppendLine($"{KnownTypeSymbols.JsonSerializerExtensionsFullName}.FailConverterMissingPackerFacet(typeof({member.CustomConverterType}), typeof({(member.Type.NullableOfType ?? member.Type).FullyQualifiedName})).JsonSerialize(writer); // member-converter (missing packer facet)");
-						}
-						else if (member.Type.IsValueType() && member.Type.NullableOfType is null)
-						{
-							sb.AppendLine($"{GetMemberConverterRef(member)}.Pack({getterExpr}, writer.Settings, writer.Resolver).JsonSerialize(writer); // member-converter");
-						}
-						else
-						{
-							sb.AppendLine($"({getterExpr} is {{ }} v{member.MemberName} ? {GetMemberConverterRef(member)}.Pack(v{member.MemberName}, writer.Settings, writer.Resolver) : {KnownTypeSymbols.JsonNullFullName}.Null).JsonSerialize(writer); // member-converter");
-						}
-						return;
-					}
 					case "Never":
-					{ // always emitted, even null or default, bypassing the writer's settings-level discards
-						sb.AppendLine($"writer.WriteName({propertyName});");
-						if (IsLocallyGeneratedType(member.Type, out var target, out var isNullableOfT))
-						{
-							if (isNullableOfT)
-							{ // the serializer is for T, and not for T?
-								sb.AppendLine($"if ({getterExpr} is {{ }} v{member.MemberName}) {GetLocalSerializerRef(target)}.Serialize(writer, v{member.MemberName}); else writer.WriteNull(); // local-serializer-nullable");
-								return;
-							}
-							sb.AppendLine($"{GetLocalSerializerRef(target)}.Serialize(writer, {getterExpr}); // local-serializer");
-							return;
-						}
-						if (TryGetCollectionConverterRef(member, out var collectionConverterRef, allShapes: true))
-						{
-							sb.AppendLine($"{collectionConverterRef}.Serialize(writer, {getterExpr}!); // collection-converter");
-							return;
-						}
-						// note: goes through the runtime visitor (correctness over speed: a pinned member is rare)
-						sb.AppendLine($"{KnownTypeSymbols.CrystalJsonVisitorFullName}.VisitValue<{member.Type.FullyQualifiedNameAnnotated}>({getterExpr}, writer);");
+					{
+						this.WriteMemberAlways(sb, member, propertyName, getterExpr);
 						return;
 					}
 					case "WhenWritingNull":
@@ -4076,15 +4078,100 @@ namespace SnowBank.Serialization.Json.CodeGen
 					}
 					case "WhenWritingDefault":
 					{ // omitted when equal to the member's default, regardless of the settings
-						sb.AppendLine($"if (!global::System.Collections.Generic.EqualityComparer<{member.Type.FullyQualifiedNameAnnotated}>.Default.Equals({getterExpr}, {GetForgivingDefaultLiteral(member)}))");
+						sb.AppendLine($"if ({GetIsNotDefaultExpr(member, getterExpr)})");
 						sb.EnterBlock();
-						this.WriteMemberSerializerCore(sb, member, propertyName, getterExpr);
+						if (member.HasNonZeroDefault)
+						{ // null, 0 or false are not the default of this member
+							this.WriteMemberAlways(sb, member, propertyName, getterExpr);
+						}
+						else
+						{
+							this.WriteMemberSerializerCore(sb, member, propertyName, getterExpr);
+						}
 						sb.LeaveBlock();
 						return;
 					}
 				}
 
+				if (member.HasNonZeroDefault)
+				{ // null, 0 or false are not the default of this member
+					sb.AppendLine("if (!writer.DiscardDefaults)");
+					sb.EnterBlock();
+					this.WriteMemberSerializerCore(sb, member, propertyName, getterExpr);
+					sb.LeaveBlock();
+					sb.AppendLine($"else if ({GetIsNotDefaultExpr(member, getterExpr)})");
+					sb.EnterBlock();
+					this.WriteMemberAlways(sb, member, propertyName, getterExpr);
+					sb.LeaveBlock();
+					return;
+				}
+
+				if (!IsDefaultOmittedByWriter(member))
+				{
+					sb.AppendLine($"if (!writer.DiscardDefaults || {GetIsNotDefaultExpr(member, getterExpr)})");
+					sb.EnterBlock();
+					this.WriteMemberSerializerCore(sb, member, propertyName, getterExpr);
+					sb.LeaveBlock();
+					return;
+				}
+
 				this.WriteMemberSerializerCore(sb, member, propertyName, getterExpr);
+			}
+
+			/// <summary>Writes a member with any value, also <c>null</c> or the default of its type, whatever the settings of the writer</summary>
+			private void WriteMemberAlways(CSharpCodeBuilder sb, CrystalJsonMemberMetadata member, string propertyName, string getterExpr)
+			{
+				if (member.CustomConverterType != null)
+				{ // pack through the converter, with an explicit null
+					sb.AppendLine($"writer.WriteName({propertyName});");
+					if (!member.CustomConverterHasPacker)
+					{ // asymmetric converter without the packing facet: any attempt to serialize throws
+						sb.AppendLine($"{KnownTypeSymbols.JsonSerializerExtensionsFullName}.FailConverterMissingPackerFacet(typeof({member.CustomConverterType}), typeof({(member.Type.NullableOfType ?? member.Type).FullyQualifiedName})).JsonSerialize(writer); // member-converter (missing packer facet)");
+					}
+					else if (member.Type.IsValueType() && member.Type.NullableOfType is null)
+					{
+						sb.AppendLine($"{GetMemberConverterRef(member)}.Pack({getterExpr}, writer.Settings, writer.Resolver).JsonSerialize(writer); // member-converter");
+					}
+					else
+					{
+						sb.AppendLine($"({getterExpr} is {{ }} v{member.MemberName} ? {GetMemberConverterRef(member)}.Pack(v{member.MemberName}, writer.Settings, writer.Resolver) : {KnownTypeSymbols.JsonNullFullName}.Null).JsonSerialize(writer); // member-converter");
+					}
+					return;
+				}
+
+				if (HasDeclaredFormat(member))
+				{
+					if (member.Type.NullableOfType is null)
+					{
+						this.WriteMemberSerializerCore(sb, member, propertyName, getterExpr);
+						return;
+					}
+					sb.AppendLine($"if ({getterExpr} is {{ }} v{member.MemberName})");
+					sb.EnterBlock();
+					this.WriteMemberSerializerCore(sb, member, propertyName, $"v{member.MemberName}");
+					sb.LeaveBlock();
+					sb.AppendLine($"else {{ writer.WriteName({propertyName}); writer.WriteNull(); }}");
+					return;
+				}
+
+				sb.AppendLine($"writer.WriteName({propertyName});");
+				if (IsLocallyGeneratedType(member.Type, out var target, out var isNullableOfT))
+				{
+					if (isNullableOfT)
+					{ // the serializer is for T, and not for T?
+						sb.AppendLine($"if ({getterExpr} is {{ }} v{member.MemberName}) {GetLocalSerializerRef(target)}.Serialize(writer, v{member.MemberName}); else writer.WriteNull(); // local-serializer-nullable");
+						return;
+					}
+					sb.AppendLine($"{GetLocalSerializerRef(target)}.Serialize(writer, {getterExpr}); // local-serializer");
+					return;
+				}
+				if (TryGetCollectionConverterRef(member, out var collectionConverterRef, allShapes: true))
+				{
+					sb.AppendLine($"{collectionConverterRef}.Serialize(writer, {getterExpr}!); // collection-converter");
+					return;
+				}
+				// note: goes through the runtime visitor (correctness over speed: such a member is rare)
+				sb.AppendLine($"{KnownTypeSymbols.CrystalJsonVisitorFullName}.VisitValue<{member.Type.FullyQualifiedNameAnnotated}>({getterExpr}, writer);");
 			}
 
 			private void WriteMemberSerializerCore(CSharpCodeBuilder sb, CrystalJsonMemberMetadata member, string propertyName, string getterExpr)

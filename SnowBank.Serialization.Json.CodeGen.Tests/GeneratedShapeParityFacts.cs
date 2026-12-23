@@ -234,6 +234,82 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		public int? DefaultNullable { get; init; }
 	}
 
+	public record struct ShapeSpot
+	{
+		public int X { get; set; }
+	}
+
+	/// <summary>Members with a declared default value, or with a type that has a default value</summary>
+	public sealed record ShapeDeclaredDefaults
+	{
+		[JsonProperty(DefaultValue = 7)]
+		public int Level { get; init; } = 7;
+
+		[JsonProperty(DefaultValue = 7)]
+		public long Big { get; init; } = 7;
+
+		[JsonProperty(DefaultValue = 7)]
+		public int? Maybe { get; init; } = 7;
+
+		[JsonProperty(DefaultValue = -1)]
+		public double Ratio { get; init; } = -1;
+
+		[JsonProperty(DefaultValue = 7)]
+		public decimal? Price { get; init; } = 7;
+
+		[JsonProperty(DefaultValue = "none")]
+		public string? Label { get; init; } = "none";
+
+		[JsonProperty(DefaultValue = true)]
+		public bool Active { get; init; } = true;
+
+		[JsonProperty(DefaultValue = ShapeColor.Green)]
+		public ShapeColor Color { get; init; } = ShapeColor.Green;
+
+		[JsonProperty(DefaultValue = ShapeColor.Green, EnumFormat = JsonEnumFormat.Number)]
+		public ShapeColor? Code { get; init; } = ShapeColor.Green;
+
+		[JsonProperty(DefaultValue = 7, NumberFormat = JsonNumberFormat.String)]
+		public int Digits { get; init; } = 7;
+
+		[JsonProperty(DefaultValue = "none")]
+		[STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.WhenWritingDefault)]
+		public string? Condition { get; init; } = "none";
+
+		public int Count { get; init; }
+
+		public byte Small { get; init; }
+
+		public ShapeColor PlainColor { get; init; }
+
+		[JsonProperty(EnumFormat = JsonEnumFormat.Number)]
+		public ShapeColor PlainCode { get; init; }
+
+		[JsonProperty(NumberFormat = JsonNumberFormat.String)]
+		public long PlainDigits { get; init; }
+
+		[JsonBooleanLiterals("0", "1")]
+		public bool Flag { get; init; }
+
+		public ShapeSpot Spot { get; init; }
+
+		public (int, int) Pair { get; init; }
+
+		public TimeSpan Delay { get; init; }
+
+		public Guid Token { get; init; }
+
+		public string? Note { get; init; }
+
+		[JsonProperty(EnumFormat = JsonEnumFormat.Number)]
+		[STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.Never)]
+		public ShapeColor NeverCode { get; init; }
+
+		[JsonProperty(NumberFormat = JsonNumberFormat.String)]
+		[STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.Never)]
+		public int? NeverDigits { get; init; }
+	}
+
 	public sealed record ShapeCamelItem
 	{
 		public string? FirstName { get; init; }
@@ -637,6 +713,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 	[CrystalSerializable(typeof(ShapeAccess))]
 	[CrystalSerializable(typeof(ShapeTwoConstructors))]
 	[CrystalSerializable(typeof(ShapeConditions))]
+	[CrystalSerializable(typeof(ShapeDeclaredDefaults))]
 	[CrystalSerializable(typeof(ShapeRequired))]
 	[CrystalSerializable(typeof(ShapeOptional))]
 	[CrystalSerializable(typeof(ShapeStruct))]
@@ -1037,6 +1114,42 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			}
 
 			VerifyParity(ShapeConverters.ShapeConditions.Default, new ShapeConditions() { NeverText = "a", NeverNumber = 1, NeverNullable = 0, NullText = "b", NullNullable = 0, DefaultText = "", DefaultNumber = 2, DefaultNullable = 0 });
+		}
+
+		[Test]
+		public void Test_Default_Values_Are_Omitted_Without_Default_Values()
+		{
+			var defaults = new ShapeDeclaredDefaults();
+			// the default value of each type, which is not the declared default of the first members
+			var zeros = new ShapeDeclaredDefaults() { Level = 0, Big = 0, Maybe = null, Ratio = 0, Price = null, Label = null, Active = false, Color = ShapeColor.Red, Code = null, Digits = 0, Condition = null };
+			var others = new ShapeDeclaredDefaults()
+			{
+				Level = 1, Big = 1, Maybe = 0, Ratio = 1, Price = 0, Label = "", Active = false, Color = ShapeColor.Blue, Code = ShapeColor.Red, Digits = 1, Condition = "",
+				Count = 1, Small = 1, PlainColor = ShapeColor.Blue, PlainCode = ShapeColor.Blue, PlainDigits = 1, Flag = true, Spot = new() { X = 1 }, Pair = (1, 0), Delay = TimeSpan.FromSeconds(1),
+				Token = Guid.Parse("781b6235-f401-41a8-8d18-7a5b51e0465f"), Note = "", NeverCode = ShapeColor.Blue, NeverDigits = 1,
+			};
+
+			using (Assert.EnterMultipleScope())
+			{
+				var hide = CrystalJsonSettings.JsonCompact.WithoutDefaultValues();
+				Verify(defaults, hide, """{"NeverCode":0,"NeverDigits":null}""");
+				Verify(zeros, hide, """{"Level":0,"Big":0,"Maybe":null,"Ratio":0,"Price":null,"Label":null,"Active":false,"Color":"Red","Code":null,"Digits":"0","Condition":null,"NeverCode":0,"NeverDigits":null}""");
+				Verify(others, hide, """{"Level":1,"Big":1,"Maybe":0,"Ratio":1,"Price":0,"Label":"","Active":false,"Color":"Blue","Code":0,"Digits":"1","Condition":"","Count":1,"Small":1,"PlainColor":"Blue","PlainCode":2,"PlainDigits":"1","Flag":"1","Spot":{"X":1},"Pair":[1,0],"Delay":1,"Token":"781b6235-f401-41a8-8d18-7a5b51e0465f","Note":"","NeverCode":2,"NeverDigits":"1"}""");
+				Verify(defaults, hide.WithNullMembers(), """{"NeverCode":0,"NeverDigits":null}""");
+
+				Verify(defaults, CrystalJsonSettings.JsonCompact, """{"Level":7,"Big":7,"Maybe":7,"Ratio":-1,"Price":7,"Label":"none","Active":true,"Color":"Green","Code":1,"Digits":"7","Count":0,"Small":0,"PlainColor":"Red","PlainCode":0,"PlainDigits":"0","Flag":"0","Spot":{"X":0},"Pair":[0,0],"Delay":0,"Token":null,"NeverCode":0,"NeverDigits":null}""");
+				Verify(zeros, CrystalJsonSettings.JsonCompact, """{"Level":0,"Big":0,"Ratio":0,"Active":false,"Color":"Red","Digits":"0","Condition":null,"Count":0,"Small":0,"PlainColor":"Red","PlainCode":0,"PlainDigits":"0","Flag":"0","Spot":{"X":0},"Pair":[0,0],"Delay":0,"Token":null,"NeverCode":0,"NeverDigits":null}""");
+			}
+
+			static void Verify(ShapeDeclaredDefaults value, CrystalJsonSettings settings, string expected)
+			{
+				var dom = CrystalJsonSettings.JsonCompact.WithNullMembers();
+				Assert.That(CrystalJson.Serialize(value, settings), Is.EqualTo(expected), $"runtime text, {settings}");
+				Assert.That(JsonValue.FromValue(value, settings).ToJsonText(dom), Is.EqualTo(expected), $"runtime DOM, {settings}");
+				Assert.That(ShapeConverters.ShapeDeclaredDefaults.ToJsonText(value, settings), Is.EqualTo(expected), $"generated text, {settings}");
+				Assert.That(ShapeConverters.ShapeDeclaredDefaults.Pack(value, settings).ToJsonText(dom), Is.EqualTo(expected), $"generated Pack, {settings}");
+				Assert.That(CrystalJson.Serialize(new List<ShapeDeclaredDefaults>() { value }, settings, ShapeConverters.GetResolver()), Is.EqualTo("[" + expected + "]"), $"runtime text with the generated definitions, {settings}");
+			}
 		}
 
 		[Test]
