@@ -171,7 +171,94 @@ namespace SnowBank.Data.Json.Tests
 			}
 		}
 
+		[Test]
+		public void Test_An_Immutable_Dictionary_Is_Read_Without_A_Temporary_Dictionary()
+		{
+			const int COUNT = 1_000;
+			var numbers = Enumerable.Range(0, COUNT).ToImmutableDictionary(static i => i, static i => i);
+			var names = Enumerable.Range(0, COUNT).ToImmutableDictionary(static i => "key" + i, static i => i);
+
+			using (Assert.EnterMultipleScope())
+			{
+				Verify(numbers);
+				Verify(names);
+			}
+
+			static void Verify<TKey>(ImmutableDictionary<TKey, int> value) where TKey : notnull
+			{
+				var json = JsonValue.Parse(CrystalJson.Serialize(value));
+				Assert.That(json.Required<ImmutableDictionary<TKey, int>>(), Is.EqualTo(value));
+
+				long allocated = Measure(() => json.Required<ImmutableDictionary<TKey, int>>());
+				long expected = Measure(() =>
+				{
+					var items = ImmutableDictionary.CreateBuilder<TKey, int>();
+					foreach (var item in value) items.Add(item.Key, item.Value);
+					return items.ToImmutable();
+				});
+				// a debug build boxes the key (24 bytes), and a temporary dictionary takes 22 bytes more for each entry
+				Assert.That(allocated - expected, Is.LessThan(COUNT * 36), typeof(TKey).Name);
+			}
+
+			static long Measure(Func<object> action)
+			{
+				action();
+				long before = GC.GetAllocatedBytesForCurrentThread();
+				action();
+				return GC.GetAllocatedBytesForCurrentThread() - before;
+			}
+		}
+
+		[Test]
+		public void Test_Two_Item_Types_With_The_Same_Full_Name_Are_Distinct()
+		{ // for example, two versions of a plugin that are loaded side by side
+			using (Assert.EnterMultipleScope())
+			{
+				for (int i = 0; i < 2; i++)
+				{
+					var itemType = System.Reflection.Emit.AssemblyBuilder
+						.DefineDynamicAssembly(new($"SameName{i}"), System.Reflection.Emit.AssemblyBuilderAccess.Run)
+						.DefineDynamicModule("Main")
+						.DefineType("SameName.Item", System.Reflection.TypeAttributes.Public)
+						.CreateType();
+					foreach (var type in (Type[]) [ typeof(List<>).MakeGenericType(itemType), itemType.MakeArrayType(), typeof(HashSet<>).MakeGenericType(itemType) ])
+					{
+						Assert.That(JsonValue.Parse("[ { } ]").Bind(type), Is.InstanceOf(type), $"{type.Name} #{i}");
+					}
+				}
+			}
+		}
+
 #endif
+
+		[Test]
+		public void Test_The_Largest_Integer_That_Is_A_Dictionary_Key_Is_Read()
+		{
+			var largest = BigInteger.Pow(10, 10_000) - 1;
+
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var key in (BigInteger[]) [ largest, -largest ])
+				{
+					var value = new Dictionary<BigInteger, int> { [key] = 1 };
+					Assert.That(CrystalJson.Deserialize<Dictionary<BigInteger, int>>(CrystalJson.Serialize(value)), Is.EqualTo(value));
+					Assert.That(JsonValue.FromValue(value).Required<Dictionary<BigInteger, int>>(), Is.EqualTo(value));
+				}
+
+				foreach (var key in (BigInteger[]) [ largest + 1, -largest - 1 ])
+				{
+					static NUnit.Framework.Constraints.IResolveConstraint TooLarge() => Throws.InstanceOf<JsonSerializationException>().With.Message.Contains("10000 digits");
+					var numbers = new Dictionary<BigInteger, int> { [key] = 1 };
+					var names = new Dictionary<BigInteger, string> { [key] = "one" };
+					Assert.That(() => CrystalJson.Serialize(numbers), TooLarge());
+					Assert.That(() => JsonValue.FromValue(numbers), TooLarge());
+					Assert.That(() => CrystalJson.Serialize(names), TooLarge());
+					Assert.That(() => JsonValue.FromValue(names), TooLarge());
+					Assert.That(() => CrystalJson.Serialize(numbers.ToImmutableDictionary()), TooLarge());
+					Assert.That(() => JsonValue.FromValue(new Holder<Dictionary<BigInteger, int>> { Value = numbers }), TooLarge());
+				}
+			}
+		}
 
 		[Test]
 		public void Test_The_Largest_Integer_That_Is_Written_Is_Read()

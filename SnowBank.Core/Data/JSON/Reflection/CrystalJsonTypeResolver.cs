@@ -1132,7 +1132,9 @@ namespace SnowBank.Data.Json
 
 		#region Filler Methods...
 
-		private static readonly QuasiImmutableCache<string, MethodInfo> s_fillers = new(null, StringComparer.Ordinal, null);
+		/// <summary>Filler methods, by type of resolver, name, and type of item</summary>
+		/// <remarks>The key has the type of the item, because two types from different assemblies can have the same full name.</remarks>
+		private static readonly QuasiImmutableCache<(Type ResolverType, string Name, Type ResultType), MethodInfo> s_fillers = new();
 
 		[Pure]
 		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
@@ -1143,8 +1145,7 @@ namespace SnowBank.Data.Json
 			Type resultType
 		)
 		{
-			string key = resultType.FullName + ":" + name;
-			return s_fillers.TryGetValue(key, out MethodInfo? mi) ? mi : MakeFillerMethod(resolverType, name, resultType, key);
+			return s_fillers.TryGetValue((resolverType, name, resultType), out MethodInfo? mi) ? mi : MakeFillerMethod(resolverType, name, resultType);
 		}
 
 		[MethodImpl(MethodImplOptions.NoInlining)]
@@ -1153,14 +1154,13 @@ namespace SnowBank.Data.Json
 		private static MethodInfo MakeFillerMethod(
 			Type resolverType,
 			string name,
-			Type resultType,
-			string key
+			Type resultType
 		)
 		{
 			var mi = resolverType.MakeGenericMethod(name, BindingFlags.Static | BindingFlags.Public | BindingFlags.FlattenHierarchy, [ typeof(JsonValue), resultType ]);
 			if (mi == null) throw new ArgumentException($"No matching filler method {name} found on {resolverType.GetFriendlyName()}", nameof(name));
 
-			s_fillers.SetItem(key, mi);
+			s_fillers.SetItem((resolverType, name, resultType), mi);
 			return mi;
 		}
 
@@ -3553,7 +3553,15 @@ namespace SnowBank.Data.Json
 
 		private static object? BindImmutableDictionary<TKey, TValue>(JsonValue? value, Type type, ICrystalJsonTypeResolver resolver)
 			where TKey : notnull
-			=> ReadDictionary<TKey, TValue>(value, type, resolver) is { } items ? ImmutableDictionary.CreateRange(items.Comparer, items) : null;
+		{
+			if (value is JsonObject obj)
+			{
+				var items = ImmutableDictionary.CreateBuilder<TKey, TValue?>(GetKeyComparer<TKey>(obj));
+				ReadEntries(obj, items, GetConverterFor<TValue>(resolver), resolver);
+				return items.ToImmutable();
+			}
+			return ReadDictionary<TKey, TValue>(value, type, resolver) is { } pairs ? ImmutableDictionary.CreateRange(pairs.Comparer, pairs) : null;
+		}
 
 		private static object? BindImmutableSortedDictionary<TKey, TValue>(JsonValue? value, Type type, ICrystalJsonTypeResolver resolver)
 			where TKey : notnull
@@ -3562,6 +3570,20 @@ namespace SnowBank.Data.Json
 		private static object? BindFrozenDictionary<TKey, TValue>(JsonValue? value, Type type, ICrystalJsonTypeResolver resolver)
 			where TKey : notnull
 			=> ReadDictionary<TKey, TValue>(value, type, resolver) is { } items ? items.ToFrozenDictionary(items.Comparer) : null;
+
+		/// <summary>Returns the comparer of a dictionary read from a JSON object, or <see langword="null"/> for the default comparer</summary>
+		private static IEqualityComparer<TKey>? GetKeyComparer<TKey>(JsonObject obj)
+			=> typeof(TKey) == typeof(string) ? (IEqualityComparer<TKey>) obj.Comparer : null;
+
+		/// <summary>Reads the members of a JSON object into a dictionary</summary>
+		private static void ReadEntries<TKey, TValue>(JsonObject obj, IDictionary<TKey, TValue?> items, IJsonDeserializer<TValue> converter, ICrystalJsonTypeResolver resolver)
+			where TKey : notnull
+		{
+			foreach (var item in obj)
+			{
+				items.Add(ParseDictionaryKey<TKey>(item.Key, resolver), converter.UnpackItem(item.Value, resolver));
+			}
+		}
 
 		/// <summary>Reads the entries of a dictionary that cannot be changed after its creation</summary>
 		private static Dictionary<TKey, TValue?>? ReadDictionary<TKey, TValue>(JsonValue? value, Type type, ICrystalJsonTypeResolver resolver)
@@ -3574,11 +3596,8 @@ namespace SnowBank.Data.Json
 			{
 				case JsonObject obj:
 				{
-					var items = new Dictionary<TKey, TValue?>(obj.Count, (IEqualityComparer<TKey>?) (object?) (typeof(TKey) == typeof(string) ? obj.Comparer : null));
-					foreach (var item in obj)
-					{
-						items.Add(ParseDictionaryKey<TKey>(item.Key, resolver), converter.UnpackItem(item.Value, resolver));
-					}
+					var items = new Dictionary<TKey, TValue?>(obj.Count, GetKeyComparer<TKey>(obj));
+					ReadEntries(obj, items, converter, resolver);
 					return items;
 				}
 				case JsonArray pairs:

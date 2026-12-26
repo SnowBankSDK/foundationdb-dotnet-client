@@ -31,6 +31,7 @@ namespace SnowBank.Runtime
 	using System.Collections.ObjectModel;
 	using System.Globalization;
 	using System.Linq.Expressions;
+	using System.Numerics;
 	using System.Reflection;
 	using SnowBank.Data.Json;
 	using SnowBank.Runtime;
@@ -43,6 +44,7 @@ namespace SnowBank.Runtime
 		/// <summary>Converts an arbitrary dictionary key to a string literal, that can be used as a key in a string-only map (such as the field name in a JSON Object)</summary>
 		/// <param name="key">Instance that represents a key</param>
 		/// <returns>Corresponding string literal</returns>
+		/// <exception cref="JsonSerializationException">If the key is a <see cref="BigInteger"/> with more than 10,000 digits, which could not be read back</exception>
 		[Pure, ContractAnnotation("key:notnull => notnull")]
 		[return: NotNullIfNotNull(nameof(key))]
 		public static string? ConvertKeyToString(object? key)
@@ -65,11 +67,18 @@ namespace SnowBank.Runtime
 				NodaTime.OffsetDateTime dt => CrystalJsonNodaPatterns.OffsetDateTimes.Format(dt), // use ISO format
 				Uri uri => uri.OriginalString, // ToString() decodes the escaped characters
 				Slice bytes => bytes.ToBase64(), // ToString() is not reversible
+				BigInteger integer => ConvertBigIntegerToString(integer),
 				Type type => GetFriendlyName(type), // use a readable version of the type (ex: "List<int>" instead of "List`1")
 				IConvertible convertible => convertible.ToString(CultureInfo.InvariantCulture), // hope that the type returns something sensible
 				IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
 				_ => key.ToString()
 			};
+
+			static string ConvertBigIntegerToString(BigInteger value)
+			{
+				CrystalJsonDataContract.VerifyBigIntegerSize(value);
+				return value.ToString(CultureInfo.InvariantCulture);
+			}
 		}
 
 		[Pure]
