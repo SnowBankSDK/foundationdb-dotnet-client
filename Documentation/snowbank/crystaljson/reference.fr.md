@@ -74,7 +74,7 @@ honorés sur le chemin par réflexion comme sur le chemin généré.
 | Attribut | Effet |
 |---|---|
 | `[JsonProperty("name")]` | renomme le membre en sortie |
-| `[JsonProperty(DefaultValue = ...)]` | déclare le défaut du membre, utilisé par la condition d'ignore `WhenWritingDefault` |
+| `[JsonProperty(DefaultValue = ...)]` | déclare le défaut du membre : un membre absent est lu avec cette valeur, et `WithoutDefaultValues()` ou la condition d'ignore `WhenWritingDefault` l'omettent. Un `null` dans un membre nullable est toujours écrit comme un `null` explicite, sauf avec `WhenWritingNull` |
 | `[JsonProperty(EnumFormat = JsonEnumFormat.Number)]` | écrit cet *enum* comme son nombre plutôt que son nom |
 | `[JsonProperty(NumberFormat = JsonNumberFormat.String)]` | écrit ce nombre comme une *string* (`"12345678901234567"`), ce qui protège les valeurs 64 bits de la perte de précision JavaScript |
 | `[JsonBooleanLiterals(whenFalse, whenTrue)]` | littéraux sur mesure pour un booléen ; un littéral false `null` omet le membre quand il est false. Les arguments sont une *string*, un *bool*, ou un nombre |

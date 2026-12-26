@@ -72,7 +72,7 @@ the reflection path and the generated path.
 | Attribute | Effect |
 |---|---|
 | `[JsonProperty("name")]` | renames the member on the output |
-| `[JsonProperty(DefaultValue = ...)]` | declares the member's default, used by the `WhenWritingDefault` ignore condition |
+| `[JsonProperty(DefaultValue = ...)]` | declares the member's default: a missing member reads as this value, and `WithoutDefaultValues()` or the `WhenWritingDefault` ignore condition omit it. A `null` in a nullable member is always written as an explicit `null`, except with `WhenWritingNull` |
 | `[JsonProperty(EnumFormat = JsonEnumFormat.Number)]` | writes this enum as its number instead of its name |
 | `[JsonProperty(NumberFormat = JsonNumberFormat.String)]` | writes this number as a string (`"12345678901234567"`), which protects 64-bit values from JavaScript precision loss |
 | `[JsonBooleanLiterals(whenFalse, whenTrue)]` | custom literals for a boolean; a `null` false literal omits the member when false. Arguments are a string, a bool, or a number |
