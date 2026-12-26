@@ -414,7 +414,7 @@ namespace SnowBank.Data.Json.Tests
 		[TestCase(TypeArgs = [ typeof(CustomPackable) ])]
 		[TestCase(TypeArgs = [ typeof(CustomStruct) ])]
 		public void Test_Type_Level_Converter_Wins_Over_Interfaces_And_Collections<T>()
-			where T : new()
+			where T : notnull, new()
 		{
 			string expected = "custom:" + typeof(T).Name;
 			using (Assert.EnterMultipleScope())

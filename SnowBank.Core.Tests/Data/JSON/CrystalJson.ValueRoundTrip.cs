@@ -229,7 +229,7 @@ namespace SnowBank.Data.Json.Tests
 				Assert.That(CrystalJson.Serialize<T>(value), Is.EqualTo(json));
 				Assert.That(CrystalJson.Serialize((object?) value, typeof(object)), Is.EqualTo(json), "as object");
 				Assert.That(CrystalJson.Serialize(new List<T> { value }), Is.EqualTo($"[ {json} ]"), "list");
-				Assert.That(CrystalJson.Serialize(new[] { value }), Is.EqualTo($"[ {json} ]").Or.EqualTo("\"BQ==\""), "array");
+				Assert.That(CrystalJson.Serialize(new[] { value }), Is.EqualTo(value is byte ? "\"BQ==\"" : $"[ {json} ]"), "array"); // an array of bytes is written in Base64
 				Assert.That(CrystalJson.Serialize(new Dictionary<string, T> { ["k"] = value }), Is.EqualTo($"{{ \"k\": {json} }}"), "dictionary");
 				Assert.That(CrystalJson.Serialize(new Holder<T> { Value = value }), Is.EqualTo($"{{ \"Value\": {json} }}"), "member");
 
