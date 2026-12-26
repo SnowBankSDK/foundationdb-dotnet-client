@@ -43,6 +43,7 @@ namespace SnowBank.Data.Json
 	using System.Collections.Frozen;
 	using System.Collections.Immutable;
 	using System.Collections.ObjectModel;
+	using System.Globalization;
 	using System.Linq.Expressions;
 	using System.Reflection;
 	using System.Runtime.ExceptionServices;
@@ -3504,7 +3505,16 @@ namespace SnowBank.Data.Json
 		/// <exception cref="JsonBindingException">If the name is not a valid key of this type</exception>
 		internal static TKey ParseDictionaryKey<TKey>(string name, ICrystalJsonTypeResolver? resolver)
 			where TKey : notnull
-			=> typeof(TKey) == typeof(string) ? (TKey) (object) name : (TKey) ParseDictionaryKey(name, typeof(TKey), resolver);
+		{
+			if (typeof(TKey) == typeof(string)) return (TKey) (object) name;
+
+			// the JIT removes these tests, and the boxing of the key
+			if (typeof(TKey) == typeof(int) && int.TryParse(name, NumberStyles.Integer, NumberFormatInfo.InvariantInfo, out var i32)) return (TKey) (object) i32;
+			if (typeof(TKey) == typeof(long) && long.TryParse(name, NumberStyles.Integer, NumberFormatInfo.InvariantInfo, out var i64)) return (TKey) (object) i64;
+			if (typeof(TKey) == typeof(Guid) && Guid.TryParse(name, out var guid)) return (TKey) (object) guid;
+
+			return (TKey) ParseDictionaryKey(name, typeof(TKey), resolver);
+		}
 
 		/// <summary>Converts the name of a member of a JSON object into a dictionary key</summary>
 		/// <remarks>This is the inverse of <see cref="TypeHelper.ConvertKeyToString"/>.</remarks>
@@ -3535,6 +3545,21 @@ namespace SnowBank.Data.Json
 				}
 			}
 			throw new JsonBindingException($"Cannot convert the name of a member into a dictionary key of type {keyType.GetFriendlyName()}.", JsonPath.Create(name), JsonString.Return(name), keyType, error);
+		}
+
+		/// <summary>Returns a parser for the most frequent types of keys, which does not allocate a <see cref="JsonString"/></summary>
+		/// <returns>Function that returns <see langword="null"/> for a name that is not a valid key, or <see langword="null"/> for the other types of keys</returns>
+		private static Func<string, object?>? GetFastKeyParser(Type keyType)
+		{
+			if (keyType == typeof(int)) return static name => int.TryParse(name, NumberStyles.Integer, NumberFormatInfo.InvariantInfo, out var key) ? key : null;
+			if (keyType == typeof(uint)) return static name => uint.TryParse(name, NumberStyles.Integer, NumberFormatInfo.InvariantInfo, out var key) ? key : null;
+			if (keyType == typeof(long)) return static name => long.TryParse(name, NumberStyles.Integer, NumberFormatInfo.InvariantInfo, out var key) ? key : null;
+			if (keyType == typeof(ulong)) return static name => ulong.TryParse(name, NumberStyles.Integer, NumberFormatInfo.InvariantInfo, out var key) ? key : null;
+			if (keyType == typeof(short)) return static name => short.TryParse(name, NumberStyles.Integer, NumberFormatInfo.InvariantInfo, out var key) ? key : null;
+			if (keyType == typeof(ushort)) return static name => ushort.TryParse(name, NumberStyles.Integer, NumberFormatInfo.InvariantInfo, out var key) ? key : null;
+			if (keyType == typeof(byte)) return static name => byte.TryParse(name, NumberStyles.Integer, NumberFormatInfo.InvariantInfo, out var key) ? key : null;
+			if (keyType == typeof(Guid)) return static name => Guid.TryParse(name, out var key) ? key : null;
+			return null;
 		}
 
 		/// <summary>Converts the key of a legacy key/value pair into a dictionary key</summary>
@@ -3640,6 +3665,8 @@ namespace SnowBank.Data.Json
 
 		private static CrystalJsonTypeBinder CreateBinderForDictionary_AnyKey(Func<object> generator, Type keyType, Type valueType)
 		{
+			var parser = GetFastKeyParser(keyType);
+
 			return (v, t, r) =>
 			{
 				if (v == null || v.IsNull) return null;
@@ -3659,7 +3686,9 @@ namespace SnowBank.Data.Json
 				var instance = (IDictionary) generator();
 				foreach (var item in obj)
 				{
-					instance.Add(ParseDictionaryKey(item.Key, keyType, r), BindDictionaryValue(converter, valueType, item.Value, r));
+					// a name that is not valid goes through the general case, which throws
+					var key = parser?.Invoke(item.Key) ?? ParseDictionaryKey(item.Key, keyType, r);
+					instance.Add(key, BindDictionaryValue(converter, valueType, item.Value, r));
 				}
 
 				return instance;

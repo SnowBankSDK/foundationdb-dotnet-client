@@ -126,6 +126,53 @@ namespace SnowBank.Data.Json.Tests
 			yield return Case(IPAddress.Parse("10.0.0.1"), "\"10.0.0.1\"");
 		}
 
+#if NET8_0_OR_GREATER
+
+		private static IEnumerable<TestCaseData> KeyMakers()
+		{
+			yield return new TestCaseData((Func<int, int>) (static i => i - 500)).SetArgDisplayNames("int");
+			yield return new TestCaseData((Func<int, uint>) (static i => (uint) i)).SetArgDisplayNames("uint");
+			yield return new TestCaseData((Func<int, long>) (static i => i * -10_000_000_000L)).SetArgDisplayNames("long");
+			yield return new TestCaseData((Func<int, ulong>) (static i => (ulong) i)).SetArgDisplayNames("ulong");
+			yield return new TestCaseData((Func<int, short>) (static i => (short) -i)).SetArgDisplayNames("short");
+			yield return new TestCaseData((Func<int, ushort>) (static i => (ushort) i)).SetArgDisplayNames("ushort");
+			yield return new TestCaseData((Func<int, Guid>) (static i => new Guid(i, 0, 0, new byte[8]))).SetArgDisplayNames("Guid");
+		}
+
+		[TestCaseSource(nameof(KeyMakers))]
+		public void Test_The_Key_Of_A_Dictionary_Is_Read_Without_A_Temporary_String<TKey>(Func<int, TKey> makeKey)
+			where TKey : notnull
+		{
+			const int COUNT = 1_000;
+			var value = Enumerable.Range(0, COUNT).ToDictionary(makeKey, static _ => 1);
+			var json = JsonValue.Parse(CrystalJson.Serialize(value));
+			Assert.That(json.Required<Dictionary<TKey, int>>(), Is.EqualTo(value));
+
+			long allocated = Measure(() => json.Required<Dictionary<TKey, int>>());
+			// the same work, with the keys already parsed
+			long expected = Measure(() =>
+			{
+				IDictionary items = new Dictionary<TKey, int>();
+				foreach (var key in value.Keys)
+				{
+					items.Add(key, 1);
+				}
+				return items;
+			});
+			// the reader takes 24 bytes more for each entry, and 48 bytes with a JsonString for the key
+			Assert.That(allocated - expected, Is.LessThan(COUNT * 36));
+
+			static long Measure(Func<object> action)
+			{
+				action();
+				long before = GC.GetAllocatedBytesForCurrentThread();
+				action();
+				return GC.GetAllocatedBytesForCurrentThread() - before;
+			}
+		}
+
+#endif
+
 		[Test]
 		public void Test_The_Largest_Integer_That_Is_Written_Is_Read()
 		{
