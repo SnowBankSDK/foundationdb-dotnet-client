@@ -2983,8 +2983,8 @@ namespace SnowBank.Data.Json
 						{ // a C# `required` member of a non-nullable type, and [DataMember(IsRequired=true)], both need a value here
 							throw CrystalJson.Errors.Parsing_FieldIsNullOrMissing(obj, member.Name, null);
 						}
-						// the parameter's own default value wins over the member's, and both over the type's default
-						arguments[i] = parameter.HasDefaultValue ? GetParameterDefaultValue(parameter) : member.HasDefaultValue ? member.DefaultValue : member.Type.GetDefaultValue();
+						// the declared default of the member wins, since the writers omit it, then the default value of the parameter, then the default of the type
+						arguments[i] = member.HasDefaultValue ? member.DefaultValue : parameter.HasDefaultValue ? GetParameterDefaultValue(parameter) : member.Type.GetDefaultValue();
 						continue;
 					}
 					if (child.IsNull)
@@ -2993,7 +2993,7 @@ namespace SnowBank.Data.Json
 						{
 							throw CrystalJson.Errors.Parsing_FieldIsNullOrMissing(obj, member.Name, null);
 						}
-						arguments[i] = member.Type.GetDefaultValue();
+						arguments[i] = member.HasDefaultValue && member.IsNotNull ? member.DefaultValue : member.Type.GetDefaultValue();
 						continue;
 					}
 					// a binding failure surfaces as the member binder's own JsonBindingException, which names the member

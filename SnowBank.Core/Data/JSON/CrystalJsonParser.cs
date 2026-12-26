@@ -908,7 +908,10 @@ namespace SnowBank.Data.Json
 					{
 						throw CrystalJson.Errors.Parsing_FieldIsNullOrMissing(data, member.Name, null);
 					}
-					//TODO: should we assign a default value if one is specified via [JsonProperty] ?
+					if (member.HasDefaultValue)
+					{ // the writers omit the declared default value of the member
+						member.Setter?.Invoke(instance, member.DefaultValue);
+					}
 					continue;
 				}
 				if (child.IsNull)
@@ -916,6 +919,10 @@ namespace SnowBank.Data.Json
 					if (member.IsRequired && member.IsNotNull)
 					{
 						throw CrystalJson.Errors.Parsing_FieldIsNullOrMissing(data, member.Name, null);
+					}
+					if (member.HasDefaultValue)
+					{ // the initializer of the member could have set another value
+						member.Setter?.Invoke(instance, member.IsNotNull ? member.DefaultValue : null);
 					}
 					continue;
 				}

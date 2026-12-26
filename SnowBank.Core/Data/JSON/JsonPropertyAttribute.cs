@@ -48,7 +48,11 @@ namespace SnowBank.Data.Json
 		public string? PropertyName { get; set; }
 
 		/// <summary>Default value for this property</summary>
-		/// <remarks>If not specified, will use the default value for the member type (null, false, 0, ...)</remarks>
+		/// <remarks>
+		/// <para>If not specified, will use the default value for the member type (null, false, 0, ...)</para>
+		/// <para>A member that is absent from the document is read as this value. An explicit <c>null</c> is read as <c>null</c> when the type of the member is nullable, and as this value otherwise.</para>
+		/// <para>A <c>null</c> in a member of a nullable type is written as an explicit <c>null</c> with the default settings, since the absent member would be read as this value.</para>
+		/// </remarks>
 		public object? DefaultValue { get; set; }
 
 		/// <summary>Defines if this field should be always serialized as strings (true), as integers (false), or according to the runtime json settings (null)</summary>

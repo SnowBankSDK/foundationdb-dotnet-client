@@ -81,6 +81,10 @@ namespace SnowBank.Data.Json
 		/// <summary>Default value for this member (when it is missing)</summary>
 		public object? DefaultValue { get; init; }
 
+		/// <summary>If <see langword="true"/>, a <see langword="null"/> must be written even when the settings omit them</summary>
+		/// <remarks>A member that is absent from the document is read as the declared default, which is not <see langword="null"/>.</remarks>
+		internal bool IsNullAlwaysWritten => this.HasDefaultValue && !this.IsNotNull;
+
 		/// <summary>Func that can return the value of this member in an instance of the containing type</summary>
 		public required Func<object, object?> Getter { get; init; }
 

@@ -1072,7 +1072,7 @@ namespace SnowBank.Data.Json
 				}
 				else if (v == null)
 				{
-					if (!m_discardNulls)
+					if (!m_discardNulls || member.IsNullAlwaysWritten)
 					{
 						obj[FormatName(member.Name)] = JsonNull.Null;
 					}

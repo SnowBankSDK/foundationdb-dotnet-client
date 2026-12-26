@@ -3025,7 +3025,7 @@ namespace SnowBank.Data.Json
 				}
 				else if (discardNulls)
 				{ // ignore null (classes, Nullable<T>, ...)
-					if (child == null) continue;
+					if (child == null && !member.IsNullAlwaysWritten) continue;
 				}
 
 				writer.WriteFieldSeparator();
