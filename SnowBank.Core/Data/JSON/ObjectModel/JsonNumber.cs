@@ -1452,6 +1452,7 @@ namespace SnowBank.Data.Json
 		private const int MaxIntegerLiteralLength = 63;
 
 		/// <summary>Returns the equivalent JSON number, or a JSON string for a value of more than 63 characters, which is over the limit of the parser</summary>
+		/// <exception cref="JsonSerializationException">If the integer has more than 10,000 digits</exception>
 		[Pure]
 		internal static JsonValue FromBigInteger(BigInteger value)
 		{
@@ -1459,6 +1460,7 @@ namespace SnowBank.Data.Json
 			if (value.Sign > 0 && value <= ulong.MaxValue) return Create((ulong) value);
 			if (value >= (BigInteger) decimal.MinValue && value <= (BigInteger) decimal.MaxValue) return Create((decimal) value);
 
+			CrystalJsonDataContract.VerifyBigIntegerSize(value);
 			var literal = value.ToString(CultureInfo.InvariantCulture);
 			return literal.Length <= MaxIntegerLiteralLength
 				? new JsonNumber(new Number((double) value), Kind.Double, literal) // the literal holds all the digits

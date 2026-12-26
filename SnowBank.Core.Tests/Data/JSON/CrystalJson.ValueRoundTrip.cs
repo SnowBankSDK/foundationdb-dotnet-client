@@ -127,17 +127,50 @@ namespace SnowBank.Data.Json.Tests
 		}
 
 		[Test]
-		public void Test_A_Very_Large_Integer_Is_Not_Read()
+		public void Test_The_Largest_Integer_That_Is_Written_Is_Read()
 		{
-			static string Words(int count, uint word) => "{ \"_bits\": [ " + string.Join(", ", Enumerable.Repeat(word, count)) + " ], \"_sign\": 1 }";
+			var compat = CrystalJsonSettings.DataContractCompat;
+			var largest = BigInteger.Pow(10, 10_000) - 1;
 
 			using (Assert.EnterMultipleScope())
 			{
-				Assert.That(CrystalJson.Deserialize<BigInteger>("\"1" + new string('0', 9_999) + "\""), Is.EqualTo(BigInteger.Pow(10, 9_999)));
-				Assert.That(() => CrystalJson.Deserialize<BigInteger>("\"1" + new string('0', 10_000) + "\""), Throws.InstanceOf<JsonBindingException>());
+				foreach (var value in (BigInteger[]) [ largest, -largest ])
+				{
+					Assert.That(CrystalJson.Deserialize<BigInteger>(CrystalJson.Serialize(value)), Is.EqualTo(value));
+					Assert.That(JsonValue.FromValue(value).Required<BigInteger>(), Is.EqualTo(value));
+					Assert.That(CrystalJson.Deserialize<BigInteger>(CrystalJson.Serialize(value, compat)), Is.EqualTo(value));
+					Assert.That(JsonValue.FromValue(value, compat).Required<BigInteger>(), Is.EqualTo(value));
+				}
+
+				foreach (var value in (BigInteger[]) [ largest + 1, -largest - 1 ])
+				{
+					static NUnit.Framework.Constraints.IResolveConstraint TooLarge() => Throws.InstanceOf<JsonSerializationException>().With.Message.Contains("10000 digits");
+					Assert.That(() => CrystalJson.Serialize(value), TooLarge());
+					Assert.That(() => JsonValue.FromValue(value), TooLarge());
+					Assert.That(() => CrystalJson.Serialize(value, compat), TooLarge());
+					Assert.That(() => JsonValue.FromValue(value, compat), TooLarge());
+				}
+			}
+		}
+
+		[Test]
+		public void Test_A_Very_Large_Integer_Is_Not_Read()
+		{
+			static string Words(int count, uint word) => "{ \"_bits\": [ " + string.Join(", ", Enumerable.Repeat(word, count)) + " ], \"_sign\": 1 }";
+			var text = "\"1" + new string('0', 10_000) + "\"";
+
+			using (Assert.EnterMultipleScope())
+			{
+				static NUnit.Framework.Constraints.IResolveConstraint TooLong() => Throws.InstanceOf<JsonBindingException>().With.Message.Contains("10001 digits").And.Message.Contains("10000");
+				Assert.That(() => CrystalJson.Deserialize<BigInteger>(text), TooLong());
+				Assert.That(() => CrystalJson.Deserialize<BigInteger>("\"-" + text.Substring(1)), TooLong());
+				Assert.That(() => JsonValue.Parse(text).As<BigInteger?>(), TooLong());
+				Assert.That(() => CrystalJson.Deserialize<List<BigInteger>>("[ " + text + " ]"), TooLong());
+				Assert.That(() => CrystalJson.Deserialize<Holder<BigInteger>>("{ \"Value\": " + text + " }"), TooLong());
 
 				Assert.That(CrystalJson.Deserialize<BigInteger>(Words(1_039, uint.MaxValue)), Is.EqualTo(BigInteger.Pow(2, 1_039 * 32) - 1));
-				Assert.That(() => CrystalJson.Deserialize<BigInteger>(Words(1_040, 0)), Throws.InstanceOf<JsonBindingException>());
+				Assert.That(() => CrystalJson.Deserialize<BigInteger>(Words(1_040, 0)), Throws.InstanceOf<JsonBindingException>().With.Message.Contains("1040 words"));
+				Assert.That(() => CrystalJson.Deserialize<Holder<BigInteger>>("{ \"Value\": " + Words(1_040, 0) + " }"), Throws.InstanceOf<JsonBindingException>().With.Message.Contains("1040 words"));
 			}
 		}
 

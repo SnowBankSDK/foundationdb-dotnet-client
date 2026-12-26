@@ -1119,6 +1119,10 @@ namespace SnowBank.Data.Json
 					return Bind(nullableType, resolver);
 				}
 			}
+			catch (JsonBindingException)
+			{ // the message already gives the reason
+				throw;
+			}
 			catch (Exception e) when (!e.IsFatalError())
 			{
 				if (e is FormatException) throw new FormatException($"Failed to convert JSON string into {type.GetFriendlyName()}: {e.Message}");

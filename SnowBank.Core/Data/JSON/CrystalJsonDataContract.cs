@@ -268,8 +268,11 @@ namespace SnowBank.Data.Json
 
 		/// <summary>Converts an integer into an object: <c>{ "_bits": null, "_sign": 123 }</c></summary>
 		/// <remarks>A value that does not fit in <c>_sign</c> has its absolute value in <c>_bits</c>, as 32-bit words with the lowest first.</remarks>
+		/// <exception cref="JsonSerializationException">If the integer has more than 10,000 digits</exception>
 		public static JsonObject PackBigInteger(BigInteger value)
 		{
+			VerifyBigIntegerSize(value);
+
 			JsonValue bits = JsonNull.Null;
 			int sign;
 			if (value > int.MinValue && value <= int.MaxValue)
@@ -361,20 +364,31 @@ namespace SnowBank.Data.Json
 				? new Complex(real.ToDouble(), imaginary.ToDouble())
 				: null;
 
-		/// <summary>Maximum number of characters of a <see cref="BigInteger"/> that is read from a text</summary>
+		/// <summary>Maximum number of digits of a <see cref="BigInteger"/>, without its sign</summary>
 		/// <remarks>The time to parse or to format an integer grows faster than its length, and the text can come from an untrusted source.</remarks>
-		private const int MaxBigIntegerTextLength = 10_000;
+		private const int MaxBigIntegerDigits = 10_000;
+
+		/// <summary>Smallest positive integer that has too many digits</summary>
+		private static readonly BigInteger BigIntegerLimit = BigInteger.Pow(10, MaxBigIntegerDigits);
+
+		/// <summary>Throws if an integer is too large to be read back</summary>
+		/// <exception cref="JsonSerializationException">If the integer has more than 10,000 digits</exception>
+		public static void VerifyBigIntegerSize(BigInteger value)
+		{
+			if (BigInteger.Abs(value) >= BigIntegerLimit) throw new JsonSerializationException($"Cannot write an integer of more than {MaxBigIntegerDigits} digits, since it could not be read back.");
+		}
 
 		/// <summary>Maximum number of 32-bit words of a <see cref="BigInteger"/> that is read from an object</summary>
-		/// <remarks>Same magnitude as <see cref="MaxBigIntegerTextLength"/> digits.</remarks>
+		/// <remarks>Same magnitude as <see cref="MaxBigIntegerDigits"/> digits.</remarks>
 		private const int MaxBigIntegerWords = 1_039;
 
 		/// <summary>Reads an integer from its text</summary>
-		/// <exception cref="JsonBindingException">If the text has more than 10,000 characters</exception>
+		/// <exception cref="JsonBindingException">If the integer has more than 10,000 digits</exception>
 		public static BigInteger ParseBigInteger(JsonString value)
 		{
 			var text = value.Value;
-			if (text.Length > MaxBigIntegerTextLength) throw new JsonBindingException($"Cannot read an integer of {text.Length} characters: the maximum is {MaxBigIntegerTextLength}.");
+			int digits = text.Length != 0 && text[0] is ('-' or '+') ? text.Length - 1 : text.Length;
+			if (digits > MaxBigIntegerDigits) throw new JsonBindingException($"Cannot read an integer of {digits} digits: the maximum is {MaxBigIntegerDigits}.", value);
 			return text.Length == 0 ? default : BigInteger.Parse(text, System.Globalization.NumberStyles.Integer, System.Globalization.NumberFormatInfo.InvariantInfo);
 		}
 
@@ -387,7 +401,7 @@ namespace SnowBank.Data.Json
 			int sign = signValue.ToInt32();
 			if (value["_bits"] is not JsonArray words) return new BigInteger(sign);
 
-			if (words.Count > MaxBigIntegerWords) throw new JsonBindingException($"Cannot read an integer of {words.Count} words: the maximum is {MaxBigIntegerWords}.");
+			if (words.Count > MaxBigIntegerWords) throw new JsonBindingException($"Cannot read an integer of {words.Count} words: the maximum is {MaxBigIntegerWords}.", value);
 
 			var bytes = new byte[(words.Count * 4) + 1]; // little-endian, and the last byte stays at 0 for a positive value
 			for (int i = 0; i < words.Count; i++)
