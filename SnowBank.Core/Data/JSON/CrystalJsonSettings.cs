@@ -341,7 +341,7 @@ namespace SnowBank.Data.Json
 		/// <para>By default, all Value Types will be serialized, and only Ref Types or <see cref="Nullable{T}"/> are omitted (unless <see cref="ShowNullMembers"/> is set)</para>
 		/// <para>A member with a declared default value (<see cref="JsonPropertyAttribute.DefaultValue"/>) is only omitted when it is equal to this value: <see langword="null"/>, <see langword="0"/> or <see langword="false"/> are then written. The same rule applies to a member set by a constructor parameter with a default value.</para>
 		/// <para>A <c>required</c> member is always written.</para>
-		/// <para>The value of a member initializer (<c>public int Size { get; set; } = 3;</c>) is unknown to the serializer: a <see langword="0"/> is omitted, and the member is then read as <see langword="3"/>. Declare the value with <see cref="JsonPropertyAttribute.DefaultValue"/> to prevent this.</para>
+		/// <para>The value of a member initializer (<c>public int Size { get; set; } = 3;</c>) is unknown to the serializer: a <see langword="0"/> is omitted, and the member is then read as <see langword="3"/> without a generated converter. Declare the value with <see cref="JsonPropertyAttribute.DefaultValue"/> to prevent this.</para>
 		/// </remarks>
 		public bool HideDefaultValues
 		{

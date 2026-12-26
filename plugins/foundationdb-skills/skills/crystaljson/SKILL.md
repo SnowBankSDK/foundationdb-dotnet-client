@@ -664,7 +664,8 @@ type-level converter wins over the duck-typed `JsonSerialize`/`JsonPack` methods
 | `CJSON0025` | warning | *(7.4.5+)* no `ReadOnly`/`Writable` proxy for a type that decides its own format (IJson* interfaces or a container hook): the generator cannot describe a shape it does not produce. The converter itself is unaffected |
 | `CJSON0026` | error | *(7.4.5+)* a registration resolves to a static class, usually an unqualified `typeof(X)` inside a container whose scope shadows the type name; the message names the qualification fix |
 | `CJSON0027` | error | *(7.4.6+)* the type has no parameterless constructor, and no constructor whose every parameter matches a serialized member; mark the constructor to use with `[JsonConstructor]` (section 9, *Lifecycle*) |
-| `CJSON0031` | warning | *(7.4.8+)* two types have the same generated name: the second one has no generated converter and is serialized at runtime, without the naming policy of the container. Rename one, or register it in another container |
+| `CJSON0031` | warning | *(7.4.8+)* two member types have the same generated name: the second one has no generated converter and is serialized at runtime, without the naming policy of the container. Rename one, or register it in another container |
+| `CJSON0032` | error | *(7.4.8+)* the `DefaultValue` of a `[JsonProperty]` cannot be converted to the type of the member (`"nope"` on a `Guid`). The reflection path throws when the contract is built |
 
 ---
 
@@ -881,7 +882,12 @@ with exactly `Key` and `Value`)*. To **emit** either legacy shape, opt in with `
 and explicit-null fields are skipped, so ctor-initialised state survives. A member with a declared default
 (`[JsonProperty(DefaultValue = 7)]`) is the exception: a missing field reads as 7, and an explicit null reads as `null`
 in an `int?` and as 7 in an `int`. A null in this `int?` is written as an explicit `null` with the default settings.
-Setting it to null through a writable proxy removes the field, which then reads as 7. A type with **no parameterless constructor**
+Setting it to null through a writable proxy removes the field, which then reads as 7. The declared value is converted to
+the type of the member (`"Green"` for an enum, an array for a `List<T>`), and each object gets its own copy of a collection.
+With `WithoutDefaultValues()`, a `required` member is always written, and a constructor parameter with a default
+(`int Size = 3`) is only omitted when it equals 3. The writers cannot see a member initializer: with
+`public int Size { get; set; } = 3`, a 0 is omitted, and then reads as 3 on the reflection path. A generated converter reads
+a missing `Size` as 0, whatever the initializer. Declare the default with the attribute to get the same result on both paths. A type with **no parameterless constructor**
 (a positional record, a class whose constructors all take parameters) is built through a constructor instead
 *(7.4.6+, both paths)*: the one marked `[JsonConstructor]` (System.Text.Json's attribute, matched by name), else the
 single public constructor whose every parameter matches a serialized member by name (case-insensitive) and type. A

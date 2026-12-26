@@ -72,7 +72,8 @@ the reflection path and the generated path.
 | Attribute | Effect |
 |---|---|
 | `[JsonProperty("name")]` | renames the member on the output |
-| `[JsonProperty(DefaultValue = ...)]` | declares the member's default: a missing member reads as this value, and `WithoutDefaultValues()` or the `WhenWritingDefault` ignore condition omit it. A `null` in a nullable member is always written as an explicit `null`, except with `WhenWritingNull` |
+| `[JsonProperty(DefaultValue = ...)]` | declares the member's default: a missing member reads as this value, and `WithoutDefaultValues()` or the `WhenWritingDefault` ignore condition omit it. A `null` in a nullable member is always written as an explicit `null`, except with `WhenWritingNull`. The value is converted once to the type of the member (`"Green"` for an enum, `"2024-01-02"` for a date, a number of seconds for a `TimeSpan`, an array for a collection), and each object gets its own copy of a collection. A value that cannot be converted is `CJSON0032` in a generated container, and an exception on the reflection path |
+| `= value` (member initializer) | on the reflection path, the value of a missing member. A generated converter reads a missing member as `default(T)`. The writers cannot see the initializer: with `WithoutDefaultValues()`, a member equal to `default(T)` is omitted, and the reflection path then reads it as the initializer. Declare the value with `[JsonProperty(DefaultValue = ...)]` to get the same result on both paths |
 | `[JsonProperty(EnumFormat = JsonEnumFormat.Number)]` | writes this enum as its number instead of its name |
 | `[JsonProperty(NumberFormat = JsonNumberFormat.String)]` | writes this number as a string (`"12345678901234567"`), which protects 64-bit values from JavaScript precision loss |
 | `[JsonBooleanLiterals(whenFalse, whenTrue)]` | custom literals for a boolean; a `null` false literal omits the member when false. Arguments are a string, a bool, or a number |
@@ -188,7 +189,8 @@ same message when it builds the type's contract. The
 | `CJSON0019` | Warning | a `[CrystalSerializable]` registration of a type CrystalJson already serializes natively | remove the registration |
 | `CJSON0022` | Error | `[DataMember]` on an explicit interface implementation: it belongs to the contract, and generated code cannot declare an accessor for a qualified member name | promote it to a normal member, or move the contract onto its own DTO |
 | `CJSON0027` | Error | a type with no parameterless constructor whose constructor cannot be chosen: two public constructors match the members and none carries `[JsonConstructor]`, `[JsonConstructor]` is on two of them, or a constructor parameter matches no serialized member | mark one constructor with `[JsonConstructor]`, or align the parameter name with a member |
-| `CJSON0031` | Warning | two referenced types have the same generated name, for example `Order.Line` and `Invoice.Line`: the second type gets no generated converter, and the runtime serializer writes it without the naming policy of the container | rename one of the types, or register the second one in another container |
+| `CJSON0031` | Warning | two member types have the same generated name, for example `Order.Line` and `Invoice.Line`: the second type gets no generated converter, and the runtime serializer writes it without the naming policy of the container | rename one of the types, or register the second one in another container |
+| `CJSON0032` | Error | the `DefaultValue` of a `[JsonProperty]` cannot be converted to the type of the member, for example `"nope"` on a `Guid` | use a value that the type can read |
 
 The self-serializable diagnostics (`CJSON0004` to `CJSON0007`, `CJSON0020`, `CJSON0021`) and the XML
 generator codes (`CRYS####`, `CXML####`) are covered in the
