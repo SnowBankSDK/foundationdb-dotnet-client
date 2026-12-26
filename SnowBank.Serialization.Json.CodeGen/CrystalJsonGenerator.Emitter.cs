@@ -200,20 +200,41 @@ namespace SnowBank.Serialization.Json.CodeGen
 			/// <summary>Returns the member as the generated readers see it</summary>
 			/// <remarks>
 			/// <para>`required` constrains the C# initializer, not the document: a missing field and an explicit null both read as <c>null</c> for a member of a nullable type.</para>
-			/// <para>An explicit null reads as <c>null</c> for a member of a nullable type, whatever its default value: <see cref="WithDefaultWhenMissing"/> adds the test for a missing field.</para>
+			/// <para>An explicit null reads as <c>null</c> for a member of a nullable type, and as the default of the type when the writers use <c>null</c> for it, whatever the default value of the member: <see cref="WithDefaultWhenMissing"/> adds the test for a missing field.</para>
 			/// </remarks>
 			private static CrystalJsonMemberMetadata ForReading(CrystalJsonMemberMetadata member)
-				=> member.IsNotNull ? member : member with { IsRequired = false, DefaultLiteral = HasDefaultWhenMissing(member) ? "null" : member.DefaultLiteral };
+				=> member.IsNotNull
+					? HasDefaultWhenMissing(member) ? member with { DefaultLiteral = "default" } : member
+					: member with { IsRequired = false, DefaultLiteral = HasDefaultWhenMissing(member) ? "null" : member.DefaultLiteral };
 
-			/// <summary>Tests if a missing field reads as another value than an explicit null</summary>
-			private static bool HasDefaultWhenMissing(CrystalJsonMemberMetadata member) => !member.IsNotNull && member.DefaultLiteral is not ("null" or "default");
+			/// <summary>Tests if a missing field reads as another value than an explicit null, or than the text that the writers use for the default of the type</summary>
+			private static bool HasDefaultWhenMissing(CrystalJsonMemberMetadata member)
+				=> member.IsNotNull
+					? member.HasNonZeroDefault && !member.IsRequired && (IsDefaultWrittenAsNull(member.Type) || IsDefaultWrittenAsEmpty(member.Type))
+					: member.DefaultLiteral is not ("null" or "default");
+
+			/// <summary>Tests if the default value of a type is written as <c>null</c></summary>
+			private static bool IsDefaultWrittenAsNull(TypeMetadata type)
+				=> type.SpecialType == SpecialType.System_Char
+				|| (type.NameSpace, type.Name) is ("System", "Guid") or ("System", "Slice" or "Uuid128" or "Uuid96" or "Uuid80" or "Uuid64") or ("SnowBank.Data", "Slice" or "Uuid128" or "Uuid96" or "Uuid80" or "Uuid64");
+
+			/// <summary>Tests if the default value of a type is written as an empty string</summary>
+			private static bool IsDefaultWrittenAsEmpty(TypeMetadata type)
+				=> (type.NameSpace, type.Name) is ("System", "DateTime" or "DateTimeOffset" or "DateOnly") or ("NodaTime", "Instant") or ("SnowBank.Data.Json", "JsonPath" or "JsonPathSegment");
+
+			/// <summary>Tests if a member is written when it is equal to its default value, even if the settings omit the default values</summary>
+			/// <remarks>A document without a required member cannot be read.</remarks>
+			private static bool IsDefaultAlwaysWritten(CrystalJsonMemberMetadata member)
+				=> member.IsRequiredPresence || (member.IsRequired && member.IsNotNull && (member.HasNonZeroDefault || member.Type.IsValueType()));
 
 			/// <summary>Returns the expression that reads a member, with its default value when the field is missing</summary>
 			/// <param name="member">Member, before the call to <see cref="ForReading"/></param>
 			/// <param name="getterExpr">Expression that reads the field</param>
-			/// <param name="containsExpr">Expression that tests if the field is present</param>
-			private static string WithDefaultWhenMissing(CrystalJsonMemberMetadata member, string getterExpr, string containsExpr)
-				=> HasDefaultWhenMissing(member) ? $"({containsExpr} ? {getterExpr} : {member.DefaultLiteral})" : getterExpr;
+			/// <param name="valueExpr">Expression that returns the JSON value of the field</param>
+			private static string WithDefaultWhenMissing(CrystalJsonMemberMetadata member, string getterExpr, string valueExpr)
+				=> !HasDefaultWhenMissing(member) ? getterExpr
+				: member.IsNotNull && IsDefaultWrittenAsEmpty(member.Type) ? $"({valueExpr} is not {KnownTypeSymbols.JsonNullFullName} ? {getterExpr} : {member.DefaultLiteral})!"
+				: $"({valueExpr} != (object) {KnownTypeSymbols.JsonNullFullName}.Missing ? {getterExpr} : {member.DefaultLiteral})!"; // the names of the types omit the annotations of their type arguments
 
 			/// <summary>Returns the member's default-value literal, ready to embed in a value position of the generated code</summary>
 			/// <remarks>The generated files force <c>#nullable enable</c> on themselves while the member's declared type may be non-nullable or oblivious, so a bare <c>null</c> default must be null-forgiving (<c>null!</c>): the <c>[NotNullIfNotNull]</c> contract on the <c>Get(name, defaultValue)</c> family then keeps the returned flow-state aligned with the declared member type.</remarks>
@@ -1328,8 +1349,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 							}
 
 							sb.InheritDoc(CSharpCodeBuilder.EscapeCref(typeFullName, member.MemberName));
-							// ContainsKey(..) of this proxy returns false for an explicit null
-							getterExpr = WithDefaultWhenMissing(declared, getterExpr, $"m_value[{GetTargetPropertyNameRef(typeDef, member)}].ToJsonValue() != (object) {KnownTypeSymbols.JsonNullFullName}.Missing");
+							if (proxyType == member.Type.FullyQualifiedNameAnnotated) getterExpr = WithDefaultWhenMissing(declared, getterExpr, $"m_value[{GetTargetPropertyNameRef(typeDef, member)}].ToJsonValue()");
 							sb.AppendLine($"public {proxyType} {member.MemberName} => {getterExpr};");
 							sb.NewLine();
 
@@ -1745,7 +1765,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 							if (attributeExpr != null) sb.AppendLine(attributeExpr);
 							sb.AppendLine($"public {proxyType} {member.MemberName}");
 							sb.EnterBlock();
-							getterExpr = WithDefaultWhenMissing(declared, getterExpr, $"m_value.ContainsKey({GetTargetPropertyNameRef(typeDef, member)})");
+							if (proxyType == member.Type.FullyQualifiedNameAnnotated) getterExpr = WithDefaultWhenMissing(declared, getterExpr, $"m_value.GetValue({GetTargetPropertyNameRef(typeDef, member)})");
 							sb.AppendLine($"get => {getterExpr};");
 							sb.AppendLine($"set => {setterExpr};");
 							sb.LeaveBlock();
@@ -2275,12 +2295,12 @@ namespace SnowBank.Serialization.Json.CodeGen
 						string tag;
 						if (member.Type.IsValueType())
 						{ // struct that _could_ be null
-							valueExpr = $"value is not null ? ({member.Type.FullyQualifiedName}) value : {GetForgivingDefaultLiteral(ForReading(member))}";
+							valueExpr = $"(value is not null ? ({member.Type.FullyQualifiedName}) value : {GetForgivingDefaultLiteral(ForReading(member))})!"; // the name of the type omits the annotations of its type arguments
 							tag = "value-type";
 						}
 						else if (member.HasNonZeroDefault)
 						{ // a ref type _could_ be null, but the setter does not allow it...
-							valueExpr = $"value is not null ? ({member.Type.FullyQualifiedName}) value : {GetForgivingDefaultLiteral(ForReading(member))}";
+							valueExpr = $"(value is not null ? ({member.Type.FullyQualifiedName}) value : {GetForgivingDefaultLiteral(ForReading(member))})!"; // the name of the type omits the annotations of its type arguments
 							tag = "has-default-value";
 						}
 						else if (member.IsNotNull && member.Type.IsString())
@@ -2290,7 +2310,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 						}
 						else if (member.IsNotNull && member.Type.IsEnumerable(out _))
 						{ // not-null collection type without a default value, we will inject a default empty collection
-							valueExpr = $"value is not null ? ({member.Type.FullyQualifiedName}) value : {GetEmptyCollectionExpr(member.Type)}";
+							valueExpr = $"(value is not null ? ({member.Type.FullyQualifiedName}) value : {GetEmptyCollectionExpr(member.Type)})!";
 							tag = "not-null-collection";
 						}
 						else
@@ -2523,11 +2543,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				foreach (var declared in typeDef.Members)
 				{
 					var member = declared;
-					if (constructorBound.TryGetValue(member.MemberName, out var parameter))
-					{ // a missing field reads as the declared default of the member, since the writers omit it, then as the default value of the parameter
-						if (parameter.DefaultLiteral is not null && !member.HasNonZeroDefault) member = member with { DefaultLiteral = parameter.DefaultLiteral };
-					}
-					else if (member.IsReadOnly)
+					if (member.IsReadOnly && !constructorBound.ContainsKey(member.MemberName))
 					{ // get-only property (or readonly field): serialization-only, matching DataContract POCO semantics.
 					  // It cannot be assigned in an object initializer (CS0200/CS0191), and its value is recomputed by the type, so skip it on deserialization.
 						continue;
@@ -2775,7 +2791,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					var (member, expr) = this.UnpackBindings[i];
 					if (defaultsWhenMissing.TryGetValue(member.MemberName, out var withDefault))
 					{
-						this.UnpackBindings[i] = (member, WithDefaultWhenMissing(withDefault, expr, $"obj.ContainsKey({GetLocalPropertyNameRef(member)})"));
+						this.UnpackBindings[i] = (member, WithDefaultWhenMissing(withDefault, expr, $"obj[{GetLocalPropertyNameRef(member)}]"));
 					}
 				}
 
@@ -3240,6 +3256,21 @@ namespace SnowBank.Serialization.Json.CodeGen
 						sb.AppendLine($"obj.Add({GetLocalPropertyNameRef(member)}, {packerExpr});");
 						sb.LeaveBlock();
 					}
+					else if (IsDefaultAlwaysWritten(member) && (member.IsNotNull || member.HasNonZeroDefault))
+					{ // a document without this member cannot be read
+						sb.AppendLine($"obj.Add({GetLocalPropertyNameRef(member)}, {packerExpr});");
+					}
+					else if (IsDefaultAlwaysWritten(member))
+					{ // a document without this member cannot be read
+						sb.AppendLine("if (settings is { HideDefaultValues: true })");
+						sb.EnterBlock();
+						sb.AppendLine($"obj.Add({GetLocalPropertyNameRef(member)}, {packerExpr});");
+						sb.LeaveBlock();
+						sb.AppendLine("else");
+						sb.EnterBlock();
+						sb.AppendLine($"{KnownTypeSymbols.JsonSerializerExtensionsFullName}.AddMember(obj, {GetLocalPropertyNameRef(member)}, {packerExpr}, settings);");
+						sb.LeaveBlock();
+					}
 					else if (member.IsNotNull || member.HasNonZeroDefault)
 					{ // a null is written when it is not the default of the member, since a missing field reads as that default
 						sb.AppendLine($"if (settings is not {{ HideDefaultValues: true }} || {GetIsNotDefaultExpr(member, getterExpr)})");
@@ -3668,30 +3699,30 @@ namespace SnowBank.Serialization.Json.CodeGen
 					{ // for primitive types, we should have a fast direct implementation
 						if (concreteType.IsArray())
 						{
-							return $"/* fast-pack-array */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.PackArray({getterExpr}, settings, resolver)";
+							return $"/* fast-pack-array */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.PackArray({getterExpr}!, settings, resolver)";
 						}
 						if (concreteType.IsList())
 						{
-							return $"/* fast-pack-list */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.PackList({getterExpr}, settings, resolver)";
+							return $"/* fast-pack-list */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.PackList({getterExpr}!, settings, resolver)";
 						}
 						if (!concreteType.IsValueType())
 						{
-							return $"/* fast-pack-enumerable */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.PackEnumerable({getterExpr}, settings, resolver)";
+							return $"/* fast-pack-enumerable */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.PackEnumerable({getterExpr}!, settings, resolver)";
 						}
 					}
 					else
 					{ // otherwise, use runtime serialization
 						if (concreteType.IsArray())
 						{
-							return $"/* fallback-pack-array */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.PackArray({getterExpr}, settings, resolver)";
+							return $"/* fallback-pack-array */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.PackArray({getterExpr}!, settings, resolver)";
 						}
 						if (concreteType.IsList())
 						{
-							return $"/* fallback-pack-list */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.PackList({getterExpr}, settings, resolver)";
+							return $"/* fallback-pack-list */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.PackList({getterExpr}!, settings, resolver)";
 						}
 						if (!concreteType.IsValueType())
 						{
-							return $"/* fallback-pack-enumerable */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.PackEnumerable({getterExpr}, settings, resolver)";
+							return $"/* fallback-pack-enumerable */ {KnownTypeSymbols.JsonSerializerExtensionsFullName}.PackEnumerable({getterExpr}!, settings, resolver)";
 						}
 					}
 				}
@@ -4105,6 +4136,24 @@ namespace SnowBank.Serialization.Json.CodeGen
 					}
 				}
 
+				if (IsDefaultAlwaysWritten(member))
+				{ // a document without this member cannot be read
+					if (member.HasNonZeroDefault && !member.IsNotNull)
+					{
+						this.WriteMemberAlways(sb, member, propertyName, getterExpr);
+						return;
+					}
+					sb.AppendLine("if (!writer.DiscardDefaults)");
+					sb.EnterBlock();
+					this.WriteMemberSerializerCore(sb, member, propertyName, getterExpr);
+					sb.LeaveBlock();
+					sb.AppendLine("else");
+					sb.EnterBlock();
+					this.WriteMemberAlways(sb, member, propertyName, getterExpr);
+					sb.LeaveBlock();
+					return;
+				}
+
 				if (member.HasNonZeroDefault && !member.IsNotNull)
 				{ // a null is always written, since a missing field reads as the default of the member
 					sb.AppendLine($"if (!writer.DiscardDefaults || {GetIsNotDefaultExpr(member, getterExpr)})");
@@ -4192,7 +4241,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					return;
 				}
 				// note: goes through the runtime visitor (correctness over speed: such a member is rare)
-				sb.AppendLine($"{KnownTypeSymbols.CrystalJsonVisitorFullName}.VisitValue<{member.Type.FullyQualifiedNameAnnotated}>({getterExpr}, writer);");
+				sb.AppendLine($"{KnownTypeSymbols.CrystalJsonVisitorFullName}.VisitValue<{member.Type.FullyQualifiedNameAnnotated}>({getterExpr}!, writer);");
 			}
 
 			private void WriteMemberSerializerCore(CSharpCodeBuilder sb, CrystalJsonMemberMetadata member, string propertyName, string getterExpr)
@@ -4298,7 +4347,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 						return;
 					}
 
-					sb.AppendLine($"writer.WriteFieldArray({propertyName}, {getterExpr}); // enumerable-fallback");
+					sb.AppendLine($"writer.WriteFieldArray({propertyName}, {getterExpr}!); // enumerable-fallback");
 					return;
 				}
 

@@ -28,6 +28,7 @@
 namespace SnowBank.Serialization.Json.CodeGen.Tests
 {
 	using System.Collections.ObjectModel;
+	using System.Reflection;
 	using System.ComponentModel.DataAnnotations;
 	using System.Globalization;
 	using System.Net;
@@ -1072,13 +1073,28 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 						Assert.That(actual.OriginalName, Is.EqualTo(expected.OriginalName), name);
 						Assert.That(actual.EncodedName.Value, Is.EqualTo(expected.EncodedName.Value), name);
 						Assert.That(actual.NullableOfType, Is.EqualTo(expected.NullableOfType), name);
-						Assert.That(actual.DefaultValue, Is.EqualTo(expected.DefaultValue), name);
+						// the default value of a constructor parameter is the default value of the generated member
+						var defaultValue = expected.DefaultValue;
+						var defaultFlag = expected.Flags & CrystalJsonMemberFlags.NonZeroDefault;
+						if (defaultFlag == 0 && GetParameterDefaultValue(type, expected.OriginalName) is { } parameterDefault)
+						{
+							defaultValue = expected.NullableOfType is { IsEnum: true } enumType ? Enum.ToObject(enumType, parameterDefault) : parameterDefault;
+							defaultFlag = CrystalJsonMemberFlags.NonZeroDefault;
+						}
+						Assert.That(actual.DefaultValue, Is.EqualTo(defaultValue), name);
 						// the generated converter calls the constructor itself, and does not need to flag its members
 						const CrystalJsonMemberFlags IGNORED = CrystalJsonMemberFlags.SourceGenerated | CrystalJsonMemberFlags.ConstructorBound;
-						Assert.That(actual.Flags & ~IGNORED, Is.EqualTo(expected.Flags & ~IGNORED), name);
+						Assert.That(actual.Flags & ~IGNORED, Is.EqualTo((expected.Flags & ~IGNORED) | defaultFlag), name);
 						Assert.That(actual.Setter is null, Is.EqualTo(actual.IsReadOnly || actual.IsInitOnly), $"setter of {name}");
 					}
 				}
+			}
+
+			static object? GetParameterDefaultValue(Type type, string name)
+			{
+				if (type.IsValueType || type.GetConstructor(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null) is not null) return null;
+				var parameter = type.GetConstructors().SelectMany(static c => c.GetParameters()).FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+				return parameter is { HasDefaultValue: true } ? parameter.DefaultValue : null;
 			}
 		}
 

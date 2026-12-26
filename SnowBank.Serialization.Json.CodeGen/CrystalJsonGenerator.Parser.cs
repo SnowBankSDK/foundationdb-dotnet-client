@@ -41,7 +41,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 	{
 
 		/// <summary>Parses the symbols from the compilation, in order to extract metadata for the serialization of application types</summary>
-		internal sealed class Parser
+		internal sealed partial class Parser
 		{
 
 			/// <summary>Member names of the generated self-mode scope: a referenced type with one of these names would collide with the generated members inside the scope</summary>
@@ -1321,6 +1321,12 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 				bool defersUnpack = !ignoreCustom && typeMetadata.IsJsonDeserializable();
 				var (constructorParameters, cannotConstruct) = ResolveBindingConstructor(type, members, memberSymbols, unpackIsDelegated: defersUnpack || hooks.Unpack || isUnion);
+				foreach (var parameter in constructorParameters)
+				{ // a missing field reads as the declared default of the member, then as the default value of the parameter
+					if (parameter.DefaultLiteral is null or "default") continue;
+					int index = members.FindIndex(m => m.MemberName == parameter.MemberName);
+					if (!members[index].HasNonZeroDefault) members[index] = members[index] with { DefaultLiteral = parameter.DefaultLiteral, HasNonZeroDefault = true };
+				}
 
 				var metadata = new CrystalJsonTypeMetadata
 				{
@@ -1493,7 +1499,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 			}
 
 			/// <summary>C# literal of a parameter's explicit default value, or <see langword="null"/> when it has none</summary>
-			/// <remarks>A <c>float</c> or <c>decimal</c> default is cast, because the boxed value formats without a suffix (<c>1.5</c> is a <c>double</c> literal); an enum default is its underlying integer, cast to the enum. Every other primitive converts implicitly from its literal.</remarks>
+			/// <remarks>An enum default is its underlying integer, cast to the enum.</remarks>
 			private static string? GetParameterDefaultLiteral(IParameterSymbol parameter)
 			{
 				if (!parameter.HasExplicitDefaultValue) return null;
@@ -1505,10 +1511,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					case bool b: return CSharpCodeBuilder.Constant(b);
 					case char c: return CSharpCodeBuilder.Constant(c);
 				}
-				string? literal = SymbolDisplay.FormatPrimitive(value, quoteStrings: true, useHexadecimalNumbers: false);
-				var underlying = parameter.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T, TypeArguments.Length: 1 } nullable ? nullable.TypeArguments[0] : parameter.Type;
-				bool needsCast = underlying.TypeKind == TypeKind.Enum || underlying.SpecialType is SpecialType.System_Single or SpecialType.System_Decimal;
-				return needsCast ? $"({underlying.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}) {literal}" : literal;
+				return GetNumberExpr(value, GetUnderlyingValueType(parameter.Type));
 			}
 
 			/// <summary>Reports <c>CJSON0027</c> on a type the generated <c>Unpack</c> cannot construct</summary>
@@ -3631,8 +3634,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				bool nativeConverterIsNullableForm = false;
 				INamedTypeSymbol? nativeConverterSymbol = null;
 
-				string defaultLiteral = GetDefaultLiteral(type);
-				bool hasNonZeroDefault = false;
+				TypedConstant? declaredDefault = null;
 
 				foreach (var attribute in memberAttributes)
 				{
@@ -3691,8 +3693,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 								}
 								else if (kv.Key == "DefaultValue" && !kv.Value.IsNull)
 								{
-									hasNonZeroDefault = true; // BUGBUG: detect if value is still the default for this type??
-									defaultLiteral = type.IsString() ? kv.Value.ToCSharpString() : $"({type.FullyQualifiedName}) ({kv.Value.ToCSharpString()})"; // "DefaultValue = 7" is an int, whatever the type of the member
+									declaredDefault = kv.Value;
 								}
 								else if (kv.Key == "EnumFormat" && kv.Value.Value is int ef)
 								{ // JsonEnumFormat: 0 = Inherits, 1 = Number, 2 = String
@@ -3987,6 +3988,26 @@ namespace SnowBank.Serialization.Json.CodeGen
 					customConverterHasPacker = nativeConverterHasPacker;
 					customConverterHasDeserializer = nativeConverterHasDeserializer;
 					customConverterIsNullableForm = nativeConverterIsNullableForm;
+				}
+
+				string defaultLiteral = GetDefaultLiteral(type);
+				bool hasNonZeroDefault = false;
+				if (declaredDefault is { Kind: not TypedConstantKind.Error } declared)
+				{ // "DefaultValue = 7" is an int, whatever the type of the member
+					string? converted = null;
+					if (customConverterType is null || customConverterHasDeserializer)
+					{
+						converted = ConvertDefaultValue(declared, typeSymbol, customConverterType is null ? null : $"((global::SnowBank.Data.Json.IJsonDeserializer<{GetTypeName(customConverterIsNullableForm ? typeSymbol : GetUnderlyingValueType(typeSymbol))}>) new {customConverterType}({customConverterArgs}))");
+					}
+					if (converted is not null)
+					{
+						defaultLiteral = converted;
+						hasNonZeroDefault = true;
+					}
+					else
+					{
+						ReportInvalidDefaultValue(member, typeSymbol, declared);
+					}
 				}
 
 				// reported here, past every exclusion above: an ignored member never reaches this point, and the
