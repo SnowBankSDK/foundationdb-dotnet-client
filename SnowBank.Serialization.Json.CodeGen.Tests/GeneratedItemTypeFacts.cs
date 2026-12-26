@@ -278,6 +278,32 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 	[CrystalSerializable(typeof(ItemLegacyCollections))]
 	public static partial class ItemBytesCompatConverters;
 
+	[System.Text.Json.Serialization.JsonPolymorphic]
+	[System.Text.Json.Serialization.JsonDerivedType(typeof(ItemCircle), "circle")]
+	[System.Text.Json.Serialization.JsonDerivedType(typeof(ItemRing), "ring")]
+	public abstract record ItemShape;
+
+	public record ItemCircle : ItemShape
+	{
+		public int Radius { get; init; }
+	}
+
+	public sealed record ItemRing : ItemCircle
+	{
+		public int Width { get; init; }
+	}
+
+	public sealed record ItemCircles
+	{
+		public List<ItemCircle>? Items { get; init; }
+		public List<List<ItemCircle>>? Groups { get; init; }
+	}
+
+	[CrystalJsonConverter]
+	[CrystalSerializable(typeof(ItemShape))]
+	[CrystalSerializable(typeof(ItemCircles))]
+	public static partial class ItemShapeConverters;
+
 	#endregion
 
 	/// <summary>Generated converters for the items, keys and values of collections: same output as the runtime serializer, and the names follow the policy of the container at any depth</summary>
@@ -710,6 +736,166 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			Assert.That(containers["Converters"].IncludedTypes.Select(static t => t.Name), Is.EquivalentTo(new[] { "Root", "Good", "Better", "Shared" }));
 		}
 
+		/// <summary>Pairs of a member with an item type, and of an unrelated member that uses the same types in another position</summary>
+		[Test]
+		public void Test_A_Derived_Type_Can_Have_Derived_Types()
+		{
+			var circle = new ItemCircle { Radius = 1 };
+			var ring = new ItemRing { Radius = 1, Width = 2 };
+
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(ItemShapeConverters.ItemCircle.Deserialize(ItemShapeConverters.ItemCircle.ToJsonText(circle)), Is.EqualTo(circle));
+				Assert.That(ItemShapeConverters.ItemCircle.Deserialize(ItemShapeConverters.ItemCircle.ToJsonText(ring)), Is.EqualTo(ring));
+				Assert.That(ItemShapeConverters.ItemShape.Deserialize(ItemShapeConverters.ItemShape.ToJsonText(circle)), Is.EqualTo(circle));
+				Assert.That(() => ItemShapeConverters.ItemCircle.Deserialize("{ \"$type\": \"square\" }"), Throws.InstanceOf<JsonBindingException>());
+
+				var circles = new ItemCircles { Items = [ circle, ring ], Groups = [ [ ring, circle ] ] };
+				var expected = JsonValue.Parse(CrystalJson.Serialize(circles));
+				Assert.That(JsonValue.Parse(ItemShapeConverters.ItemCircles.ToJsonText(circles)), Is.EqualTo(expected));
+				Assert.That(ItemShapeConverters.ItemCircles.Pack(circles), Is.EqualTo(expected));
+				var again = ItemShapeConverters.ItemCircles.Deserialize(expected.ToJsonText());
+				Assert.That(again.Items, Is.EqualTo(circles.Items));
+				Assert.That(again.Groups, Is.EqualTo(circles.Groups));
+			}
+		}
+
+		private static IEnumerable<TestCaseData> UnrelatedMembers()
+		{
+			const string KEYWORD = "public class Kw { public int @class { get; set; } } public class Wrapper<T> { public T? Value { get; set; } public int ExtraNum { get; set; } } ";
+			yield return Case("item excluded first", KEYWORD, "List<Wrapper<Kw>>", "List<List<Kw>>");
+			yield return Case("item excluded first in a dictionary", KEYWORD, "IReadOnlyDictionary<string, Wrapper<Kw>>", "Kw[][]");
+			yield return Case("item excluded with its owner", KEYWORD + "public class Owner { public List<List<Kw>>? A { get; set; } public Kw? B { get; set; } } ", "List<Wrapper<Kw>>", "List<List<Owner>>");
+
+			const string INTERNAL = "public class X { public int Num { get; set; } internal int Other { get; set; } } public class Host { public class Inner { public int Num { get; set; } internal int Other { get; set; } } } ";
+			yield return Case("type with a warning as a member", INTERNAL, "List<List<X>>", "X", "CJSON0012");
+			yield return Case("type with a warning as an item", INTERNAL, "Dictionary<string, X[]>[]", "List<X>", "CJSON0012");
+			yield return Case("nested type with a warning", INTERNAL, "List<Host.Inner>", "Host.Inner", "CJSON0012");
+
+			const string HOSTS = "public class A { public class Item { public int Num { get; set; } } } public class B { public class Item { public int Num { get; set; } } } ";
+			yield return Case("same name as another item", HOSTS, "List<B.Item>", "List<A.Item>");
+			yield return Case("same name as a member", HOSTS, "List<B.Item>", "A.Item");
+			yield return Case("same name in its owner", HOSTS + "public class Owner { public A.Item? First { get; set; } public int Num { get; set; } } ", "List<List<B.Item>>", "List<List<Owner>>");
+
+			const string SHAPES = "[System.Text.Json.Serialization.JsonPolymorphic] [System.Text.Json.Serialization.JsonDerivedType(typeof(Circle), \"circle\")] public abstract class Shape { public int Num { get; set; } } public class Circle : Shape { public int Radius { get; set; } } ";
+			yield return Case("derived type", SHAPES, "List<List<Circle>>", "List<List<Shape>>");
+
+			static TestCaseData Case(string name, string types, string member, string unrelated, string? diagnostic = null) => new TestCaseData(types, member, unrelated, diagnostic).SetArgDisplayNames(name);
+		}
+
+		[TestCaseSource(nameof(UnrelatedMembers))]
+		public void Test_The_Format_Of_An_Item_Does_Not_Depend_On_The_Other_Members(string types, string member, string unrelated, string? diagnostic)
+		{
+			var item = $"public {member}? Items {{ get; set; }}";
+			var other = $"public {unrelated}? Unrelated {{ get; set; }}";
+			var expected = Run(item);
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(expected, Does.Contain("7"), "control: the value is written");
+				Assert.That(Run(item + other), Is.EqualTo(expected), "unrelated member after");
+				Assert.That(Run(other + item), Is.EqualTo(expected), "unrelated member before");
+			}
+
+			string Run(string members)
+			{
+				var compilation = GeneratorProbeHarness.Compile($$"""
+					using System.Collections.Generic;
+					using SnowBank.Data;
+					using SnowBank.Data.Json;
+
+					namespace Probe
+					{
+						{{types}}
+						public class Root { {{members}} }
+
+						[CrystalJsonConverter(CrystalJsonSerializerDefaults.Web)]
+						[CrystalSerializable(typeof(Root))]
+						public static partial class Converters { }
+
+						public static class Program
+						{
+							public static string Run()
+							{
+								var root = new Root();
+								var property = typeof(Root).GetProperty("Items")!;
+								property.SetValue(root, Create(property.PropertyType));
+								var text = Converters.Root.ToJsonText(root);
+								var packed = Converters.Root.Pack(root).ToJsonText();
+								var again = Converters.Root.ToJsonText(Converters.Root.Deserialize(text));
+								return text == packed && text == again ? text : text + " / " + packed + " / " + again;
+							}
+
+							private static object Create(System.Type type)
+							{
+								if (type == typeof(string)) return "k";
+								if (type == typeof(int)) return 7;
+								if (type.IsArray)
+								{
+									var array = System.Array.CreateInstance(type.GetElementType()!, 1);
+									array.SetValue(Create(type.GetElementType()!), 0);
+									return array;
+								}
+								if (type.IsGenericType && type.Namespace == "System.Collections.Generic")
+								{
+									var args = type.GetGenericArguments();
+									var concrete = args.Length == 2 ? typeof(Dictionary<,>).MakeGenericType(args) : type;
+									var items = System.Activator.CreateInstance(concrete)!;
+									if (args.Length == 2) ((System.Collections.IDictionary) items).Add(Create(args[0]), Create(args[1]));
+									else ((System.Collections.IList) items).Add(Create(args[0]));
+									return items;
+								}
+								var instance = System.Activator.CreateInstance(type)!;
+								foreach (var property in type.GetProperties()) property.SetValue(instance, Create(property.PropertyType));
+								return instance;
+							}
+						}
+					}
+					""", $"ProbeAssembly_{Guid.NewGuid():N}"); // the assemblies are loaded, and must have distinct names
+				var (output, diagnostics) = GeneratorProbeHarness.RunGenerator(compilation, GeneratorProbeHarness.ParseOptions);
+				Assert.That(diagnostics.Select(static d => d.Id).Where(id => id != diagnostic), Is.Empty, members);
+				Assert.That(output.GetDiagnostics().Where(d => d.Severity >= DiagnosticSeverity.Warning && d.Id != diagnostic), Is.Empty, members);
+
+				using var stream = new MemoryStream();
+				Assert.That(output.Emit(stream).Success, Is.True, members);
+				return (string) System.Reflection.Assembly.Load(stream.ToArray()).GetType("Probe.Program")!.GetMethod("Run")!.Invoke(null, null)!;
+			}
+		}
+
+		[Test]
+		public void Test_An_Item_Type_With_A_Larger_Instance_Of_Itself_Is_Left_To_The_Runtime()
+		{
+			var (ids, problems) = Generate("""
+				public class Growing<T> { public T? Value { get; set; } public Growing<Growing<T>>? Next { get; set; } }
+				public class Nested<T> { public T? Value { get; set; } public List<List<Nested<Nested<T>>>>? Next { get; set; } }
+				public class Root { public List<Growing<int>>? One { get; set; } public List<Nested<int>>? Two { get; set; } }
+				""");
+			Assert.That(ids, Is.Empty);
+			Assert.That(problems, Is.Empty);
+		}
+
+		[Test]
+		public void Test_Nullable_Type_Arguments_Compile_Without_Warnings()
+		{
+			var (ids, problems) = Generate("""
+				public class P
+				{
+					public (int A, P? B) T { get; set; }
+					public KeyValuePair<string, P?> K { get; set; }
+					public KeyValuePair<string, P?>? L { get; set; }
+					public (int, List<P?>)? M { get; set; }
+					public KeyValuePair<string, List<string?>> N { get; set; }
+					public required KeyValuePair<string, P?> O { get; set; }
+					public List<string?> Q { get; set; } = new();
+					public HashSet<string?>? R { get; set; }
+					public string?[]? S { get; set; }
+					public Dictionary<string, P?> U { get; set; } = new();
+				}
+				public class Root { public List<List<P>>? Items { get; set; } public P? Direct { get; set; } }
+				""");
+			Assert.That(ids, Is.Empty);
+			Assert.That(problems, Is.Empty);
+		}
+
 		[Test]
 		public void Test_Two_Member_Types_With_The_Same_Name_Are_Reported()
 		{
@@ -721,7 +907,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			Assert.That(ids, Is.EqualTo(new[] { "CJSON0031" }));
 			Assert.That(problems, Is.Empty);
 
-			// the runtime serializer handles the second type when both are only items
+			// an item type has another generated name
 			(ids, problems) = Generate(HOSTS + "public class Root { public List<A.Item>? First { get; set; } public List<B.Item>? Second { get; set; } }");
 			Assert.That(ids, Is.Empty);
 			Assert.That(problems, Is.Empty);

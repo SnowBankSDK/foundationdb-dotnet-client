@@ -550,6 +550,10 @@ namespace SnowBank.SourceAnalysis
 		/// <summary>If this is an array or collection (ex: <c>int[]</c>, <c>List&lt;int&gt;</c>), references the type of the elements of the array or collection (ex: <c>int</c>)</summary>
 		public TypeMetadata? ElementType { get; }
 
+		/// <summary>The runtime serializer handles this item, even if the type has a generated converter</summary>
+		/// <remarks>This is only set while the types of a container are parsed, before the metadata is published.</remarks>
+		public bool UsesRuntimeSerializer { get; set; }
+
 		/// <summary>The type is an item of itself (<c>class Tree : List&lt;Tree&gt;</c>), and this instance does not repeat the types of its items</summary>
 		public bool IsRecursiveCollection { get; }
 

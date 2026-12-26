@@ -169,6 +169,9 @@ namespace SnowBank.Serialization.Json.CodeGen
 		/// <summary>Specifies if this type declares at least one lifecycle callback that generated code must invoke</summary>
 		public bool HasCallbacks => this.OnSerializing != null || this.OnSerialized != null || this.OnDeserializing != null || this.OnDeserialized != null;
 
+		/// <summary>Name of the generated scope of this type, or <see langword="null"/> if this is the name of the type itself</summary>
+		public string? ScopeName { get; init; }
+
 		/// <summary>Name of the field added to the JSON output, that holds the type discriminator value</summary>
 		/// <remarks>If <c>null</c>, the default name is <c>$type</c>.</remarks>
 		public required string? TypeDiscriminatorPropertyName { get; init; }

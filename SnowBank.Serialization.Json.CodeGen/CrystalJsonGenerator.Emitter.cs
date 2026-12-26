@@ -488,7 +488,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 						sb.AppendLine("#endif");
 						sb.NewLine();
 
-						this.Context.AddSource($"{GetContainerHintName()}.{typeDef.Name}.g.cs", sb.ToString());
+						this.Context.AddSource($"{GetContainerHintName()}.{typeDef.ScopeName ?? typeDef.Name}.g.cs", sb.ToString());
 
 						this.Context.ReportDiagnostic(
 							Diagnostic.Create(new(
@@ -509,8 +509,8 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 					CloseNamespace(sb, symbol);
 
-					var hintName = typeDef.Name;
-					if (typeDef.Type.IsGenericType())
+					var hintName = typeDef.ScopeName ?? typeDef.Name;
+					if (typeDef.ScopeName is null && typeDef.Type.IsGenericType())
 					{
 						hintName = $"{hintName}`{typeDef.Type.TypeArguments.Count}";
 						foreach (var arg in typeDef.Type.TypeArguments)
@@ -526,6 +526,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 			private string GetSerializerName(TypeMetadata type)
 			{
+				if (this.TypeMap.TryGetValue(type.Ref, out var typeDef) && typeDef.ScopeName is not null) return typeDef.ScopeName;
 				if (!type.IsGenericType()) return type.Name;
 				return DecorateGenericSerializerName(type);
 
@@ -647,15 +648,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 				// we need to get back the type symbol from the compilation (which we do not store in the metadata, since it changes everytime)
 
-				var serializerName = typeName;
-				if (typeDef.Type.IsGenericType())
-				{
-					foreach (var t in typeDef.Type.TypeArguments)
-					{
-						serializerName += "_" + t.Name;
-					}
-				}
-
+				var serializerName = GetSerializerName(typeDef.Type);
 				var serializerTypeName = GetConverterName(typeDef);
 
 				var readOnlyProxyTypeName = GetReadOnlyProxyName(typeDef.Type);
@@ -2426,6 +2419,35 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 			}
 
+			/// <summary>Writes the calls to the converters of the types that derive from a type, when the polymorphic parent of this type lists them</summary>
+			private void WriteDerivedTypeDispatch(CSharpCodeBuilder sb, CrystalJsonTypeMetadata typeDef, CrystalJsonTypeMetadata parent, Func<string, string> makeStatement)
+			{
+				var symbol = parent.DerivedTypes.FirstOrDefault(x => x.Type.Ref.Equals(typeDef.Type.Ref)).Symbol;
+				if (symbol is null) return;
+
+				var derivedTypes = new HashSet<TypeRef>();
+				foreach (var (derivedSymbol, derivedType, _) in parent.DerivedTypes)
+				{
+					for (var baseType = derivedSymbol.BaseType; baseType is not null; baseType = baseType.BaseType)
+					{
+						if (SymbolEqualityComparer.Default.Equals(baseType, symbol)) derivedTypes.Add(derivedType.Ref);
+					}
+				}
+				if (derivedTypes.Count == 0) return;
+
+				sb.AppendLine("switch(instance)");
+				sb.EnterBlock();
+				foreach (var derivedType in GetPolymorphicDispatchOrder(parent))
+				{
+					if (derivedTypes.Contains(derivedType.Ref))
+					{
+						sb.AppendLine($"case {derivedType.FullyQualifiedName} x: {makeStatement(GetLocalSerializerRef(derivedType))}");
+					}
+				}
+				sb.LeaveBlock();
+				sb.NewLine();
+			}
+
 			private void WriteUnpackMethod(CSharpCodeBuilder sb, CrystalJsonTypeMetadata typeDef, string typeCref)
 			{
 				sb.InheritDoc();
@@ -2501,10 +2523,17 @@ namespace SnowBank.Serialization.Json.CodeGen
 					if (hasPolymorphicDefinition)
 					{ // defer to the parent type which should have all the derived types under this one
 						//PERF: we _could_ optimize by having a smaller switch with only de types under us?
-						sb.AppendLine($"return ({typeDef.Type.FullyQualifiedName}) {GetLocalSerializerRef(polymorphicMetadata.Parent)}.Unpack(value, resolver);");
-						sb.LeaveBlock();
+						string parentExpr = $"return ({typeDef.Type.FullyQualifiedName}) {GetLocalSerializerRef(polymorphicMetadata.Parent)}.Unpack(value, resolver);";
+						if (typeDef.Type.IsAbstract || polymorphicMetadata.Discriminator is not (string or int))
+						{
+							sb.AppendLine(parentExpr);
+							sb.LeaveBlock();
+							sb.NewLine();
+							return;
+						}
+						// the parent calls this method for the documents of this type
+						sb.AppendLine($"if (!value[PropertyNames._TypeDiscriminatorProperty_].ValueEquals({(polymorphicMetadata.Discriminator is string s ? CSharpCodeBuilder.Constant(s) : CSharpCodeBuilder.Constant((int) polymorphicMetadata.Discriminator))})) {parentExpr}");
 						sb.NewLine();
-						return;
 					}
 				}
 
@@ -3193,6 +3222,11 @@ namespace SnowBank.Serialization.Json.CodeGen
 					}
 				}
 
+				if (hasPolymorphicDefinition)
+				{ // before Enter, since the converter of the derived type also enters this instance
+					WriteDerivedTypeDispatch(sb, typeDef, polymorphicMetadata.Parent, static (converter) => $"return {converter}.Pack(ref context, x);");
+				}
+
 				// AFTER the null check, and not before: the arguments of AddMember are evaluated eagerly, so the deepest
 				// object of a legal graph still calls this method once more for its own null member, one level past itself
 				sb.Comment("a reference cycle has no JSON representation here, and an unguarded recursion would die on a StackOverflowException that no caller can catch: the context counts the levels and tracks the open ancestors");
@@ -3410,10 +3444,14 @@ namespace SnowBank.Serialization.Json.CodeGen
 					}
 				}
 
+				if (hasPolymorphicDefinition)
+				{
+					WriteDerivedTypeDispatch(sb, typeDef, polymorphicMetadata.Parent, static (converter) => $"{converter}.Serialize(writer, x); return;");
+				}
+
 				// if the type is not sealed, we may have a derived type, we must defer serialization to this type!
 				if (!typeDef.Type.IsSealed)
 				{
-					//TODO: we should have a local method that can dispatch known types!
 					sb.AppendLine($"if (instance.GetType() != typeof({typeDef.Type.FullyQualifiedName}))");
 					sb.EnterBlock();
 					sb.AppendLine($"throw new {NotSupportedExceptionFullName}(\"Cannot serialize a polymorphic type. You must add at least one [JsonDerivedType] to the base class or interface.\");");
@@ -3829,6 +3867,11 @@ namespace SnowBank.Serialization.Json.CodeGen
 			private bool IsLocallyGeneratedType(TypeMetadata type, [MaybeNullWhen(false)] out CrystalJsonTypeMetadata metadata, out bool nullableOfT)
 			{
 				nullableOfT = type.IsNullableOfT(out var underlyingType);
+				if ((underlyingType ?? type).UsesRuntimeSerializer)
+				{
+					metadata = null;
+					return false;
+				}
 
 				return this.IsLocallyGeneratedType((underlyingType ?? type).Ref, out metadata);
 			}
