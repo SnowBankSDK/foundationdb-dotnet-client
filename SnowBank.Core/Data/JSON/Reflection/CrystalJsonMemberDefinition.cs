@@ -141,6 +141,15 @@ namespace SnowBank.Data.Json
 		/// <summary>Cache for the various encoded versions of a property name</summary>
 		public required JsonEncodedPropertyName EncodedName { get; init; }
 
+		/// <summary>The name of this member is set by an attribute (<c>[JsonProperty("...")]</c>, <c>[DataMember(Name = "...")]</c>, ...)</summary>
+		internal bool HasExplicitName { get; init; }
+
+		private JsonEncodedPropertyName? CachedCamelCasedName { get; set; }
+
+		/// <summary>Name of this member in a generated converter that has a camelCase policy: an explicit name does not change</summary>
+		internal JsonEncodedPropertyName CamelCasedName
+			=> this.HasExplicitName ? this.EncodedName : (this.CachedCamelCasedName ??= new(this.EncodedName.ValueCamelCased));
+
 		/// <summary>If not <see langword="null"/>, the member is an instance of <see cref="Nullable{T}"/> and this property contains the base value type</summary>
 		/// <remarks>Examples: <code>
 		/// int Foo { get; ... }    // NullableOfType == null

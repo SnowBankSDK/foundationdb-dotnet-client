@@ -184,6 +184,10 @@ namespace SnowBank.Data.Json
 			// Mutability
 			Mutability_Mutable     = 0x00_000000,
 			Mutability_ReadOnly    = 0x10_000000,
+
+			/// <summary>Write the names of the members in camelCase, except the names that are set by an attribute.</summary>
+			/// <remarks>This is the naming rule of the generated converters with a camelCase policy. <see cref="UseCamelCasingForName"/> also changes the explicit names.</remarks>
+			UseCamelCasingForMembers = 0x20_000000,
 		}
 		// ReSharper restore InconsistentNaming
 
@@ -298,6 +302,17 @@ namespace SnowBank.Data.Json
 		{
 			return value ? flags | OptionFlags.UseCamelCasingForName : flags & ~OptionFlags.UseCamelCasingForName;
 		}
+
+		/// <summary>If <see langword="true"/>, convert the names of the members to camelCase, except the names that are set by an attribute</summary>
+		internal bool UseCamelCasingForMembers
+		{
+			[Pure, MethodImpl(MethodImplOptions.AggressiveInlining)]
+			get => (m_flags & OptionFlags.UseCamelCasingForMembers) != 0;
+		}
+
+		/// <summary>Serialize the members with the naming rule of the generated converters that have a camelCase policy</summary>
+		[Pure]
+		internal CrystalJsonSettings WithCamelCasedMembers() => Update(m_flags | OptionFlags.UseCamelCasingForMembers);
 
 		/// <summary>If <see langword="true"/>, ignore the case of field names during parsing (ex: "userId", "UserId", "USERID" will be considered the same field)</summary>
 		public bool IgnoreCaseForNames
@@ -516,6 +531,7 @@ namespace SnowBank.Data.Json
 			sb.Append(this.TargetLanguage switch { Target.Json => "Json", _ => "JavaScript" });
 			sb.Append(this.TextLayout switch { Layout.Indented => "_Indented", Layout.Compact => "_Compact", _ => "" });
 			sb.Append(this.UseCamelCasingForNames ? "_CamelCase" : "");
+			sb.Append(this.UseCamelCasingForMembers ? "_CamelCaseMembers" : "");
 			sb.Append(this.IgnoreCaseForNames ? "_IgnoreCase" : "");
 			sb.Append(this.ReadOnly ? "_ReadOnly" : "");
 			return sb.ToString();

@@ -179,6 +179,9 @@ namespace SnowBank.Serialization.Json.CodeGen
 		/// <summary>If this type is polymorphic, list of all the known derived types</summary>
 		public required ImmutableEquatableArray<(INamedTypeSymbol Symbol, TypeMetadata Type, object? Discriminator)> DerivedTypes { get; init; }
 
+		/// <summary>Base classes of this type, and all the interfaces that it implements</summary>
+		public required ImmutableEquatableArray<TypeRef> BaseTypes { get; init; }
+
 		/// <summary>The type carries a <c>[DataContract]</c> attribute</summary>
 		/// <remarks>Kept next to <see cref="DataContractName"/>, which only records a renaming: the DataContract XML format needs the PRESENCE on its own, because a data contract takes precedence over every other way of serializing a type (in particular the <c>ISerializable</c> dialect, which only applies to a type that declares no contract).</remarks>
 		public bool HasDataContract { get; init; }

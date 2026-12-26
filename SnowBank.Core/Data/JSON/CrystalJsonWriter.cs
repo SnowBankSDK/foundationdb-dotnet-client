@@ -31,6 +31,7 @@ namespace SnowBank.Data.Json
 	using System.Buffers;
 	using System.Collections.Generic;
 	using System.Collections.ObjectModel;
+	using System.ComponentModel;
 	using System.Globalization;
 	using System.IO;
 	using System.Net;
@@ -5981,6 +5982,29 @@ namespace SnowBank.Data.Json
 		public void VisitValue<T>(T value)
 		{
 			CrystalJsonVisitor.VisitValue<T>(value, this);
+		}
+
+		/// <summary>Writes an instance of a type that has no generated converter, and that derives from a type that has one</summary>
+		/// <param name="value">Instance to write, with all the members of its runtime type</param>
+		/// <param name="declaredType">Type of the generated converter</param>
+		/// <param name="camelCasedMembers">The generated converter has a camelCase policy, which also applies to the members of the derived type</param>
+		/// <remarks>This is intended for generated converters. No type discriminator is written, unless the attributes of the runtime type define one.</remarks>
+		[EditorBrowsable(EditorBrowsableState.Never)]
+		public void VisitDerivedValue(object value, Type declaredType, bool camelCasedMembers = false)
+		{
+			var settings = m_settings;
+			if (camelCasedMembers)
+			{
+				m_settings = settings.WithCamelCasedMembers();
+			}
+			try
+			{
+				CrystalJsonVisitor.VisitDerivedValue(value, declaredType, this);
+			}
+			finally
+			{
+				m_settings = settings;
+			}
 		}
 
 		public void VisitValue<T>(T? value, IJsonSerializer<T> serializer)

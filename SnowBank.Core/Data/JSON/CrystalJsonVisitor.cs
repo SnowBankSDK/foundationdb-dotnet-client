@@ -1400,6 +1400,23 @@ namespace SnowBank.Data.Json
 			visitor(value, typeof(T), type, writer);
 		}
 
+		/// <summary>Visits a value whose type derives from its declared type, like a member or an item with this declared type</summary>
+		internal static void VisitDerivedValue(object value, Type declaredType, CrystalJsonWriter writer)
+		{
+			var type = value.GetType();
+			if (writer.Settings.IsCanonicalOutput || (writer.Resolver.TryGetConverterFor(type, out var converter) && converter is not IRuntimeJsonConverter))
+			{
+				VisitValue(value, declaredType, writer);
+				return;
+			}
+
+			if (!CrystalJson.IsReflectionSupported) throw new JsonReflectionDisabledException(type);
+
+			// the declared type selects the visitor, and the runtime type selects the members
+			var visitor = GetVisitorForType(declaredType) ?? throw CrystalJson.Errors.Serialization_DoesNotKnowHowToSerializeType(declaredType);
+			visitor(value, declaredType, type, writer);
+		}
+
 		/// <summary>Visit a boxed value (Primitive, ValueType, Class, Struct, ...)</summary>
 		/// <param name="value">Value that needs to be serialized (could be of any type)</param>
 		/// <param name="declaredType">Type of this value as declared in the containing type, or null if unknown or top-level</param>
@@ -2994,6 +3011,7 @@ namespace SnowBank.Data.Json
 			// process the members (properties and fields)
 			bool discardDefaults = writer.DiscardDefaults;
 			bool discardNulls = writer.DiscardNulls;
+			bool camelCasedMembers = writer.Settings.UseCamelCasingForMembers && !typeDef.IsSourceGenerated;
 
 			if (!writer.DiscardClass)
 			{
@@ -3029,7 +3047,7 @@ namespace SnowBank.Data.Json
 				}
 
 				writer.WriteFieldSeparator();
-				writer.WritePropertyName(member.EncodedName);
+				writer.WritePropertyName(camelCasedMembers ? member.CamelCasedName : member.EncodedName);
 				if (member.Attributes != null)
 				{
 					var tmp = writer.PushAttributes(member.Attributes);

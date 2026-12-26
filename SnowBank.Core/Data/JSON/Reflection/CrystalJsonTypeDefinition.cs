@@ -149,6 +149,9 @@ namespace SnowBank.Data.Json
 		/// <remarks>If <see langword="false"/>, a type-check will have to be performed during serialization, which add some overhead</remarks>
 		public bool IsSealed => this.Flags.HasFlag(CrystalJsonTypeFlags.Sealed);
 
+		/// <summary>The definition comes from a generated converter, and the names of its members already follow the naming policy of the converter</summary>
+		internal bool IsSourceGenerated => this.Flags.HasFlag(CrystalJsonTypeFlags.SourceGenerated);
+
 		/// <summary>Types with a default value that is <see langword="null"/></summary>
 		/// <remarks><see langword="true"/> for Reference Types, or for <see cref="Nullable{T}"/>.</remarks>
 		public bool DefaultIsNull => this.Flags.HasFlag(CrystalJsonTypeFlags.DefaultIsNull);

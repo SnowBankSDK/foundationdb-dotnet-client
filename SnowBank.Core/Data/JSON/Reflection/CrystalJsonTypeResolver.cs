@@ -134,18 +134,18 @@ namespace SnowBank.Data.Json
 			[RequiresDynamicCode(AotMessages.RequiresDynamicCode)]
 			public static BoxedPacker For(Type type) => Cache.GetOrAdd(type, static (t) => (BoxedPacker) Activator.CreateInstance(typeof(BoxedPacker<>).MakeGenericType(t))!);
 
-			public abstract bool TryPack(IJsonConverter converter, object value, CrystalJsonSettings settings, ICrystalJsonTypeResolver? resolver, [MaybeNullWhen(false)] out JsonValue result);
+			public abstract bool TryPack(IJsonConverter converter, ref CrystalJsonPackContext context, object value, [MaybeNullWhen(false)] out JsonValue result);
 
 		}
 
 		private sealed class BoxedPacker<T> : BoxedPacker
 		{
 
-			public override bool TryPack(IJsonConverter converter, object value, CrystalJsonSettings settings, ICrystalJsonTypeResolver? resolver, [MaybeNullWhen(false)] out JsonValue result)
+			public override bool TryPack(IJsonConverter converter, ref CrystalJsonPackContext context, object value, [MaybeNullWhen(false)] out JsonValue result)
 			{
 				if (converter is IJsonPacker<T> packer)
 				{
-					result = packer.Pack((T) value, settings, resolver);
+					result = packer.Pack(ref context, (T) value);
 					return true;
 				}
 				result = null;
@@ -155,13 +155,15 @@ namespace SnowBank.Data.Json
 		}
 
 		/// <summary>Packs a value with the converter that the custom resolver has for its type</summary>
+		/// <remarks>The depth and the open values of the writer are passed to the converter, which detects the cycles that go through both.</remarks>
 		[RequiresUnreferencedCode(AotMessages.TypeMightBeRemoved)]
 		[RequiresDynamicCode(AotMessages.RequiresDynamicCode)]
-		internal bool TryPackCustomType(object value, Type type, CrystalJsonSettings settings, [MaybeNullWhen(false)] out JsonValue result)
+		internal bool TryPackCustomType(in CrystalJsonDomWriter.VisitingContext visited, object value, Type type, CrystalJsonSettings settings, [MaybeNullWhen(false)] out JsonValue result)
 		{
 			if (TryGetCustomConverter(type, out var converter))
 			{
-				return BoxedPacker.For(type).TryPack(converter, value, settings, this.Custom, out result);
+				var context = CrystalJsonPackContext.Create(settings, this.Custom, in visited);
+				return BoxedPacker.For(type).TryPack(converter, ref context, value, out result);
 			}
 			result = null;
 			return false;
@@ -1518,7 +1520,7 @@ namespace SnowBank.Data.Json
 		}
 
 		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
-		private static bool FilterMemberByAttributes(MemberInfo member, bool hasDataContract, ref string name, ref CrystalJsonMemberFlags flags)
+		private static bool FilterMemberByAttributes(MemberInfo member, bool hasDataContract, ref string? explicitName, ref CrystalJsonMemberFlags flags)
 		{
 			// [JsonBooleanLiterals(null, ...)] means "do not emit for false", which is the SAME rule as
 			// [JsonIgnore(Condition = WhenWritingDefault)] on a bool. Resolving it into the flag here, once at
@@ -1586,7 +1588,7 @@ namespace SnowBank.Data.Json
 				// names the member after itself, and that implied name counts the same way.
 				ThrowIfConflictingOutputName(member, attr.Name ?? member.Name, attr.Name is not null);
 				// check if a custom name is specified
-				name = attr.Name ?? name;
+				explicitName = attr.Name ?? explicitName;
 				return true;
 			}
 
@@ -1623,7 +1625,7 @@ namespace SnowBank.Data.Json
 				var attr = member.GetCustomAttribute<System.Xml.Serialization.XmlElementAttribute>(inherit: true);
 				if (attr != null)
 				{ // [XmlElement(ElementName="xxx")]
-					name = attr.ElementName;
+					explicitName = attr.ElementName;
 					return true;
 				}
 			}
@@ -1632,7 +1634,7 @@ namespace SnowBank.Data.Json
 				var attr = member.GetCustomAttribute<System.Xml.Serialization.XmlAttributeAttribute>(inherit: true);
 				if (attr != null)
 				{ // [XmlAttribute(AttributeName="xxx")]
-					name = attr.AttributeName;
+					explicitName = attr.AttributeName;
 					return true;
 				}
 			}
@@ -2070,12 +2072,13 @@ namespace SnowBank.Data.Json
 
 				var jp = FindPropertyAttribute(field);
 
-				string name = jp?.PropertyName ?? field.Name;
+				string? explicitName = jp?.PropertyName;
 				var flags = CrystalJsonMemberFlags.None;
-				if (!FilterMemberByAttributes(field, hasDataContract, ref name, ref flags))
+				if (!FilterMemberByAttributes(field, hasDataContract, ref explicitName, ref flags))
 				{
 					continue; // skip
 				}
+				string name = explicitName ?? field.Name;
 
 				CrystalJsonTypeVisitor? visitor;
 				CrystalJsonTypeBinder binder;
@@ -2107,6 +2110,7 @@ namespace SnowBank.Data.Json
 					Name = name,
 					OriginalName = field.Name,
 					EncodedName = new(name),
+					HasExplicitName = explicitName is not null,
 					NullableOfType = GetNullableType(fieldType),
 					Attributes = jp,
 					DefaultValue = defaultValue,
@@ -2142,12 +2146,13 @@ namespace SnowBank.Data.Json
 
 				var jp = FindPropertyAttribute(property);
 
-				string name = jp?.PropertyName ?? property.Name;
+				string? explicitName = jp?.PropertyName;
 				var flags = CrystalJsonMemberFlags.None;
-				if (!FilterMemberByAttributes(property, hasDataContract, ref name, ref flags))
+				if (!FilterMemberByAttributes(property, hasDataContract, ref explicitName, ref flags))
 				{ // skip it !
 					continue; // skip
 				}
+				string name = explicitName ?? property.Name;
 
 				// [JsonInclude] unlocks the non-public accessors of the property; so does [DataMember] on a
 				// [DataContract] type (a public property with a private setter must bind, as it did under DCJS)
@@ -2201,6 +2206,7 @@ namespace SnowBank.Data.Json
 					Name = name,
 					OriginalName = property.Name,
 					EncodedName = new(name),
+					HasExplicitName = explicitName is not null,
 					NullableOfType = GetNullableType(propertyType),
 					Attributes = jp,
 					DefaultValue = defaultValue,

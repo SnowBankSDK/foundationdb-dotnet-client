@@ -26,6 +26,7 @@
 
 namespace SnowBank.Data.Json
 {
+	using System.ComponentModel;
 
 	/// <summary>State of one packing walk: the settings and resolver in effect, and the recursion guards</summary>
 	/// <remarks>
@@ -73,6 +74,14 @@ namespace SnowBank.Data.Json
 			Contract.Positive(depth);
 			return new(settings, resolver, depth);
 		}
+
+		/// <summary>Opens a packing walk for a value that is inside the object graph of a DOM writer</summary>
+		internal static CrystalJsonPackContext Create(CrystalJsonSettings? settings, ICrystalJsonTypeResolver? resolver, in CrystalJsonDomWriter.VisitingContext visited)
+			=> new(settings, resolver, visited.ObjectGraphDepth)
+			{
+				m_visitedObjects = visited.VisitedObjectsBuffer,
+				m_visitedCursor = visited.VisitedObjectsCursor,
+			};
 
 		/// <summary>Number of values already open above the one being packed</summary>
 		public readonly int Depth => m_depth;
@@ -135,6 +144,33 @@ namespace SnowBank.Data.Json
 				}
 				return false;
 			}
+		}
+
+		/// <summary>Packs an instance of a type that has no generated converter, and that derives from a type that has one</summary>
+		/// <param name="value">Instance to pack, with all the members of its runtime type</param>
+		/// <param name="declaredType">Type of the generated converter</param>
+		/// <param name="settings">Serialization settings of the generated converter</param>
+		/// <param name="camelCasedMembers">The generated converter has a camelCase policy, which also applies to the members of the derived type</param>
+		/// <remarks>This is intended for generated converters. No type discriminator is written, unless the attributes of the runtime type define one.</remarks>
+		[EditorBrowsable(EditorBrowsableState.Never)]
+		public readonly JsonValue PackDerivedValue(object value, Type declaredType, CrystalJsonSettings? settings, bool camelCasedMembers = false)
+		{
+			if (!CrystalJson.IsReflectionSupported && value is not IJsonPackable) throw new JsonReflectionDisabledException(value.GetType());
+
+			settings ??= CrystalJsonSettings.Json;
+			if (camelCasedMembers)
+			{
+				settings = settings.WithCamelCasedMembers();
+			}
+
+			// the values that are already open are also the ancestors of the derived value
+			var context = new CrystalJsonDomWriter.VisitingContext
+			{
+				ObjectGraphDepth = m_depth,
+				VisitedObjectsBuffer = m_visitedObjects,
+				VisitedObjectsCursor = m_visitedCursor,
+			};
+			return CrystalJsonDomWriter.Create(settings, this.Resolver).ParseObjectInternal(ref context, value, declaredType, null);
 		}
 
 		/// <summary>Leaves the value entered by the matching <see cref="Enter(object?)"/></summary>

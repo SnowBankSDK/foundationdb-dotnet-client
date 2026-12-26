@@ -373,7 +373,7 @@ namespace SnowBank.Data.Json
 			}
 
 
-			if (CrystalJson.IsReflectionSupported && CrystalJsonTypeResolver.Combine(m_resolver).TryPackCustomType(value, runtimeType, m_settings, out result))
+			if (CrystalJson.IsReflectionSupported && CrystalJsonTypeResolver.Combine(m_resolver).TryPackCustomType(in context, value, runtimeType, m_settings, out result))
 			{ // the custom resolver has a converter for this type
 				return result;
 			}
@@ -1037,6 +1037,7 @@ namespace SnowBank.Data.Json
 
 			MarkVisited(ref context, value, runtimeType);
 			var obj = BeginObject(typeDef.Members.Length);
+			bool camelCasedMembers = m_settings.UseCamelCasingForMembers && !typeDef.IsSourceGenerated;
 
 			//COPY/PASTA (should be very similar to CrystalJsonVisitor.VisitCustomClassOrStruct)
 			if (!m_discardClass)
@@ -1063,23 +1064,23 @@ namespace SnowBank.Data.Json
 						if (v == null) continue;
 					}
 					// AlwaysEmit: never skipped, including an explicit null
-					obj[FormatName(member.Name)] = v == null ? JsonNull.Null : PackMemberValue(ref context, member, v);
+					obj[FormatMemberName(member, camelCasedMembers)] = v == null ? JsonNull.Null : PackMemberValue(ref context, member, v);
 				}
 				else if (m_discardDefaults)
 				{ // omit 0, false, null, or the declared default of the member
 					if (member.IsOmittedAsDefault(v)) continue;
-					obj[FormatName(member.Name)] = v == null ? JsonNull.Null : PackMemberValue(ref context, member, v);
+					obj[FormatMemberName(member, camelCasedMembers)] = v == null ? JsonNull.Null : PackMemberValue(ref context, member, v);
 				}
 				else if (v == null)
 				{
 					if (!m_discardNulls || member.IsNullAlwaysWritten)
 					{
-						obj[FormatName(member.Name)] = JsonNull.Null;
+						obj[FormatMemberName(member, camelCasedMembers)] = JsonNull.Null;
 					}
 				}
 				else
 				{
-					obj[FormatName(member.Name)] = PackMemberValue(ref context, member, v);
+					obj[FormatMemberName(member, camelCasedMembers)] = PackMemberValue(ref context, member, v);
 				}
 			}
 			Leave(ref context, value);
@@ -1171,6 +1172,9 @@ namespace SnowBank.Data.Json
 		{
 			return m_camelCase ? CrystalJsonWriter.CamelCase(name) : name;
 		}
+
+		private string FormatMemberName(CrystalJsonMemberDefinition member, bool camelCasedMembers)
+			=> FormatName(camelCasedMembers ? member.CamelCasedName.Value : member.Name);
 
 		#endregion
 

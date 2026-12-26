@@ -1125,15 +1125,6 @@ namespace SnowBank.Serialization.Json.CodeGen
 						}
 					}
 
-					foreach (var parsed in closure)
-					{
-						var typeDef = parsed.Metadata!;
-						if (typeDef.Type.IsAbstract && !typeDef.IsPolymorphicRoot && !typeDef.DefersUnpack && !typeDef.HasUnpackHook && !typeDef.IsUnion
-							&& !closure.Any(parent => parent.Metadata!.DerivedTypes.Any(derived => derived.Type.Ref.Equals(typeDef.Type.Ref))))
-						{ // the generated Unpack cannot create an interface or an abstract class
-							return null;
-						}
-					}
 					return closure;
 				}
 
@@ -1477,6 +1468,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					ConstructorParameters = constructorParameters,
 					CannotConstruct = cannotConstruct,
 					IsPolymorphicRoot = isPolymorphic,
+					BaseTypes = GetBaseTypes(type),
 					DefersSerialize = !ignoreCustom && typeMetadata.IsJsonSerializable(),
 					DefersPack = !ignoreCustom && typeMetadata.IsJsonPackable(),
 					DefersUnpack = defersUnpack,
@@ -1504,6 +1496,18 @@ namespace SnowBank.Serialization.Json.CodeGen
 				}
 
 				return metadata;
+			}
+
+			/// <summary>Returns the base classes of a type, and all the interfaces that it implements</summary>
+			private static ImmutableEquatableArray<TypeRef> GetBaseTypes(INamedTypeSymbol type)
+			{
+				var baseTypes = new List<TypeRef>();
+				for (var parent = type.BaseType; parent is not null; parent = parent.BaseType)
+				{
+					baseTypes.Add(TypeRef.Create(parent));
+				}
+				baseTypes.AddRange(type.AllInterfaces.Select(TypeRef.Create));
+				return baseTypes.ToImmutableEquatableArray();
 			}
 
 			/// <summary>Selects the constructor the generated <c>Unpack</c> calls, when the type has no parameterless constructor the generated code can reach</summary>

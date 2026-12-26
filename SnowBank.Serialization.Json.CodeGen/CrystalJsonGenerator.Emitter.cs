@@ -2448,6 +2448,29 @@ namespace SnowBank.Serialization.Json.CodeGen
 				sb.NewLine();
 			}
 
+			/// <summary>Writes the calls to the converters of this container for the types that derive from a type, or that implement it</summary>
+			/// <remarks>The other derived types are written by the runtime serializer, which is not available when reflection is disabled.</remarks>
+			private void WriteRuntimeTypeDispatch(CSharpCodeBuilder sb, CrystalJsonTypeMetadata typeDef, Func<string, string> makeStatement)
+			{
+				var derivedTypes = this.Metadata.IncludedTypes
+					.Where(x => !x.Type.IsAbstract && x.BaseTypes.Contains(typeDef.Type.Ref))
+					.OrderByDescending(static x => x.Type.InheritanceDepth)
+					.ToList();
+				if (derivedTypes.Count == 0) return;
+
+				sb.AppendLine("switch(instance)");
+				sb.EnterBlock();
+				foreach (var derivedType in derivedTypes)
+				{
+					sb.AppendLine($"case {derivedType.Type.FullyQualifiedName} x: {makeStatement(GetLocalSerializerRef(derivedType.Type))}");
+				}
+				sb.LeaveBlock();
+				sb.NewLine();
+			}
+
+			/// <summary>Last argument of the calls to the runtime serializer for a derived type, when this container has a naming policy</summary>
+			private string DerivedValueNamingArgument => this.Metadata.PropertyNamingPolicy is null ? "" : ", camelCasedMembers: true";
+
 			private void WriteUnpackMethod(CSharpCodeBuilder sb, CrystalJsonTypeMetadata typeDef, string typeCref)
 			{
 				sb.InheritDoc();
@@ -2535,6 +2558,14 @@ namespace SnowBank.Serialization.Json.CodeGen
 						sb.AppendLine($"if (!value[PropertyNames._TypeDiscriminatorProperty_].ValueEquals({(polymorphicMetadata.Discriminator is string s ? CSharpCodeBuilder.Constant(s) : CSharpCodeBuilder.Constant((int) polymorphicMetadata.Discriminator))})) {parentExpr}");
 						sb.NewLine();
 					}
+				}
+
+				if (typeDef.Type.IsAbstract)
+				{ // the document does not tell which derived type to create
+					sb.AppendLine($"throw {KnownTypeSymbols.JsonBindingExceptionFullName}.CannotDeserializeCustomTypeNoBinderOrGenerator(value, typeof({typeDef.Type.FullyQualifiedName}));");
+					sb.LeaveBlock();
+					sb.NewLine();
+					return;
 				}
 
 				sb.AppendLine("var obj = value.AsObject();");
@@ -3216,15 +3247,29 @@ namespace SnowBank.Serialization.Json.CodeGen
 					{ // defer to the parent type which should have all the derived types under this one
 						//PERF: we _could_ optimize by having a smaller switch with only de types under us?
 						sb.AppendLine($"return {GetLocalSerializerRef(polymorphicMetadata.Parent)}.Pack(ref context, instance);");
-						sb.LeaveBlock("Pack");
-						sb.NewLine();
-						return;
 					}
+					else
+					{
+						WriteRuntimeTypeDispatch(sb, typeDef, static (converter) => $"return {converter}.Pack(ref context, x);");
+						sb.AppendLine($"return context.PackDerivedValue(instance, typeof({typeDef.Type.FullyQualifiedName}), settings{this.DerivedValueNamingArgument});");
+					}
+					sb.LeaveBlock("Pack");
+					sb.NewLine();
+					return;
 				}
 
 				if (hasPolymorphicDefinition)
 				{ // before Enter, since the converter of the derived type also enters this instance
 					WriteDerivedTypeDispatch(sb, typeDef, polymorphicMetadata.Parent, static (converter) => $"return {converter}.Pack(ref context, x);");
+				}
+				else if (!typeDef.Type.IsSealed)
+				{ // same as above: the instance is entered by the code that packs its runtime type
+					sb.AppendLine($"if (instance.GetType() != typeof({typeDef.Type.FullyQualifiedName}))");
+					sb.EnterBlock();
+					WriteRuntimeTypeDispatch(sb, typeDef, static (converter) => $"return {converter}.Pack(ref context, x);");
+					sb.AppendLine($"return context.PackDerivedValue(instance, typeof({typeDef.Type.FullyQualifiedName}), settings{this.DerivedValueNamingArgument});");
+					sb.LeaveBlock();
+					sb.NewLine();
 				}
 
 				// AFTER the null check, and not before: the arguments of AddMember are evaluated eagerly, so the deepest
@@ -3233,10 +3278,9 @@ namespace SnowBank.Serialization.Json.CodeGen
 				sb.AppendLine(typeDef.Type.IsValueType() ? "context.Enter();" : "context.Enter(instance);");
 				sb.NewLine();
 
-				// if the type is not sealed, we may have a derived type, we must defer serialization to this type!
-				if (!typeDef.Type.IsSealed)
+				// all the derived types that the polymorphic parent lists are already handled
+				if (hasPolymorphicDefinition && !typeDef.Type.IsSealed)
 				{
-					//BUGBUG: detect if we have a generated serialize for this derived type?
 					sb.AppendLine($"if (instance.GetType() != typeof({typeDef.Type.FullyQualifiedName}))");
 					sb.EnterBlock();
 					sb.AppendLine($"throw {KnownTypeSymbols.JsonSerializationExceptionFullName}.CannotPackDerivedTypeWithUnknownTypeDiscriminator(instance.GetType(), typeof({typeDef.Type.FullyQualifiedName}));");
@@ -3438,10 +3482,15 @@ namespace SnowBank.Serialization.Json.CodeGen
 					{ // defer to the parent type which should have all the derived types under this one
 						//REVIEW: TODO: we _could_ optimize by having a smaller switch with only de types under us?
 						sb.AppendLine($"{GetLocalSerializerRef(polymorphicMetadata.Parent)}.Serialize(writer, instance);");
-						sb.LeaveBlock("Serialize()");
-						sb.NewLine();
-						return;
 					}
+					else
+					{
+						WriteRuntimeTypeDispatch(sb, typeDef, static (converter) => $"{converter}.Serialize(writer, x); return;");
+						sb.AppendLine($"writer.VisitDerivedValue(instance, typeof({typeDef.Type.FullyQualifiedName}){this.DerivedValueNamingArgument});");
+					}
+					sb.LeaveBlock("Serialize()");
+					sb.NewLine();
+					return;
 				}
 
 				if (hasPolymorphicDefinition)
@@ -3454,9 +3503,16 @@ namespace SnowBank.Serialization.Json.CodeGen
 				{
 					sb.AppendLine($"if (instance.GetType() != typeof({typeDef.Type.FullyQualifiedName}))");
 					sb.EnterBlock();
-					sb.AppendLine($"throw new {NotSupportedExceptionFullName}(\"Cannot serialize a polymorphic type. You must add at least one [JsonDerivedType] to the base class or interface.\");");
-					//sb.AppendLine($"{KnownTypeSymbols.CrystalJsonVisitorFullName}.VisitValue(instance, typeof({typeFullName}), writer);");
-					//sb.AppendLine("return;");
+					if (hasPolymorphicDefinition)
+					{ // all the derived types that the polymorphic parent lists are already handled
+						sb.AppendLine($"throw new {NotSupportedExceptionFullName}(\"Cannot serialize a polymorphic type. You must add at least one [JsonDerivedType] to the base class or interface.\");");
+					}
+					else
+					{
+						WriteRuntimeTypeDispatch(sb, typeDef, static (converter) => $"{converter}.Serialize(writer, x); return;");
+						sb.AppendLine($"writer.VisitDerivedValue(instance, typeof({typeDef.Type.FullyQualifiedName}){this.DerivedValueNamingArgument});");
+						sb.AppendLine("return;");
+					}
 					sb.LeaveBlock();
 				}
 
