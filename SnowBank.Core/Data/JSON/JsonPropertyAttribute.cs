@@ -52,6 +52,7 @@ namespace SnowBank.Data.Json
 		/// <para>If not specified, will use the default value for the member type (null, false, 0, ...)</para>
 		/// <para>A member that is absent from the document is read as this value. An explicit <c>null</c> is read as <c>null</c> when the type of the member is nullable, and as this value otherwise.</para>
 		/// <para>A <c>null</c> in a member of a nullable type is written as an explicit <c>null</c> with the default settings, since the absent member would be read as this value.</para>
+		/// <para>The value is converted once to the type of the member, in the same way as the equivalent JSON value: a string for an enum, a date or a <see cref="Guid"/>, a number of seconds for a <see cref="TimeSpan"/>, an array for a collection. Each object gets its own copy of a collection. A value that cannot be converted is reported when the type is first used, or by the source generator (<c>CJSON0032</c>).</para>
 		/// </remarks>
 		public object? DefaultValue { get; set; }
 

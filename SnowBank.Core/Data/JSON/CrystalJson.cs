@@ -2210,6 +2210,13 @@ namespace SnowBank.Data.Json
 			}
 
 
+			[Pure, MethodImpl(MethodImplOptions.NoInlining)]
+			public static JsonSerializationException Serialization_CouldNotConvertDefaultValueForMember(Type type, MemberInfo info, string declared, Exception? error)
+			{
+				var memberType = info is PropertyInfo pi ? pi.PropertyType : info is FieldInfo fi ? fi.FieldType : typeof(object);
+				return new JsonSerializationException($"Cannot convert the declared default value {declared} of {(info is PropertyInfo ? "property" : "field")} {type.GetFriendlyName()}.{info.Name} into the type {memberType.GetFriendlyName()}.", error);
+			}
+
 			#endregion
 
 			#region Parsing Errors...

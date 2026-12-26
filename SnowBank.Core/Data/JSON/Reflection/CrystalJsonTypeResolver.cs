@@ -1408,21 +1408,117 @@ namespace SnowBank.Data.Json
 
 		#endregion
 
+		/// <summary>Types with a declared default value that the current thread is converting</summary>
+		[ThreadStatic]
+		private static HashSet<Type>? TypesWithPendingDefaultValue;
+
+		/// <summary>Returns the default value of a member: the one declared by <see cref="JsonPropertyAttribute.DefaultValue"/>, or the default of the type</summary>
+		/// <returns>The value, and the function that creates a new instance for each object if the value can be modified</returns>
+		/// <exception cref="JsonSerializationException">If the declared value cannot be converted into the type of the member</exception>
+		private static (object? Value, Func<object?>? Factory) GetMemberDefaultValue(Type declaringType, MemberInfo member, Type memberType, object? declared, IJsonMemberConverterBridge? converter)
+		{
+			if (declared is null)
+			{
+				try
+				{
+					return (memberType.GetDefaultValue(), null);
+				}
+				catch (Exception e)
+				{
+					throw CrystalJson.Errors.Serialization_CouldNotGetDefaultValueForMember(declaringType, member, e);
+				}
+			}
+
+			// the conversion can need the definition of the declaring type, which is the one under construction
+			var pending = TypesWithPendingDefaultValue ??= [ ];
+			if (!pending.Add(declaringType))
+			{
+				throw CrystalJson.Errors.Serialization_CouldNotConvertDefaultValueForMember(declaringType, member, CrystalJson.Serialize(declared), null);
+			}
+			try
+			{
+				var value = ConvertDefaultValue(declared, memberType, converter);
+				return (value, IsSharedDefaultValue(value) ? null : () => ConvertDefaultValue(declared, memberType, converter));
+			}
+			catch (Exception e) when (!e.IsFatalError())
+			{
+				throw CrystalJson.Errors.Serialization_CouldNotConvertDefaultValueForMember(declaringType, member, CrystalJson.Serialize(declared), e);
+			}
+			finally
+			{
+				pending.Remove(declaringType);
+			}
+		}
+
+		/// <summary>Tests if all the objects can have the same instance of a default value</summary>
+		private static bool IsSharedDefaultValue(object value)
+			=> value is string or Uri or Version or Type or JsonString or JsonNumber or JsonBoolean or JsonDateTime
+			|| (value.GetType() is { IsValueType: true, IsGenericType: false });
+
+		/// <summary>Returns the type of the items of a collection, or <see langword="null"/> if this is not a collection</summary>
+		[UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "The interfaces of a collection that is the type of a member are preserved")]
+		private static Type? GetDefaultItemType(Type type)
+		{
+			if (type.IsArray) return type.GetElementType();
+			if (type == typeof(string) || typeof(JsonValue).IsAssignableFrom(type)) return null;
+			if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IEnumerable<>)) return type.GetGenericArguments()[0];
+			foreach (var candidate in type.GetInterfaces())
+			{
+				if (candidate.IsGenericType && candidate.GetGenericTypeDefinition() == typeof(IEnumerable<>)) return candidate.GetGenericArguments()[0];
+			}
+			return null;
+		}
+
 		/// <summary>Converts the declared default value of a member into the type of the member</summary>
-		/// <remarks><c>DefaultValue = 7</c> is an <see cref="int"/>, whatever the type of the member.</remarks>
-		private static object ConvertDefaultValue(object value, Type type)
+		/// <remarks>
+		/// <para><c>DefaultValue = 7</c> is an <see cref="int"/>, whatever the type of the member.</para>
+		/// <para>A value that is not a number is converted as if it was read from a document: <c>"2024-01-02"</c> for a <see cref="DateTime"/>, or <c>3</c> (seconds) for a <see cref="TimeSpan"/>.</para>
+		/// </remarks>
+		private static object ConvertDefaultValue(object declared, Type type, IJsonMemberConverterBridge? converter)
 		{
 			var target = Nullable.GetUnderlyingType(type) ?? type;
-			if (value.GetType() != target && value is sbyte or byte or short or ushort or int or uint or long or ulong or float or double)
+
+			if (declared.GetType() == target || target == typeof(object) || (declared is not Array && target.IsInstanceOfType(declared)))
 			{
-				if (target.IsEnum) return Enum.ToObject(target, value);
-				if (Type.GetTypeCode(target) is >= TypeCode.SByte and <= TypeCode.Decimal) return Convert.ChangeType(value, target, System.Globalization.CultureInfo.InvariantCulture);
+				return declared is Array array ? array.Clone() : declared;
 			}
-			return value;
+
+			bool isNumber = Type.GetTypeCode(target) is >= TypeCode.SByte and <= TypeCode.Decimal; // this is also true for an enum
+			if (isNumber && declared is Enum)
+			{
+				declared = Convert.ChangeType(declared, Enum.GetUnderlyingType(declared.GetType()), CultureInfo.InvariantCulture);
+			}
+			if (isNumber && declared is sbyte or byte or short or ushort or int or uint or long or ulong or float or double)
+			{
+				var number = Convert.ChangeType(declared, target.IsEnum ? Enum.GetUnderlyingType(target) : target, CultureInfo.InvariantCulture);
+				if (declared is float or double)
+				{ // ChangeType(..) rounds to the nearest integer, and returns infinity for a number that is too large
+					double before = Convert.ToDouble(declared, CultureInfo.InvariantCulture);
+					double after = Convert.ToDouble(number, CultureInfo.InvariantCulture);
+					bool isReal = number is float or double or decimal;
+					if (isReal ? double.IsInfinity(after) && !double.IsInfinity(before) : after != before) throw new InvalidCastException($"The value is not in the range of type {target.GetFriendlyName()}.");
+				}
+				return target.IsEnum ? Enum.ToObject(target, number) : number;
+			}
+
+			if (declared is Array items && converter is null && GetDefaultItemType(target) is { } itemType)
+			{ // the items follow the same rules
+				foreach (var item in items)
+				{
+					if (item is null ? itemType.IsValueType && Nullable.GetUnderlyingType(itemType) is null : ConvertDefaultValue(item, itemType, null) is null)
+					{
+						throw new InvalidCastException($"The items cannot be null in type {target.GetFriendlyName()}.");
+					}
+				}
+			}
+
+			var json = JsonValue.FromValue(declared);
+			var value = converter is not null ? converter.UnpackBoxed(json, CrystalJson.DefaultResolver) : json.Bind(type, CrystalJson.DefaultResolver);
+			return target.IsInstanceOfType(value) ? value! : throw new InvalidCastException($"The value cannot be read as type {target.GetFriendlyName()}.");
 		}
 
 		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
-		private static bool FilterMemberByAttributes(MemberInfo member, bool hasDataContract, ref string name, ref object? defaultValue, ref CrystalJsonMemberFlags flags)
+		private static bool FilterMemberByAttributes(MemberInfo member, bool hasDataContract, ref string name, ref CrystalJsonMemberFlags flags)
 		{
 			// [JsonBooleanLiterals(null, ...)] means "do not emit for false", which is the SAME rule as
 			// [JsonIgnore(Condition = WhenWritingDefault)] on a bool. Resolving it into the flag here, once at
@@ -1975,18 +2071,8 @@ namespace SnowBank.Data.Json
 				var jp = FindPropertyAttribute(field);
 
 				string name = jp?.PropertyName ?? field.Name;
-				object? defaultValue;
-				try
-				{
-					defaultValue = jp?.DefaultValue is { } declared ? ConvertDefaultValue(declared, fieldType) : fieldType.GetDefaultValue();
-				}
-				catch (Exception e)
-				{
-					throw CrystalJson.Errors.Serialization_CouldNotGetDefaultValueForMember(type, field, e);
-				}
-
 				var flags = CrystalJsonMemberFlags.None;
-				if (!FilterMemberByAttributes(field, hasDataContract, ref name, ref defaultValue, ref flags))
+				if (!FilterMemberByAttributes(field, hasDataContract, ref name, ref flags))
 				{
 					continue; // skip
 				}
@@ -2006,6 +2092,8 @@ namespace SnowBank.Data.Json
 					binder = GenericJsonValueBinder;
 				}
 
+				var (defaultValue, defaultValueFactory) = GetMemberDefaultValue(type, field, fieldType, jp?.DefaultValue, customConverter);
+
 				if (IsInitOnlyMember(field)) flags |= CrystalJsonMemberFlags.InitOnly;
 				if (IsRequiredMember(field)) flags |= CrystalJsonMemberFlags.Required;
 				if (IsKeyMember(field)) flags |= CrystalJsonMemberFlags.Key;
@@ -2022,6 +2110,8 @@ namespace SnowBank.Data.Json
 					NullableOfType = GetNullableType(fieldType),
 					Attributes = jp,
 					DefaultValue = defaultValue,
+					DefaultValueFactory = defaultValueFactory,
+					TypeDefaultValue = fieldType.GetDefaultValue(),
 					Getter = field.CompileGetter(),
 					Setter = field.CompileSetter(),
 					CustomConverter = customConverter,
@@ -2053,18 +2143,8 @@ namespace SnowBank.Data.Json
 				var jp = FindPropertyAttribute(property);
 
 				string name = jp?.PropertyName ?? property.Name;
-				object? defaultValue;
-				try
-				{
-					defaultValue = jp?.DefaultValue is { } declared ? ConvertDefaultValue(declared, propertyType) : propertyType.GetDefaultValue();
-				}
-				catch (Exception e)
-				{
-					throw CrystalJson.Errors.Serialization_CouldNotGetDefaultValueForMember(type, property, e);
-				}
-
 				var flags = CrystalJsonMemberFlags.None;
-				if (!FilterMemberByAttributes(property, hasDataContract, ref name, ref defaultValue, ref flags))
+				if (!FilterMemberByAttributes(property, hasDataContract, ref name, ref flags))
 				{ // skip it !
 					continue; // skip
 				}
@@ -2106,6 +2186,8 @@ namespace SnowBank.Data.Json
 				}
 
 				if (setter == null) flags |= CrystalJsonMemberFlags.ReadOnly;
+				var (defaultValue, defaultValueFactory) = GetMemberDefaultValue(type, property, propertyType, jp?.DefaultValue, customConverter);
+
 				if (IsInitOnlyMember(property)) flags |= CrystalJsonMemberFlags.InitOnly;
 				if (IsRequiredMember(property)) flags |= CrystalJsonMemberFlags.Required;
 				if (IsKeyMember(property)) flags |= CrystalJsonMemberFlags.Key;
@@ -2122,6 +2204,8 @@ namespace SnowBank.Data.Json
 					NullableOfType = GetNullableType(propertyType),
 					Attributes = jp,
 					DefaultValue = defaultValue,
+					DefaultValueFactory = defaultValueFactory,
+					TypeDefaultValue = propertyType.GetDefaultValue(),
 					Getter = getter,
 					Setter = setter,
 					CustomConverter = customConverter,
@@ -2960,32 +3044,39 @@ namespace SnowBank.Data.Json
 			for (int i = 0; i < members.Length; i++)
 			{
 				var member = members[i];
-				bool covered = false;
-				foreach (var entry in bound)
+				updated[i] = member;
+				for (int j = 0; j < bound.Length; j++)
 				{
-					if (ReferenceEquals(entry.Member, member)) { covered = true; break; }
+					if (!ReferenceEquals(bound[j].Member, member)) continue;
+					var parameter = bound[j].Parameter;
+					updated[i] = member with
+					{
+						Flags = member.Flags | CrystalJsonMemberFlags.ConstructorBound,
+						HasParameterDefault = parameter.HasDefaultValue,
+						ParameterDefaultValue = parameter.HasDefaultValue ? GetParameterDefaultValue(parameter) : null,
+					};
+					bound[j] = (updated[i], parameter);
+					break;
 				}
-				updated[i] = covered ? member with { Flags = member.Flags | CrystalJsonMemberFlags.ConstructorBound } : member;
 			}
 			members = updated;
 
 			reason = null;
 			var selectedConstructor = selected;
-			var fields = bound;
+			var fields = Array.ConvertAll(bound, static (entry) => entry.Member);
 			return (obj, resolver) =>
 			{
 				var arguments = new object?[fields.Length];
 				for (int i = 0; i < fields.Length; i++)
 				{
-					var (member, parameter) = fields[i];
+					var member = fields[i];
 					if (!obj.TryGetValue(member.Name, out var child))
 					{ // absent from the document
 						if ((member.IsRequired && member.IsNotNull) || member.IsRequiredPresence)
 						{ // a C# `required` member of a non-nullable type, and [DataMember(IsRequired=true)], both need a value here
 							throw CrystalJson.Errors.Parsing_FieldIsNullOrMissing(obj, member.Name, null);
 						}
-						// the declared default of the member wins, since the writers omit it, then the default value of the parameter, then the default of the type
-						arguments[i] = member.HasDefaultValue ? member.DefaultValue : parameter.HasDefaultValue ? GetParameterDefaultValue(parameter) : member.Type.GetDefaultValue();
+						arguments[i] = member.GetMissingValue();
 						continue;
 					}
 					if (child.IsNull)
@@ -2994,7 +3085,7 @@ namespace SnowBank.Data.Json
 						{
 							throw CrystalJson.Errors.Parsing_FieldIsNullOrMissing(obj, member.Name, null);
 						}
-						arguments[i] = member.HasDefaultValue && member.IsNotNull ? member.DefaultValue : member.Type.GetDefaultValue();
+						arguments[i] = member.GetNullValue();
 						continue;
 					}
 					// a binding failure surfaces as the member binder's own JsonBindingException, which names the member
@@ -3015,7 +3106,7 @@ namespace SnowBank.Data.Json
 		/// <remarks>Reflection returns the default value of a nullable enum as its underlying integer, which cannot be converted back when the constructor is invoked.</remarks>
 		private static object? GetParameterDefaultValue(ParameterInfo parameter)
 		{
-			var value = parameter.DefaultValue;
+			var value = parameter.DefaultValue ?? parameter.ParameterType.GetDefaultValue(); // the default of a struct is null
 			return value is not null && Nullable.GetUnderlyingType(parameter.ParameterType) is { IsEnum: true } enumType ? Enum.ToObject(enumType, value) : value;
 		}
 

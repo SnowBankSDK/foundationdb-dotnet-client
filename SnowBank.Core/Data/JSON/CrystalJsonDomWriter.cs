@@ -1067,7 +1067,7 @@ namespace SnowBank.Data.Json
 				}
 				else if (m_discardDefaults)
 				{ // omit 0, false, null, or the declared default of the member
-					if (member.IsDefaultValue(v)) continue;
+					if (member.IsOmittedAsDefault(v)) continue;
 					obj[FormatName(member.Name)] = v == null ? JsonNull.Null : PackMemberValue(ref context, member, v);
 				}
 				else if (v == null)

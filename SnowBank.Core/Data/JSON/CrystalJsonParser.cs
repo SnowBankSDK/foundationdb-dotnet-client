@@ -910,7 +910,7 @@ namespace SnowBank.Data.Json
 					}
 					if (member.HasDefaultValue)
 					{ // the writers omit the declared default value of the member
-						member.Setter?.Invoke(instance, member.DefaultValue);
+						member.Setter?.Invoke(instance, member.GetMissingValue());
 					}
 					continue;
 				}
@@ -922,7 +922,7 @@ namespace SnowBank.Data.Json
 					}
 					if (member.HasDefaultValue)
 					{ // the initializer of the member could have set another value
-						member.Setter?.Invoke(instance, member.IsNotNull ? member.DefaultValue : null);
+						member.Setter?.Invoke(instance, member.GetNullValue());
 					}
 					continue;
 				}

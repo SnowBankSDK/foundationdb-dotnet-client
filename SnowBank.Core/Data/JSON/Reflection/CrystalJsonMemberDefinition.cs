@@ -81,9 +81,42 @@ namespace SnowBank.Data.Json
 		/// <summary>Default value for this member (when it is missing)</summary>
 		public object? DefaultValue { get; init; }
 
+		/// <summary>Default value of the type of this member</summary>
+		internal object? TypeDefaultValue { get; init; }
+
+		/// <summary>Function that creates the default value of this member, when each object needs its own instance (arrays, collections, ...)</summary>
+		internal Func<object?>? DefaultValueFactory { get; init; }
+
+		/// <summary>Default value of the constructor parameter that this member is bound to</summary>
+		/// <remarks>This is only used when the member does not declare a default value itself.</remarks>
+		internal object? ParameterDefaultValue { get; init; }
+
+		/// <summary>If <see langword="true"/>, the member is bound to a constructor parameter that has a default value</summary>
+		internal bool HasParameterDefault { get; init; }
+
+		/// <summary>Value of this member when it is absent from the document</summary>
+		/// <remarks>The declared default value of the member comes first, then the default value of the constructor parameter, then the default of the type.</remarks>
+		private object? MissingValue => !this.HasDefaultValue && this.HasParameterDefault ? this.ParameterDefaultValue : this.DefaultValue;
+
+		/// <summary>Returns the value to assign to this member when it is absent from the document</summary>
+		internal object? GetMissingValue() => this.DefaultValueFactory is not null ? this.DefaultValueFactory() : this.MissingValue;
+
+		/// <summary>Returns the value to assign to this member when it is an explicit <see langword="null"/> in the document</summary>
+		internal object? GetNullValue()
+			=> this.HasDefaultValue && this.IsNotNull && !IsDefaultWrittenAsNull(this.Type) ? GetMissingValue() : this.TypeDefaultValue;
+
+		/// <summary>Tests if the default value of a type is written as <see langword="null"/></summary>
+		private static bool IsDefaultWrittenAsNull(Type type)
+			=> type == typeof(Guid) || type == typeof(Slice) || type == typeof(char) || type == typeof(Uuid128) || type == typeof(Uuid96) || type == typeof(Uuid80) || type == typeof(Uuid64);
+
 		/// <summary>If <see langword="true"/>, a <see langword="null"/> must be written even when the settings omit them</summary>
-		/// <remarks>A member that is absent from the document is read as the declared default, which is not <see langword="null"/>.</remarks>
-		internal bool IsNullAlwaysWritten => this.HasDefaultValue && !this.IsNotNull;
+		/// <remarks>A member that is absent from the document is read as another value than <see langword="null"/>.</remarks>
+		internal bool IsNullAlwaysWritten => !this.IsNotNull && this.MissingValue is not null;
+
+		/// <summary>Tests if a value of this member is omitted when the settings discard the default values</summary>
+		/// <remarks>A document without a required member cannot be read.</remarks>
+		internal bool IsOmittedAsDefault(object? value)
+			=> IsDefaultValue(value) && !this.IsRequiredPresence && !(this.IsRequired && this.IsNotNull && value is not null);
 
 		/// <summary>Func that can return the value of this member in an instance of the containing type</summary>
 		public required Func<object, object?> Getter { get; init; }
@@ -101,8 +134,9 @@ namespace SnowBank.Data.Json
 		/// <summary>Delegate that can bind JSON values to a type that is assignable to this member</summary>
 		public required CrystalJsonTypeBinder Binder { get; init; }
 
-		/// <summary>Returns <see langword="true"/> if a possible value for this member is the default value for this member's type (<see langword="null"/> for ref types or Nullable&lt;T&gt;, <see langword="0"/> for numbers, <see langword="false"/> for booleans, ...)</summary>
-		public bool IsDefaultValue(object? value) => this.DefaultValue?.Equals(value) ?? (value is null);
+		/// <summary>Returns <see langword="true"/> if a value of this member is the one that is read when the member is absent from the document</summary>
+		/// <remarks>This is the declared default value of the member, or the default value of its constructor parameter, or the default of its type (<see langword="null"/> for ref types or Nullable&lt;T&gt;, <see langword="0"/> for numbers, <see langword="false"/> for booleans, ...)</remarks>
+		public bool IsDefaultValue(object? value) => this.MissingValue?.Equals(value) ?? (value is null);
 
 		/// <summary>Cache for the various encoded versions of a property name</summary>
 		public required JsonEncodedPropertyName EncodedName { get; init; }

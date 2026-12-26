@@ -3021,7 +3021,7 @@ namespace SnowBank.Data.Json
 				}
 				else if (discardDefaults)
 				{ // ignore 0, false, DateTime.MinValue, ...
-					if (member.IsDefaultValue(child)) continue;
+					if (member.IsOmittedAsDefault(child)) continue;
 				}
 				else if (discardNulls)
 				{ // ignore null (classes, Nullable<T>, ...)
