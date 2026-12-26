@@ -637,15 +637,93 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			return (diagnostics.Select(static d => d.Id).ToList(), output.GetDiagnostics().Where(static d => d.Severity >= DiagnosticSeverity.Warning).ToList());
 		}
 
+		/// <summary>Types that the generator cannot handle, when they are only used inside a nested collection</summary>
+		private static IEnumerable<TestCaseData> UnsupportedItems()
+		{
+			yield return Case("interface", "public interface X { int A { get; } }");
+			yield return Case("abstract class", "public abstract class X { public int A { get; set; } }");
+			yield return Case("no matching constructor", "public class X { public X(int a, string other) { this.A = a; } public int A { get; } }");
+			yield return Case("member with an interface type", "public class X { public Y? A { get; set; } } public interface Y { int B { get; } }");
+			yield return Case("member with an abstract type", "public class X { public List<Y>? A { get; set; } } public abstract class Y { public int B { get; set; } }");
+			yield return Case("member without a matching constructor", "public class X { public Y? A { get; set; } } public class Y { public Y(int other) { } public int B { get; } }");
+			yield return Case("own format", "public class X : IJsonPackable { public JsonValue JsonPack(CrystalJsonSettings settings, ICrystalJsonTypeResolver resolver) => 1; }");
+			yield return Case("internal member", "public class X { internal int A { get; set; } }");
+			yield return Case("legacy callback", "public class X { [System.Runtime.Serialization.OnDeserialized] public void Done(System.Runtime.Serialization.StreamingContext context) { } }");
+			yield return Case("same generated name", "public class X { public Box<int?, List<int>>? A { get; set; } public Box<int?, List<string>>? B { get; set; } } public class Box<T, U> { public T? First { get; set; } public U? Second { get; set; } }");
+			yield return Case("reserved type name", "public class Default { public int A { get; set; } } public class X : Default { public Default? B { get; set; } }");
+			yield return Case("reserved member name", "public class X { public int Set { get; set; } public int Create { get; set; } }");
+			yield return Case("keyword", "public class X { public int @class { get; set; } }");
+			yield return Case("presence method", "public class X { public required int A { get; set; } public bool HasA { get; set; } }");
+			yield return Case("dynamic", "public class X { public List<dynamic>? A { get; set; } }");
+			yield return Case("multi-dimensional array", "public class X { public int[,]? A { get; set; } }");
+			yield return Case("ref struct", "public class X { public System.ReadOnlySpan<char> A => default; }");
+			yield return Case("obsolete member", "public class X { [System.Obsolete(\"no\", true)] public int A { get; set; } }");
+
+			static TestCaseData Case(string name, string types) => new TestCaseData(types).SetArgDisplayNames(name);
+		}
+
+		[TestCaseSource(nameof(UnsupportedItems))]
+		public void Test_An_Unsupported_Item_Type_Is_Left_To_The_Runtime(string types)
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var member in (string[]) [ "List<List<X>>", "X[][]", "IReadOnlyDictionary<string, X>", "Dictionary<string, Dictionary<string, X>>" ])
+				{
+					var (ids, problems) = Generate(types + " public class Root { public " + member + "? Items { get; set; } public List<Root[]>? Others { get; set; } }");
+					Assert.That(ids, Is.Empty, member);
+					Assert.That(problems, Is.Empty, member);
+				}
+			}
+		}
+
 		[Test]
-		public void Test_Two_Item_Types_With_The_Same_Name_Are_Reported()
+		public void Test_An_Unsupported_Item_Type_Does_Not_Remove_The_Others()
+		{
+			var compilation = GeneratorProbeHarness.Compile("""
+				using System.Collections.Generic;
+				using SnowBank.Data;
+				using SnowBank.Data.Json;
+
+				namespace Probe
+				{
+					public interface IThing { int A { get; } }
+					public class Bad { public IThing? Thing { get; set; } public List<List<Lost>>? Items { get; set; } public Shared? Shared { get; set; } }
+					public class Lost { public int A { get; set; } }
+					public class Shared { public int A { get; set; } }
+					public class Good { public List<List<Better>>? Items { get; set; } }
+					public class Better { public int A { get; set; } }
+
+					public class Root
+					{
+						public List<List<Bad>>? Bads { get; set; }
+						public List<List<Good>>? Goods { get; set; }
+						public List<List<Shared>>? Shareds { get; set; }
+					}
+
+					[CrystalJsonConverter]
+					[CrystalSerializable(typeof(Root))]
+					public static partial class Converters { }
+				}
+				""");
+			var (containers, diagnostics) = GeneratorProbeHarness.RunGeneratorAndCaptureContainers(compilation);
+			Assert.That(diagnostics, Is.Empty);
+			Assert.That(containers["Converters"].IncludedTypes.Select(static t => t.Name), Is.EquivalentTo(new[] { "Root", "Good", "Better", "Shared" }));
+		}
+
+		[Test]
+		public void Test_Two_Member_Types_With_The_Same_Name_Are_Reported()
 		{
 			const string HOSTS = """
 				public class A { public class Item { public int X { get; set; } } }
 				public class B { public class Item { public int Y { get; set; } } }
 				""";
-			var (ids, problems) = Generate(HOSTS + "public class Root { public List<A.Item>? First { get; set; } public List<B.Item>? Second { get; set; } }");
+			var (ids, problems) = Generate(HOSTS + "public class Root { public A.Item? First { get; set; } public B.Item? Second { get; set; } }");
 			Assert.That(ids, Is.EqualTo(new[] { "CJSON0031" }));
+			Assert.That(problems, Is.Empty);
+
+			// the runtime serializer handles the second type when both are only items
+			(ids, problems) = Generate(HOSTS + "public class Root { public List<A.Item>? First { get; set; } public List<B.Item>? Second { get; set; } }");
+			Assert.That(ids, Is.Empty);
 			Assert.That(problems, Is.Empty);
 
 			// control: one of the two types alone is not reported

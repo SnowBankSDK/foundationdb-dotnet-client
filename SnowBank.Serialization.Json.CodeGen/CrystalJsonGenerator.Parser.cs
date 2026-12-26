@@ -964,7 +964,114 @@ namespace SnowBank.Serialization.Json.CodeGen
 			/// <param name="xmlProfile">The container's resolved XML format profile, or <see langword="null"/> when it produces no XML (which makes the whole member-level XML vocabulary inert, diagnostics included)</param>
 			private void CrawlIncludedTypes(Queue<INamedTypeSymbol> work, HashSet<INamedTypeSymbol> mappedTypes, List<CrystalJsonTypeMetadata> includedTypes, string? propertyNamingPolicy, string? xmlProfile)
 			{
-				while(work.Count > 0 || this.DeferredItemTypes.Count > 0)
+				CrawlQueuedTypes(work, mappedTypes, includedTypes, propertyNamingPolicy, xmlProfile);
+
+				// the optional types come last, one by one: each is kept with all the types it refers to, or left to the runtime serializer
+				for (int i = 0; i < this.OptionalItemTypes.Count; i++)
+				{
+					var type = this.OptionalItemTypes[i];
+					if (mappedTypes.Contains(type) || this.ExcludedTypes.Contains(type)) continue;
+
+					int diagnosticCount = this.Diagnostics.Count;
+					int includedCount = includedTypes.Count;
+					int optionalCount = this.OptionalItemTypes.Count;
+					int mappedCount = this.MappedTypesInOrder.Count;
+
+					IncludeType(type, mappedTypes, work);
+					CrawlQueuedTypes(work, mappedTypes, includedTypes, propertyNamingPolicy, xmlProfile, stopAfterDiagnostics: diagnosticCount);
+
+					if (this.Diagnostics.Count == diagnosticCount && CanGenerateTypes(includedTypes, includedCount))
+					{
+						continue;
+					}
+
+					Kenobi($"### Leave {type} to the runtime serializer");
+					work.Clear();
+					this.DeferredItemTypes.Clear();
+					this.Diagnostics.RemoveRange(diagnosticCount, this.Diagnostics.Count - diagnosticCount);
+					includedTypes.RemoveRange(includedCount, includedTypes.Count - includedCount);
+					this.IncludedSymbols.RemoveRange(includedCount, this.IncludedSymbols.Count - includedCount);
+					this.OptionalItemTypes.RemoveRange(optionalCount, this.OptionalItemTypes.Count - optionalCount);
+					for (int j = mappedCount; j < this.MappedTypesInOrder.Count; j++)
+					{
+						mappedTypes.Remove(this.MappedTypesInOrder[j]);
+						this.ExcludedTypes.Remove(this.MappedTypesInOrder[j]);
+					}
+					this.MappedTypesInOrder.RemoveRange(mappedCount, this.MappedTypesInOrder.Count - mappedCount);
+					this.ExcludedTypes.Add(type);
+				}
+			}
+
+			/// <summary>Types of the list of included types, in the same order</summary>
+			private List<INamedTypeSymbol> IncludedSymbols { get; } = [ ];
+
+			/// <summary>Names that the generated proxies and property tables declare next to the members of the type</summary>
+			private static readonly HashSet<string> GeneratedMemberNames = new(StringComparer.Ordinal)
+			{
+				"Clone", "Converter", "Create", "EqualityContract", "Equals", "Exists", "FromValue", "Get", "GetAllNames", "GetContext", "GetHashCode", "GetPath", "GetType", "IsNullOrEmpty", "IsNullOrMissing", "IsObject", "IsObjectOrMissing", "Item",
+				"JsonPack", "JsonSerialize", "m_value", "MemberwiseClone", "PrintMembers", "PropertyEncodedNames", "PropertyNames", "ReadOnly", "Set", "ToJsonValue", "ToMutable", "ToReadOnly", "ToString", "ToValue", "With", "Writable",
+			};
+
+			/// <summary>Tests if the code generated for the last types of the list would compile</summary>
+			/// <param name="includedTypes">All the types of the container</param>
+			/// <param name="start">Index of the first type to test</param>
+			private bool CanGenerateTypes(List<CrystalJsonTypeMetadata> includedTypes, int start)
+			{
+				for (int i = start; i < includedTypes.Count; i++)
+				{
+					var typeDef = includedTypes[i];
+					if (IsReservedName(typeDef.Name, SelfScopeReservedNames))
+					{
+						return false;
+					}
+
+					if (typeDef.Type.IsAbstract && !typeDef.IsPolymorphicRoot && !typeDef.DefersUnpack && !typeDef.HasUnpackHook && !typeDef.IsUnion
+						&& !includedTypes.Any(parent => parent.DerivedTypes.Any(derived => derived.Type.Ref.Equals(typeDef.Type.Ref))))
+					{ // the generated Unpack cannot create an interface or an abstract class
+						return false;
+					}
+
+					var memberNames = new HashSet<string>(typeDef.Members.Select(static m => m.MemberName), StringComparer.Ordinal);
+					foreach (var member in typeDef.Members)
+					{
+						if (IsReservedName(member.MemberName, GeneratedMemberNames) || (member.IsRequired && memberNames.Contains("Has" + member.MemberName)))
+						{
+							return false;
+						}
+					}
+
+					foreach (var current in GetTypeHierarchy(this.IncludedSymbols[i]))
+					{
+						foreach (var member in current.GetMembers())
+						{
+							var memberType = (member as IPropertySymbol)?.Type ?? (member as IFieldSymbol)?.Type;
+							if (memberType is not null && memberNames.Contains(member.Name) && (!CanNameType(memberType) || IsObsoleteError(member)))
+							{
+								return false;
+							}
+						}
+					}
+				}
+				return true;
+
+				static bool IsReservedName(string name, HashSet<string> reserved) => reserved.Contains(name) || SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None;
+
+				static bool IsObsoleteError(ISymbol symbol) => symbol.GetAttributes().Any(static a => a.AttributeClass?.ToDisplayString() == "System.ObsoleteAttribute" && a.ConstructorArguments.Length > 1 && a.ConstructorArguments[1].Value is true);
+
+				// types that are not valid type arguments, or that have no converter
+				static bool CanNameType(ITypeSymbol type) => type switch
+				{
+					IArrayTypeSymbol array => array.Rank == 1 && CanNameType(array.ElementType),
+					INamedTypeSymbol named => !named.IsRefLikeType && !IsObsoleteError(named) && named.TypeArguments.All(CanNameType),
+					_ => type.TypeKind is not (TypeKind.Dynamic or TypeKind.Pointer or TypeKind.FunctionPointer),
+				};
+			}
+
+			/// <summary>Parses the types of the queue, and all the types they refer to</summary>
+			/// <param name="stopAfterDiagnostics">Stops as soon as there are more diagnostics than this number</param>
+			private void CrawlQueuedTypes(Queue<INamedTypeSymbol> work, HashSet<INamedTypeSymbol> mappedTypes, List<CrystalJsonTypeMetadata> includedTypes, string? propertyNamingPolicy, string? xmlProfile, int stopAfterDiagnostics = int.MaxValue)
+			{
+				while ((work.Count > 0 || this.DeferredItemTypes.Count > 0) && this.Diagnostics.Count <= stopAfterDiagnostics)
 				{
 					if (work.Count == 0)
 					{
@@ -980,6 +1087,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 						if (typeDef is not null)
 						{
 							includedTypes.Add(typeDef);
+							this.IncludedSymbols.Add(type);
 
 							foreach (var (derivedSymbol, _, _) in typeDef.DerivedTypes)
 							{
@@ -1611,6 +1719,13 @@ namespace SnowBank.Serialization.Json.CodeGen
 			/// <summary>Types of items that are only included once all the other types are known, so that they never take the name of another type</summary>
 			private Queue<INamedTypeSymbol> DeferredItemTypes { get; } = [ ];
 
+			/// <summary>Types of items that are only included if their generated code compiles without any diagnostic; otherwise, the runtime serializer handles them</summary>
+			/// <remarks>These are the types that are only found inside nested collections, read-only dictionaries, or under the name of a nested or generic type.</remarks>
+			private List<INamedTypeSymbol> OptionalItemTypes { get; } = [ ];
+
+			/// <summary>Types added by <see cref="IncludeType"/>, in order, including the ones that were excluded because of their name</summary>
+			private List<INamedTypeSymbol> MappedTypesInOrder { get; } = [ ];
+
 			/// <summary>Adds a type to the list of types to generate, unless another type has the same generated name</summary>
 			private void IncludeType(INamedTypeSymbol type, HashSet<INamedTypeSymbol> mappedTypes, Queue<INamedTypeSymbol> work)
 			{
@@ -1625,6 +1740,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					if (GetSerializerScopeName(other) == name)
 					{ // both types would be generated in the same scope
 						this.ExcludedTypes.Add(type);
+						this.MappedTypesInOrder.Add(type);
 						ReportDuplicateTypeName(type, other);
 						return;
 					}
@@ -1632,10 +1748,11 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 				Kenobi("### Include " + type);
 				mappedTypes.Add(type);
+				this.MappedTypesInOrder.Add(type);
 				work.Enqueue(type);
 			}
 
-			/// <summary>Types that were excluded because of their name, which are reported once</summary>
+			/// <summary>Types that have no generated converter: another type has the same generated name, or they were optional and their code cannot be generated</summary>
 			private HashSet<INamedTypeSymbol> ExcludedTypes { get; } = new(SymbolEqualityComparer.Default);
 
 			/// <summary>Reports <c>CJSON0031</c> on a referenced type that has the same generated name as another type of the container</summary>
@@ -1655,9 +1772,13 @@ namespace SnowBank.Serialization.Json.CodeGen
 				);
 			}
 
+			/// <summary>Tests if a type is neither generic nor nested, nor an array</summary>
+			private static bool HasSimpleName(ITypeSymbol type) => type is INamedTypeSymbol { IsGenericType: false, ContainingType: null };
+
 			/// <summary>Adds the types of the keys, values or items of a collection, at any depth</summary>
+			/// <param name="optional">The collection is itself an item that the runtime serializer can handle</param>
 			/// <returns><see langword="true"/> if the type is a collection; otherwise, <see langword="false"/></returns>
-			private bool MaybeAddItemTypes(TypeMetadata metadata, ITypeSymbol type, HashSet<INamedTypeSymbol> mappedTypes, Queue<INamedTypeSymbol> work)
+			private bool MaybeAddItemTypes(TypeMetadata metadata, ITypeSymbol type, HashSet<INamedTypeSymbol> mappedTypes, Queue<INamedTypeSymbol> work, bool optional = false)
 			{
 				if (metadata.IsRecursiveCollection)
 				{ // the types of its items were already inspected
@@ -1671,10 +1792,12 @@ namespace SnowBank.Serialization.Json.CodeGen
 					var pair = FindGenericInterface(type, metadata.KeyType is not null ? "IDictionary" : "IReadOnlyDictionary");
 					if (pair is not null)
 					{
-						MaybeAddItemType(keyType, pair.TypeArguments[0], mappedTypes, work);
+						optional |= metadata.KeyType is null;
+						MaybeAddItemType(keyType, pair.TypeArguments[0], mappedTypes, work, optional || !HasSimpleName(pair.TypeArguments[0]));
 						if (valueType is not null)
 						{
-							MaybeAddItemType(valueType, pair.TypeArguments[1], mappedTypes, work);
+							bool isSequence = valueType.ElementType is not null && valueType.KeyType is null && valueType.ReadOnlyKeyType is null;
+							MaybeAddItemType(valueType, pair.TypeArguments[1], mappedTypes, work, optional || (!isSequence && !HasSimpleName(pair.TypeArguments[1])));
 						}
 					}
 					return true;
@@ -1685,7 +1808,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					var item = type is IArrayTypeSymbol array ? array.ElementType : FindGenericInterface(type, "IEnumerable")?.TypeArguments[0];
 					if (item is not null)
 					{
-						MaybeAddItemType(metadata.ElementType, item, mappedTypes, work);
+						MaybeAddItemType(metadata.ElementType, item, mappedTypes, work, optional || !HasSimpleName(item));
 					}
 					return true;
 				}
@@ -1709,7 +1832,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				bool Matches(INamedTypeSymbol candidate) => candidate.Name == name && candidate.IsGenericType && candidate.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic";
 			}
 
-			private void MaybeAddItemType(TypeMetadata metadata, ITypeSymbol type, HashSet<INamedTypeSymbol> mappedTypes, Queue<INamedTypeSymbol> work)
+			private void MaybeAddItemType(TypeMetadata metadata, ITypeSymbol type, HashSet<INamedTypeSymbol> mappedTypes, Queue<INamedTypeSymbol> work, bool optional)
 			{
 				if (metadata.NullableOfType is not null)
 				{
@@ -1717,7 +1840,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					type = ((INamedTypeSymbol) type).TypeArguments[0];
 				}
 
-				if (metadata.IsPrimitive || MaybeAddItemTypes(metadata, type, mappedTypes, work))
+				if (metadata.IsPrimitive || MaybeAddItemTypes(metadata, type, mappedTypes, work, optional))
 				{
 					return;
 				}
@@ -1733,7 +1856,11 @@ namespace SnowBank.Serialization.Json.CodeGen
 					return;
 				}
 
-				if (target.ContainingType is null && !target.IsGenericType)
+				if (optional)
+				{
+					if (!mappedTypes.Contains(target)) this.OptionalItemTypes.Add(target);
+				}
+				else if (HasSimpleName(target))
 				{
 					IncludeType(target, mappedTypes, work);
 				}
@@ -3380,9 +3507,9 @@ namespace SnowBank.Serialization.Json.CodeGen
 				{
 					MaybeAddLinkedType(type, named, mappedTypes, work);
 				}
-				else
+				else if (type.ElementType is not null && typeSymbol is IArrayTypeSymbol array)
 				{ // an array has no named symbol
-					MaybeAddItemTypes(type, typeSymbol, mappedTypes, work);
+					MaybeAddItemType(type.ElementType, array.ElementType, mappedTypes, work, optional: array.ElementType is not INamedTypeSymbol);
 				}
 
 				var memberAttributes = member.GetAttributes();

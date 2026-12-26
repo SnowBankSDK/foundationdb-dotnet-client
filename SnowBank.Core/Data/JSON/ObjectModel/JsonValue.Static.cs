@@ -775,7 +775,7 @@ namespace SnowBank.Data.Json
 		/// <param name="resolver">Optional custom resolver used to bind the value into a managed type.</param>
 		/// <returns>Corresponding JSON value(JsonNumber, JsonObject, JsonArray, ...), or <see cref="JsonNull.Null"/> if <paramref name="value"/> is <c>null</c></returns>
 		/// <remarks>Consider using <see cref="FromValue{T}(T)"/> instead, if the type is known at compile time, in order to reduce runtime overhead.</remarks>
-		public static JsonValue FromValue(object? value, CrystalJsonSettings settings, ICrystalJsonTypeResolver? resolver = null)
+		public static JsonValue FromValue(object? value, CrystalJsonSettings? settings, ICrystalJsonTypeResolver? resolver = null)
 		{
 			if (value is null) return JsonNull.Null;
 			if (value is JsonValue jv) return jv;
