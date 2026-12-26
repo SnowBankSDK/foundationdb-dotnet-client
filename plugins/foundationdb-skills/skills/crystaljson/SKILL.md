@@ -512,6 +512,19 @@ members with no parameterless constructor), and it cannot be applied to a type d
 another type (a type reached through another type's member is registered automatically, and no
 attribute can be applied to it).
 
+### Values of a derived type *(7.4.8+)*
+
+A generated converter writes a value whose type derives from the declared type with all its members, in every
+position (member, `List<List<Animal>>`, dictionary value), even when no attribute lists the derived type:
+
+- **Write**: a derived type registered in the same container is written by its converter. Any other one is written by
+  the runtime serializer with the naming policy of the container, and no `$type` is added. With reflection disabled
+  (trimmed or AOT), that write throws `JsonReflectionDisabledException`: register the derived type.
+- **Read**: the declared type is created. A concrete `Animal` gives a plain `Animal`; an abstract class or an interface
+  throws `JsonBindingException`. A member declared as one gets the warning `CJSON0023`.
+- With `[JsonPolymorphic]` on the declared type, the `[JsonDerivedType]` list must be complete: a derived type missing
+  from it throws on write.
+
 ### Overriding a generated converter with a hand-written method *(7.4.5+)*
 
 The per-type scope a container generates is `partial`. An author can declare a `Serialize`, `Pack`, or
@@ -660,6 +673,7 @@ type-level converter wins over the duck-typed `JsonSerialize`/`JsonPack` methods
 | `CJSON0017` | error | a `[JsonBooleanLiterals]` argument has a type with no JSON format form; use a string, a bool, or a numeric value. The reflection path throws the same message when the contract is built |
 | `CJSON0018` | warning (suppressible) | `StrictLiterals` combined with a null false literal: strict mode enforces the configured literals, and with no false literal there is nothing on the false side to enforce. Generator-only on purpose, because it changes no behaviour (see below) |
 | `CJSON0013` | error | a format profile (`DataContractCompat`) combined with a naming policy (camelCase and friends); use the dual-container pattern instead. `PropertyNameCaseInsensitive` is NOT a trigger: it is a read-side tolerance for incoming member names and changes nothing about what the profile writes |
+| `CJSON0023` | warning | a member is declared as an abstract class or an interface without `[JsonPolymorphic]`: the value is written, but reading it back throws. Add `[JsonPolymorphic]` and the `[JsonDerivedType]` list, or suppress it on a type that is only written |
 | `CJSON0024` | error | *(7.4.5+)* a method named `Serialize`/`Pack`/`Unpack` in a generated per-type scope has an incompatible signature; the message names the expected one. Correct it or rename the method |
 | `CJSON0025` | warning | *(7.4.5+)* no `ReadOnly`/`Writable` proxy for a type that decides its own format (IJson* interfaces or a container hook): the generator cannot describe a shape it does not produce. The converter itself is unaffected |
 | `CJSON0026` | error | *(7.4.5+)* a registration resolves to a static class, usually an unqualified `typeof(X)` inside a container whose scope shadows the type name; the message names the qualification fix |

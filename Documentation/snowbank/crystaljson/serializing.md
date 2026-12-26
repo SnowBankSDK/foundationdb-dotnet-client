@@ -78,6 +78,37 @@ generator later without changing any stored document. The reflection path stays 
 when there is no typed schema to declare, or when quick and dirty is fine: a script, a test, a
 one-off tool.
 
+## Serialize a derived type
+
+A value can have a type that derives from the declared type of the member, or of the item in a
+collection. All the members of the value are written, even when no attribute lists the derived type:
+
+```csharp
+public class Animal { public string? Name { get; set; } }
+public class Dog : Animal { public int BarkLevel { get; set; } }
+public class Zoo { public List<List<Animal>>? Cages { get; set; } }
+
+[CrystalJsonConverter]
+[CrystalSerializable(typeof(Zoo))]
+public static partial class ZooSerializers { }
+
+var zoo = new Zoo { Cages = [ [ new Dog { Name = "Rex", BarkLevel = 7 } ] ] };
+ZooSerializers.Zoo.ToJsonText(zoo); // { "Cages": [ [ { "BarkLevel": 7, "Name": "Rex" } ] ] }
+```
+
+The document does not contain the type of the value, so the read uses the declared type:
+
+- A `List<List<Animal>>` reads plain `Animal` objects, and `BarkLevel` is ignored.
+- If `Animal` is an abstract class or an interface, the read throws `JsonBindingException`.
+
+To read the derived types back, add `[JsonPolymorphic]` and one `[JsonDerivedType]` per derived type
+to `Animal`. The list must then be complete: a derived type that is missing from it is not written,
+and the serializer throws.
+
+A generated container writes `Dog` with the runtime serializer. In an application that is trimmed or
+published with Native AOT, register the derived type with `[CrystalSerializable(typeof(Dog))]`.
+Without it, the write throws `JsonReflectionDisabledException`.
+
 ## Parse and navigate unknown JSON
 
 When the shape is dynamic or partially known, parse into the DOM and navigate. The parse entry

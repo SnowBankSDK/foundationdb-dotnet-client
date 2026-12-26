@@ -80,6 +80,37 @@ ad hoc et adopter le générateur plus tard sans changer aucun document stocké.
 réflexion reste le bon outil quand il n'y a pas de schéma typé à déclarer, ou quand un *quick and
 dirty* suffit : un script, un test, un outil jetable.
 
+## Sérialiser un type dérivé
+
+Une valeur peut avoir un type qui dérive du type déclaré du membre, ou de l'élément d'une collection.
+Tous les membres de la valeur sont écrits, même quand aucun attribut ne liste le type dérivé :
+
+```csharp
+public class Animal { public string? Name { get; set; } }
+public class Dog : Animal { public int BarkLevel { get; set; } }
+public class Zoo { public List<List<Animal>>? Cages { get; set; } }
+
+[CrystalJsonConverter]
+[CrystalSerializable(typeof(Zoo))]
+public static partial class ZooSerializers { }
+
+var zoo = new Zoo { Cages = [ [ new Dog { Name = "Rex", BarkLevel = 7 } ] ] };
+ZooSerializers.Zoo.ToJsonText(zoo); // { "Cages": [ [ { "BarkLevel": 7, "Name": "Rex" } ] ] }
+```
+
+Le document ne contient pas le type de la valeur, donc la lecture utilise le type déclaré :
+
+- Une `List<List<Animal>>` relit de simples objets `Animal`, et `BarkLevel` est ignoré.
+- Si `Animal` est une classe abstraite ou une interface, la lecture lève `JsonBindingException`.
+
+Pour relire les types dérivés, ajoutez `[JsonPolymorphic]` et un `[JsonDerivedType]` par type dérivé
+sur `Animal`. La liste doit alors être complète : un type dérivé qui n'y figure pas n'est pas écrit,
+et le sérialiseur lève une exception.
+
+Un conteneur généré écrit `Dog` avec le sérialiseur runtime. Dans une application *trimmed* ou publiée
+en Native AOT, inscrivez le type dérivé avec `[CrystalSerializable(typeof(Dog))]`. Sans cela,
+l'écriture lève `JsonReflectionDisabledException`.
+
 ## Parser et naviguer du JSON inconnu
 
 Quand la forme est dynamique ou partiellement connue, parsez vers le DOM et naviguez. Le point
