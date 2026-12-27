@@ -421,6 +421,18 @@ namespace SnowBank.Data.Json.Tests
 		}
 
 		[Test]
+		public void Test_A_Tuple_Of_Nulls_Reads_Back()
+		{
+			var value = Tuple.Create((string?) null, (Version?) null);
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(CrystalJson.Deserialize<Tuple<string?, Version?>>(CrystalJson.Serialize(value)), Is.EqualTo(value));
+				Assert.That(JsonValue.FromValue(value).Required<Tuple<string?, Version?>>(), Is.EqualTo(value));
+				Assert.That(CrystalJson.Deserialize<Holder<Tuple<string?, Version?>>>(CrystalJson.Serialize(new Holder<Tuple<string?, Version?>> { Value = value })).Value, Is.EqualTo(value));
+			}
+		}
+
+		[Test]
 		public void Test_A_Very_Small_Number_Reads_Back()
 		{
 			using (Assert.EnterMultipleScope())

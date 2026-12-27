@@ -429,7 +429,8 @@ namespace SnowBank.Data.Json
 		private static JsonArray? ReadTupleItems(JsonObject value, Type type)
 		{
 			int count = type.GetGenericArguments().Length;
-			var prefix = HasItem(value, "m_Item", count) ? "m_Item" : HasItem(value, "Item", count) ? "Item" : null;
+			// the object is empty when all the items are null
+			var prefix = HasItem(value, "m_Item", count) ? "m_Item" : value.Count == 0 || HasItem(value, "Item", count) ? "Item" : null;
 			if (prefix is null) return null;
 
 			var items = new JsonArray(count);

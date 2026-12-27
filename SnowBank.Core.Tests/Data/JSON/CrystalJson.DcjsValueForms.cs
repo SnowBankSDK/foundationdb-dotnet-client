@@ -30,7 +30,9 @@ namespace SnowBank.Data.Json.Tests
 	using System.Collections.Concurrent;
 	using System.Collections.ObjectModel;
 	using System.Collections.Specialized;
+	using System.Globalization;
 	using System.Numerics;
+	using System.Runtime.CompilerServices;
 	using System.Runtime.Serialization.Json;
 
 	/// <summary>Values that <see cref="DataContractJsonSerializer"/> writes in a form of its own: <see cref="CrystalJsonSettings.DataContractCompat"/> writes the same form, and it is read with any settings</summary>
@@ -132,6 +134,7 @@ namespace SnowBank.Data.Json.Tests
 			yield return Case("List<KeyValuePair>", new List<KeyValuePair<string, int>> { new("a", 1) });
 			yield return Case("Tuple<int,string>", Tuple.Create(1, "a"));
 			yield return Case("Tuple with null", Tuple.Create((string?) null, 1));
+			yield return Case("Tuple of nulls", Tuple.Create((string?) null, (string?) null));
 			yield return Case("Tuple of forms", Tuple.Create(new byte[] { 1 }, Guid.Empty, new KeyValuePair<int, int>(1, 2)));
 		}
 
@@ -151,6 +154,88 @@ namespace SnowBank.Data.Json.Tests
 			yield return Case("Hashtable", new Hashtable { ["a"] = 1 });
 			yield return Case("IDictionary", (IDictionary) new Hashtable { ["a"] = 1 });
 			yield return Case("OrderedDictionary", new OrderedDictionary { ["a"] = 1 });
+		}
+
+		/// <summary>Queues and stacks, whose text also has the version and the free space with the legacy serializer</summary>
+		public static IEnumerable<TestCaseData> QueuesAndStacks()
+		{
+			yield return Case("Queue<int>", new Queue<int>([ 1, 2, 3 ]));
+			yield return Case("Queue<int> empty", new Queue<int>());
+			yield return Case("Queue<byte[]>", new Queue<byte[]>([ [ 1, 2 ], [ ] ]));
+			yield return Case("Queue", new Queue(new[] { "a", "b" }));
+			yield return Case("Stack<int>", new Stack<int>([ 1, 2, 3 ]));
+			yield return Case("Stack<Guid>", new Stack<Guid>([ Guid.Empty ]));
+			yield return Case("Stack", new Stack(new[] { "a", "b" }));
+			yield return Case("List<Queue<int>>", new List<Queue<int>> { new([ 1, 2 ]), new() });
+			yield return Case("Dictionary<string,Stack<int>>", new Dictionary<string, Stack<int>> { ["a"] = new([ 1, 2 ]) });
+			yield return Case("List<double?>", new List<double?> { double.NegativeInfinity, null });
+			yield return Case("char?[]", new char?[] { '\0', null, 'c' });
+			yield return Case("Guid?", (Guid?) Guid.Empty);
+			yield return Case("Complex?", (Complex?) new Complex(1, -2));
+			yield return Case("BigInteger[]", new BigInteger[] { 0, -1, BigInteger.Pow(2, 100) });
+			yield return Case("ArraySegment range", new ArraySegment<int>([ 1, 2, 3, 4 ], 1, 2));
+			yield return Case("ArraySegment empty", new ArraySegment<byte>([ ]));
+			yield return Case("ReadOnlyCollection empty", new ReadOnlyCollection<string>([ ]));
+			yield return Case("Dictionary<Version,Version>", new Dictionary<Version, Version> { [new(1, 2)] = new(1, 2, 3) });
+			yield return Case("IList<byte>", (IList<byte>) new byte[] { 1, 2 });
+			yield return Case("Tuple<Tuple>", Tuple.Create(Tuple.Create(new Version(1, 2), DateTimeOffset.MinValue)));
+		}
+
+		[TestCaseSource(nameof(SameText))]
+		[TestCaseSource(nameof(Dictionaries))]
+		[TestCaseSource(nameof(QueuesAndStacks))]
+		public void Test_The_Value_Reads_Back<T>(T value)
+			where T : notnull
+		{
+			var host = new Host<T> { Value = value, After = 1 };
+			var compat = CrystalJsonSettings.DataContractCompat;
+			var text = CrystalJson.Serialize(host, compat);
+			var packed = JsonValue.FromValue(host, compat);
+
+			using (Assert.EnterMultipleScope())
+			{
+				Verify(CrystalJson.Deserialize<Host<T>>(text, compat), "text");
+				Verify(CrystalJson.Deserialize<Host<T>>(text), "text, default settings");
+				Verify(packed.Required<Host<T>>(), "DOM");
+				Verify(CrystalJson.Deserialize<Host<T>>(packed.ToJsonText(compat), compat), "text of the DOM");
+
+				Assert.That(Describe(CrystalJson.Deserialize<T>(CrystalJson.Serialize(value, compat), compat)), Is.EqualTo(Describe(value)), "root");
+				Assert.That(Describe(CrystalJson.Deserialize<List<T>>(CrystalJson.Serialize(new List<T> { value }, compat), compat)), Is.EqualTo($"[ {Describe(value)} ]"), "item");
+			}
+
+			void Verify(Host<T> actual, string label)
+			{
+				Assert.That(Describe(actual.Value), Is.EqualTo(Describe(value)), label);
+				if (!typeof(T).IsInterface) Assert.That(actual.Value?.GetType(), Is.EqualTo(value.GetType()), label);
+				Assert.That(actual.After, Is.EqualTo(1), label);
+			}
+		}
+
+		/// <summary>Writes a value as text without the JSON serializer. Two dates with the same instant and different offsets have different texts.</summary>
+		private static string Describe(object? value)
+		{
+			switch (value)
+			{
+				case null: return "null";
+				case string s: return "'" + s + "'";
+				case char c: return "char " + (int) c;
+				case double d: return d.ToString("R", CultureInfo.InvariantCulture);
+				case float f: return f.ToString("R", CultureInfo.InvariantCulture);
+				case DateTime or DateTimeOffset: return ((IFormattable) value).ToString("O", CultureInfo.InvariantCulture);
+				case Uri uri: return uri.OriginalString;
+				case Point point: return "X=" + point.X;
+				case ArraySegment<int> { Array: null }: return "no array";
+				case ITuple tuple: return "( " + string.Join(", ", Enumerable.Range(0, tuple.Length).Select(i => Describe(tuple[i]))) + " )";
+				case DictionaryEntry entry: return Describe(entry.Key) + ": " + Describe(entry.Value);
+				case IEnumerable items: return "[ " + string.Join(", ", items.Cast<object?>().Select(Describe)) + " ]";
+			}
+
+			var type = value.GetType();
+			if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(KeyValuePair<,>))
+			{
+				return Describe(type.GetProperty("Key")!.GetValue(value)) + ": " + Describe(type.GetProperty("Value")!.GetValue(value));
+			}
+			return value is IFormattable formattable ? formattable.ToString(null, CultureInfo.InvariantCulture) : value.ToString()!;
 		}
 
 		[TestCaseSource(nameof(SameText))]

@@ -684,6 +684,34 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		}
 
 		[Test]
+		public void Test_The_Values_With_A_Legacy_Form_Read_Back()
+		{
+			var compat = CrystalJsonSettings.DataContractCompat;
+			using (Assert.EnterMultipleScope())
+			{
+				var values = MakeLegacyValues() with { EmptyIdOrNull = Guid.Empty };
+				foreach (var json in (string[]) [ ItemBytesCompatConverters.ItemLegacyValues.ToJsonText(values), ItemBytesCompatConverters.ItemLegacyValues.Pack(values).ToJsonText(compat), CrystalJson.Serialize(values, compat) ])
+				{
+					VerifySameValues(ItemBytesCompatConverters.ItemLegacyValues.Deserialize(json), values, "compat container");
+					VerifySameValues(ItemFormsConverters.ItemLegacyValues.Deserialize(json), values, "default container");
+					VerifySameValues(ItemBytesCompatConverters.ItemLegacyValues.ToReadOnly(JsonObject.ReadOnly.Parse(json)).ToValue(), values, "proxy");
+					VerifySameValues(CrystalJson.Deserialize<ItemLegacyValues>(json, compat), values, "runtime");
+				}
+				VerifySameValues(ItemBytesCompatConverters.ItemLegacyValues.Unpack(ItemBytesCompatConverters.ItemLegacyValues.Pack(values)), values, "DOM");
+
+				var collections = MakeLegacyCollections();
+				foreach (var json in (string[]) [ ItemBytesCompatConverters.ItemLegacyCollections.ToJsonText(collections), ItemBytesCompatConverters.ItemLegacyCollections.Pack(collections).ToJsonText(compat), CrystalJson.Serialize(collections, compat) ])
+				{
+					VerifySameValues(ItemBytesCompatConverters.ItemLegacyCollections.Deserialize(json), collections, "compat container");
+					VerifySameValues(ItemFormsConverters.ItemLegacyCollections.Deserialize(json), collections, "default container");
+					VerifySameValues(ItemBytesCompatConverters.ItemLegacyCollections.ToReadOnly(JsonObject.ReadOnly.Parse(json)).ToValue(), collections, "proxy");
+					VerifySameValues(CrystalJson.Deserialize<ItemLegacyCollections>(json, compat), collections, "runtime");
+				}
+				VerifySameValues(ItemBytesCompatConverters.ItemLegacyCollections.Unpack(ItemBytesCompatConverters.ItemLegacyCollections.Pack(collections)), collections, "DOM");
+			}
+		}
+
+		[Test]
 		public void Test_Immutable_Queues_Stacks_And_Sets_Read_Back()
 		{
 			ItemPart a = new() { ItemName = "a" }, b = new() { ItemName = "b" };
