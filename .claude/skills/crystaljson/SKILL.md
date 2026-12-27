@@ -895,18 +895,20 @@ with exactly `Key` and `Value`)*. To **emit** either legacy shape, opt in with `
 
 **Lifecycle:** deserialization runs the **parameterless constructor** (public or not), then assigns members; missing
 and explicit-null fields are skipped, so ctor-initialised state survives. A member with a declared default
-(`[JsonProperty(DefaultValue = 7)]`) is the exception: a missing field reads as 7, and an explicit null reads as `null`
-in an `int?` and as 7 in an `int`. A null in this `int?` is written as an explicit `null` with the default settings.
-Setting it to null through a writable proxy removes the field, which then reads as 7. The declared value is converted to
+(`[JsonProperty(DefaultValue = 7)]`) is the exception: a missing field and an explicit null both read as 7, in an `int`
+and in an `int?`. A null in this `int?` is omitted with the default settings, and reads back as 7: do not declare a default
+on a member where null has its own meaning. Setting the member to null through a writable proxy also makes it read as 7.
+**A missing field and an explicit null always give the same value**, on both paths and through the proxies (the only
+exception is `[DataMember(IsRequired = true)]`, where a missing field throws). The declared value is converted to
 the type of the member (`"Green"` for an enum, an array for a `List<T>`), and each object gets its own copy of a collection.
-With `WithoutDefaultValues()`, a `required` member is always written, and a constructor parameter with a default
-(`int Size = 3`) is only omitted when it equals 3. The writers cannot see a member initializer: with
+With `WithoutDefaultValues()`, a `required` member of a non-nullable type is always written, and a member set by a constructor
+parameter with a default (`int? Size = 3`) is omitted when it is null or equals 3. The writers cannot see a member initializer: with
 `public int Size { get; set; } = 3`, a 0 is omitted, and then reads as 3 on the reflection path. A generated converter reads
 a missing `Size` as 0, whatever the initializer. Declare the default with the attribute to get the same result on both paths. A type with **no parameterless constructor**
 (a positional record, a class whose constructors all take parameters) is built through a constructor instead
 *(7.4.6+, both paths)*: the one marked `[JsonConstructor]` (System.Text.Json's attribute, matched by name), else the
 single public constructor whose every parameter matches a serialized member by name (case-insensitive) and type. A
-parameter takes the member's value, the declared default of the member or else its own default value when the member is absent (`record Toy(string Name, int Size = 3)`
+parameter takes the member's value, the declared default of the member or else its own default value when the member is absent or null (`record Toy(string Name, int Size = 3)`
 reads `{ "Name": "ball" }` as `Toy("ball", 3)`), and a member no parameter covers is assigned after construction. Two
 matching constructors without `[JsonConstructor]`, or a parameter that matches no member, is `CJSON0027` (error) in a
 generated container, and a `JsonBindingException` at bind time on the reflection path.
