@@ -420,6 +420,23 @@ namespace SnowBank.Data.Json.Tests
 			}
 		}
 
+		[Test]
+		public void Test_A_Very_Small_Number_Reads_Back()
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var value in (double[]) [ 1E-27, 1E-28, 5E-29, 1E-30, -1E-30, 1.5E-30, 1E-300, 5E-324, 2.2250738585072014E-308, 1E+28, 1E+29, 1E+300 ])
+				{
+					var json = CrystalJson.Serialize(value);
+					Assert.That(CrystalJson.Deserialize<double>(json), Is.EqualTo(value), json);
+					Assert.That(JsonValue.Parse(json).ToJsonText(), Is.EqualTo(json));
+				}
+				Assert.That(CrystalJson.Deserialize<float>(CrystalJson.Serialize(1E-30f)), Is.EqualTo(1E-30f));
+				Assert.That(JsonValue.Parse("0E-50").ToDouble(), Is.Zero);
+				Assert.That(JsonValue.Parse("1E-28").ToDecimal(), Is.EqualTo(1E-28m));
+			}
+		}
+
 		[TestCaseSource(nameof(Values))]
 		public void Test_A_Value_Has_One_Json_Form<T>(T value, string json)
 		{

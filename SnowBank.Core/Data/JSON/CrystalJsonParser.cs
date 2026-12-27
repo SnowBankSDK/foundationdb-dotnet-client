@@ -320,6 +320,14 @@ namespace SnowBank.Data.Json
 			if (decimal.TryParse(literal.ToString(), styles, NumberFormatInfo.InvariantInfo, out var dec))
 #endif
 			{
+#if NET5_0_OR_GREATER
+				if (hasExponent && double.TryParse(literal, styles, NumberFormatInfo.InvariantInfo, out var exact) && (double) dec != exact)
+#else
+				if (hasExponent && double.TryParse(literal.ToString(), styles, NumberFormatInfo.InvariantInfo, out var exact) && (double) dec != exact)
+#endif
+				{ // a decimal has 28 digits after the point, and rounds a number like 1E-30 to zero
+					return JsonNumber.Parse(exact, literal, original);
+				}
 				return JsonNumber.Parse(dec, literal, original);
 			}
 
