@@ -26,8 +26,54 @@
 
 // ReSharper disable UnusedAutoPropertyAccessor.Global
 
+namespace ConversionProbes
+{
+	using SnowBank.Serialization.Json.CodeGen.Tests;
+
+	/// <summary>Type with an implicit conversion from a string</summary>
+	public sealed record DefaultUserId
+	{
+		public string? Value { get; set; }
+
+		public static implicit operator DefaultUserId(string value) => new() { Value = value };
+	}
+
+	/// <summary>Struct with an explicit conversion from an integer</summary>
+	public readonly record struct DefaultMoney
+	{
+		public DefaultMoney(int cents) => this.Cents = cents;
+
+		public int Cents { get; }
+
+		public static explicit operator DefaultMoney(int value) => new(value);
+	}
+
+	/// <summary>Struct with an explicit conversion from a real number, and a conversion to another type</summary>
+	public readonly record struct DefaultTemperature(double Degrees)
+	{
+		public static explicit operator DefaultTemperature(double value) => new(value);
+
+		public static explicit operator double(DefaultTemperature value) => value.Degrees;
+	}
+
+	/// <summary>Struct with several conversions: the closest type is used</summary>
+	public readonly record struct DefaultAmount(string Source)
+	{
+		public static implicit operator DefaultAmount(byte value) => new("byte " + value);
+
+		public static implicit operator DefaultAmount(long value) => new("long " + value);
+
+		public static explicit operator DefaultAmount(double value) => new("double " + value);
+
+		public static explicit operator DefaultAmount(DefaultShade value) => new("shade " + value);
+	}
+
+}
+
 namespace SnowBank.Serialization.Json.CodeGen.Tests
 {
+	using ConversionProbes;
+	using System.Collections.Immutable;
 	using System.Collections.ObjectModel;
 	using System.Runtime.Serialization;
 	using Microsoft.CodeAnalysis;
@@ -204,7 +250,49 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 
 	public sealed record DefaultToy(string Name, int Size = 3, DefaultShade Shade = DefaultShade.Green, DefaultShade? Token = DefaultShade.Green, string? Note = "none", int? Maybe = 5, Guid Uid = default, decimal Price = 1.5m, bool Active = true, char Letter = 'x', int? Zero = 0);
 
+#pragma warning disable CJSON0033 // the default value loses its fraction
+	/// <summary>Members whose declared default is converted with a cast</summary>
+	public sealed record CastDefaults
+	{
+		[JsonProperty(DefaultValue = "abc")] public DefaultUserId? User { get; set; }
+		[JsonProperty(DefaultValue = 5)] public DefaultMoney Money { get; set; }
+		[JsonProperty(DefaultValue = 5)] public DefaultMoney? MaybeMoney { get; set; }
+		[JsonProperty(DefaultValue = (short) 5)] public DefaultMoney ShortMoney { get; set; }
+		[JsonProperty(DefaultValue = 'c')] public DefaultMoney CharMoney { get; set; }
+		[JsonProperty(DefaultValue = -5L)] public DefaultMoney LongMoney { get; set; }
+		[JsonProperty(DefaultValue = 5.7)] public DefaultMoney RealMoney { get; set; }
+		[JsonProperty(DefaultValue = 21.5)] public DefaultTemperature Temperature { get; set; }
+		[JsonProperty(DefaultValue = 21.5)] public DefaultTemperature? MaybeTemperature { get; set; }
+		[JsonProperty(DefaultValue = 21)] public DefaultTemperature WholeTemperature { get; set; }
+		[JsonProperty(DefaultValue = 21.5f)] public DefaultTemperature SingleTemperature { get; set; }
+		[JsonProperty(DefaultValue = (byte) 7)] public DefaultAmount ByteAmount { get; set; }
+		[JsonProperty(DefaultValue = 7)] public DefaultAmount IntAmount { get; set; }
+		[JsonProperty(DefaultValue = 300)] public DefaultAmount LargeAmount { get; set; }
+		[JsonProperty(DefaultValue = 7L)] public DefaultAmount LongAmount { get; set; }
+		[JsonProperty(DefaultValue = 'c')] public DefaultAmount CharAmount { get; set; }
+		[JsonProperty(DefaultValue = 7.5f)] public DefaultAmount SingleAmount { get; set; }
+		[JsonProperty(DefaultValue = DefaultShade.Green)] public DefaultAmount ShadeAmount { get; set; }
+		[JsonProperty(DefaultValue = 'c')] public int CharNumber { get; set; }
+		[JsonProperty(DefaultValue = 'c')] public long? MaybeCharNumber { get; set; }
+		[JsonProperty(DefaultValue = '5')] public int DigitNumber { get; set; }
+		[JsonProperty(DefaultValue = 'c')] public double CharReal { get; set; }
+		[JsonProperty(DefaultValue = 'a')] public DayOfWeek CharDay { get; set; }
+		[JsonProperty(DefaultValue = 1.5)] public DayOfWeek RealDay { get; set; }
+		[JsonProperty(DefaultValue = 1.5)] public DayOfWeek? MaybeRealDay { get; set; }
+		[JsonProperty(DefaultValue = 2.7)] public int? Truncated { get; set; }
+		[JsonProperty(DefaultValue = -2.7f)] public long TruncatedNegative { get; set; }
+		[JsonProperty(DefaultValue = -0.7)] public uint? TruncatedZero { get; set; }
+		[JsonProperty(DefaultValue = 5)] public nint Native { get; set; }
+		[JsonProperty(DefaultValue = 5)] public nuint? MaybeNative { get; set; }
+		[JsonProperty(DefaultValue = 5)] public System.Numerics.BigInteger Big { get; set; }
+		[JsonProperty(DefaultValue = 1.5)] public Half Half { get; set; }
+		[JsonProperty(DefaultValue = 5)] public JsonValue? Json { get; set; }
+		[JsonProperty(DefaultValue = 5)] public IComparable? Comparable { get; set; }
+	}
+#pragma warning restore CJSON0033
+
 	[CrystalJsonConverter]
+	[CrystalSerializable(typeof(CastDefaults))]
 	[CrystalSerializable(typeof(ConvertedDefaults))]
 	[CrystalSerializable(typeof(ConvertedParameters))]
 	[CrystalSerializable(typeof(CollectionDefaults))]
@@ -387,21 +475,41 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			}
 		}
 
-		private static IEnumerable<TestCaseData> InvalidDefaults()
+		[Test]
+		public void Test_A_Declared_Default_Is_Converted_With_A_Cast()
 		{
-			foreach (var (type, value) in ((string, string)[]) [
-				("System.Guid", "\"nope\""), ("System.Guid", "3"), ("System.DayOfWeek", "\"nope\""), ("System.DayOfWeek", "300.5"),
-				("System.DateTime?", "\"nope\""), ("System.TimeSpan", "\"nope\""), ("int", "\"nope\""), ("int", "300.5"), ("byte", "300"), ("uint", "-1"), ("float", "1e300"),
-				("int[]", "\"nope\""), ("byte[]", "\"nope!\""), ("int[]", "new[] { 1.5 }"), ("List<int>", "new[] { \"nope\" }"), ("int[]", "new object?[] { null }"), ("Dictionary<string, int>", "\"nope\""),
-				("Root", "\"nope\""),
-			])
+#pragma warning disable CS0221, CS0652 // constant value cannot be converted
+			var expected = new CastDefaults()
 			{
-				yield return new TestCaseData(type, value).SetArgDisplayNames(type, value);
+				User = "abc", Money = (DefaultMoney) 5, MaybeMoney = (DefaultMoney?) 5, ShortMoney = (DefaultMoney) (short) 5, CharMoney = (DefaultMoney) 'c', LongMoney = (DefaultMoney) (-5L), RealMoney = (DefaultMoney) 5.7,
+				Temperature = (DefaultTemperature) 21.5, MaybeTemperature = (DefaultTemperature?) 21.5, WholeTemperature = (DefaultTemperature) 21, SingleTemperature = (DefaultTemperature) 21.5f,
+				ByteAmount = (DefaultAmount) (byte) 7, IntAmount = (DefaultAmount) 7, LargeAmount = (DefaultAmount) 300, LongAmount = (DefaultAmount) 7L, CharAmount = (DefaultAmount) 'c', SingleAmount = (DefaultAmount) 7.5f, ShadeAmount = (DefaultAmount) DefaultShade.Green,
+				CharNumber = (int) 'c', MaybeCharNumber = (long?) 'c', DigitNumber = (int) '5', CharReal = (double) 'c', CharDay = (DayOfWeek) 'a', RealDay = (DayOfWeek) 1.5, MaybeRealDay = (DayOfWeek?) 1.5,
+				Truncated = (int?) 2.7, TruncatedNegative = (long) -2.7f, TruncatedZero = (uint?) -0.7,
+				Native = 5, MaybeNative = 5, Big = 5, Half = (Half) 1.5, Json = 5, Comparable = 5,
+			};
+#pragma warning restore CS0221, CS0652
+			Assert.That((expected.ByteAmount.Source, expected.IntAmount.Source, expected.LargeAmount.Source, expected.SingleAmount.Source), Is.EqualTo(("byte 7", "byte 7", "long 300", "double 7.5")));
+			using (Assert.EnterMultipleScope())
+			{
+				var runtime = CrystalJson.Deserialize<CastDefaults>("{}");
+				var generated = DefaultValueConverters.CastDefaults.Deserialize("{}");
+				var definition = CrystalJson.Deserialize<List<CastDefaults>>("[{}]", CrystalJsonSettings.Json, DefaultValueConverters.GetResolver())[0];
+				foreach (var property in typeof(CastDefaults).GetProperties())
+				{
+					Assert.That(property.GetValue(runtime), Is.EqualTo(property.GetValue(expected)), $"runtime: {property.Name}");
+					Assert.That(property.GetValue(generated), Is.EqualTo(property.GetValue(expected)), $"generated: {property.Name}");
+					Assert.That(property.GetValue(definition), Is.EqualTo(property.GetValue(expected)), $"generated definition: {property.Name}");
+				}
+				Assert.That(CrystalJson.Serialize(expected, Hide), Is.EqualTo("{}"));
+				Assert.That(DefaultValueConverters.CastDefaults.ToJsonText(expected, Hide), Is.EqualTo("{}"));
+				Assert.That(generated.User, Is.Not.SameAs(DefaultValueConverters.CastDefaults.Deserialize("{}").User), "each object has its own instance");
+				Assert.That(runtime.User, Is.Not.SameAs(CrystalJson.Deserialize<CastDefaults>("{}").User), "each object has its own instance");
 			}
 		}
 
-		[TestCaseSource(nameof(InvalidDefaults))]
-		public void Test_A_Declared_Default_That_Cannot_Be_Converted_Is_Reported(string type, string value)
+		/// <summary>Runs the generator on a type with a member that declares a default value</summary>
+		private static (Compilation Output, ImmutableArray<Diagnostic> Diagnostics) CompileDefault(string type, string value)
 		{
 			var compilation = GeneratorProbeHarness.Compile($$"""
 				using System.Collections.Generic;
@@ -423,7 +531,53 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 					public static partial class Converters { }
 				}
 				""", GeneratorProbeHarness.ParseOptions);
-			var (output, diagnostics) = GeneratorProbeHarness.RunGenerator(compilation, GeneratorProbeHarness.ParseOptions);
+			return GeneratorProbeHarness.RunGenerator(compilation, GeneratorProbeHarness.ParseOptions);
+		}
+
+		[TestCase("int?", "2.7")]
+		[TestCase("int", "2.7")]
+		[TestCase("System.DayOfWeek", "1.5")]
+		[TestCase("int[]", "new[] { 1.5 }")]
+		public void Test_A_Declared_Default_That_Loses_Its_Fraction_Is_A_Warning(string type, string value)
+		{
+			var (output, diagnostics) = CompileDefault(type, value);
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(diagnostics.Select(static d => (d.Id, d.Severity)), Is.EqualTo(new[] { ("CJSON0033", DiagnosticSeverity.Warning) }));
+				Assert.That(diagnostics.Select(static d => d.GetMessage()), Is.All.Contains("Broken"));
+				Assert.That(diagnostics.Select(static d => d.Location.IsInSource), Is.All.True);
+				Assert.That(output.GetDiagnostics().Where(static d => d.Severity >= DiagnosticSeverity.Warning), Is.Empty, "the generated code compiles");
+			}
+		}
+
+		[TestCase("int?", "2.0")]
+		[TestCase("int", "'c'")]
+		[TestCase("System.DayOfWeek", "'a'")]
+		[TestCase("System.Half", "2.5")]
+		public void Test_A_Declared_Default_With_The_Same_Value_Has_No_Warning(string type, string value)
+		{
+			var (output, diagnostics) = CompileDefault(type, value);
+			Assert.That(diagnostics, Is.Empty);
+			Assert.That(output.GetDiagnostics().Where(static d => d.Severity >= DiagnosticSeverity.Warning), Is.Empty, "the generated code compiles");
+		}
+
+		private static IEnumerable<TestCaseData> InvalidDefaults()
+		{
+			foreach (var (type, value) in ((string, string)[]) [
+				("System.Guid", "\"nope\""), ("System.Guid", "3"), ("System.DayOfWeek", "\"nope\""), ("System.DayOfWeek", "3e10"),
+				("System.DateTime?", "\"nope\""), ("System.TimeSpan", "\"nope\""), ("int", "\"nope\""), ("int", "3e10"), ("int", "double.NaN"), ("byte", "300"), ("byte", "300.5"), ("byte", "'\u1234'"), ("uint", "-1"), ("float", "1e300"),
+				("int[]", "\"nope\""), ("byte[]", "\"nope!\""), ("int[]", "new[] { 3e10 }"), ("List<int>", "new[] { \"nope\" }"), ("int[]", "new object?[] { null }"), ("Dictionary<string, int>", "\"nope\""),
+				("Root", "\"nope\""),
+			])
+			{
+				yield return new TestCaseData(type, value).SetArgDisplayNames(type, value);
+			}
+		}
+
+		[TestCaseSource(nameof(InvalidDefaults))]
+		public void Test_A_Declared_Default_That_Cannot_Be_Converted_Is_Reported(string type, string value)
+		{
+			var (output, diagnostics) = CompileDefault(type, value);
 			using (Assert.EnterMultipleScope())
 			{
 				Assert.That(diagnostics.Select(static d => d.Id), Is.EqualTo(new[] { "CJSON0032" }));

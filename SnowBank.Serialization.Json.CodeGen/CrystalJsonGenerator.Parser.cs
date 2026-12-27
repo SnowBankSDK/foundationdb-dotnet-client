@@ -4112,12 +4112,14 @@ namespace SnowBank.Serialization.Json.CodeGen
 				if (declaredDefault is { Kind: not TypedConstantKind.Error } declared)
 				{ // "DefaultValue = 7" is an int, whatever the type of the member
 					string? converted = null;
+					bool isTruncated = false;
 					if (customConverterType is null || customConverterHasDeserializer)
 					{
-						converted = ConvertDefaultValue(declared, typeSymbol, customConverterType is null ? null : $"((global::SnowBank.Data.Json.IJsonDeserializer<{GetTypeName(customConverterIsNullableForm ? typeSymbol : GetUnderlyingValueType(typeSymbol))}>) new {customConverterType}({customConverterArgs}))");
+						converted = ConvertDefaultValue(declared, typeSymbol, customConverterType is null ? null : $"((global::SnowBank.Data.Json.IJsonDeserializer<{GetTypeName(customConverterIsNullableForm ? typeSymbol : GetUnderlyingValueType(typeSymbol))}>) new {customConverterType}({customConverterArgs}))", ref isTruncated);
 					}
 					if (converted is not null)
 					{
+						if (isTruncated) ReportTruncatedDefaultValue(member, typeSymbol, declared);
 						defaultLiteral = converted;
 						hasNonZeroDefault = true;
 						isDefaultZeroOfType = ReferenceEquals(GetUnderlyingValueType(typeSymbol), typeSymbol) && IsZeroValue(declared);

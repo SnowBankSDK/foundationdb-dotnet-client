@@ -37,7 +37,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 	{
 
 		/// <summary>Conversion of the default value that is declared on a member into an expression of the type of the member</summary>
-		/// <remarks>The rules are the ones of the runtime serializer: a number is converted into another type of number, and any other value is converted as if it was read from a document.</remarks>
+		/// <remarks>The rules are the ones of the runtime serializer: a number, a character or a value of a type with a conversion operator is converted with a cast, and any other value is converted as if it was read from a document.</remarks>
 		internal sealed partial class Parser
 		{
 
@@ -60,12 +60,30 @@ namespace SnowBank.Serialization.Json.CodeGen
 				);
 			}
 
+			/// <summary>Reports <c>CJSON0033</c> on a member whose declared default value loses its fraction</summary>
+			private void ReportTruncatedDefaultValue(ISymbol member, ITypeSymbol type, TypedConstant declared)
+			{
+				ReportDiagnostic(
+					new(
+						"CJSON0033",
+						"The declared default value loses its fraction",
+						"The default value {1} declared on the member '{0}' loses its fraction when it is converted into the type '{2}'. Use a whole number.",
+						"SnowBank.Serialization.Json.CodeGen",
+						DiagnosticSeverity.Warning,
+						isEnabledByDefault: true
+					),
+					member.Locations.Length > 0 ? member.Locations[0] : null,
+					[ member.ToDisplayString(), declared.ToCSharpString(), type.ToDisplayString() ]
+				);
+			}
+
 			/// <summary>Converts a declared default value into an expression of the type of the member</summary>
 			/// <param name="declared">Value declared by the attribute</param>
 			/// <param name="memberType">Type of the member</param>
 			/// <param name="converterExpr">Expression that creates the converter of the member, if it has one that can read</param>
+			/// <param name="isTruncated">Set to <see langword="true"/> if a number has lost its fraction</param>
 			/// <returns>C# expression, or <see langword="null"/> if the value cannot be converted</returns>
-			private static string? ConvertDefaultValue(TypedConstant declared, ITypeSymbol memberType, string? converterExpr)
+			private static string? ConvertDefaultValue(TypedConstant declared, ITypeSymbol memberType, string? converterExpr, ref bool isTruncated)
 			{
 				var target = GetUnderlyingValueType(memberType);
 				var source = declared.Type;
@@ -82,9 +100,15 @@ namespace SnowBank.Serialization.Json.CodeGen
 				}
 
 				var number = GetNumberType(target);
-				if (number is not null && declared.Kind is TypedConstantKind.Primitive or TypedConstantKind.Enum && declared.Value is not (string or bool or char or null))
+				if (number is not null && declared.Kind is TypedConstantKind.Primitive or TypedConstantKind.Enum && declared.Value is not (string or bool or null))
 				{
-					return ConvertNumber(declared.Value!, number) is { } converted ? GetNumberExpr(converted, target) : null;
+					return ConvertNumber(declared.Value!, number, ref isTruncated) is { } converted ? GetNumberExpr(converted, target) : null;
+				}
+
+				if (GetConversionOperatorSource(declared, target) is { } operand)
+				{
+					if (GetNumberType(operand) is { } operandType && operand.TypeKind != TypeKind.Enum && ConvertNumber(declared.Value!, operandType, ref isTruncated) is null) return null;
+					return $"({GetTypeName(target)}) ({GetTypeName(operand)}) ({GetConstantExpr(declared)})";
 				}
 
 				if (converterExpr is not null)
@@ -96,7 +120,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 				if (declared.Kind == TypedConstantKind.Array)
 				{
-					return ConvertDefaultArray(declared, target, readExpr);
+					return ConvertDefaultArray(declared, target, readExpr, ref isTruncated);
 				}
 				if (declared.Kind == TypedConstantKind.Type)
 				{
@@ -111,7 +135,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 				if (number is not null)
 				{
-					if (text is null) return target.TypeKind != TypeKind.Enum ? GetNumberExpr(ConvertNumber((bool) declared.Value! ? 1 : 0, number)!, target) : null;
+					if (text is null) return target.TypeKind != TypeKind.Enum ? GetNumberExpr(ConvertNumber((bool) declared.Value! ? 1 : 0, number, ref isTruncated)!, target) : null;
 					return target.TypeKind == TypeKind.Enum ? ParseEnum(text, (INamedTypeSymbol) target, number) : ParseNumber(text, number) is { } parsed ? GetNumberExpr(parsed, target) : null;
 				}
 
@@ -196,7 +220,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				};
 
 			/// <summary>Converts an array into an expression that creates a new collection</summary>
-			private static string? ConvertDefaultArray(TypedConstant declared, ITypeSymbol target, string readExpr)
+			private static string? ConvertDefaultArray(TypedConstant declared, ITypeSymbol target, string readExpr, ref bool isTruncated)
 			{
 				if (IsJsonValueType(target)) return target.Name is "JsonValue" or "JsonArray" ? readExpr : null;
 
@@ -216,7 +240,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				var items = new List<string>(declared.Values.Length);
 				foreach (var value in declared.Values)
 				{
-					if (ConvertDefaultValue(value, itemType, null) is not { } item) return null;
+					if (ConvertDefaultValue(value, itemType, null, ref isTruncated) is not { } item) return null;
 					items.Add(item);
 				}
 
@@ -291,27 +315,95 @@ namespace SnowBank.Serialization.Json.CodeGen
 					: literal;
 			}
 
-			/// <summary>Converts a number into another type of number, or returns <see langword="null"/> if that type cannot represent it</summary>
-			private static object? ConvertNumber(object value, Type type)
+			/// <summary>Converts a number or a character into another type of number like a C# cast, or returns <see langword="null"/> if the value is not in the range of this type</summary>
+			private static object? ConvertNumber(object value, Type type, ref bool isTruncated)
 			{
-				object number;
 				try
 				{
-					number = Convert.ChangeType(value, type, CultureInfo.InvariantCulture);
+					if (value is char c)
+					{ // ChangeType(..) does not convert a character into a real number
+						value = (int) c;
+					}
+					if (value is not (float or double))
+					{
+						return Convert.ChangeType(value, type, CultureInfo.InvariantCulture);
+					}
+
+					double real = Convert.ToDouble(value, CultureInfo.InvariantCulture);
+					if (type == typeof(float) || type == typeof(double) || type == typeof(decimal))
+					{ // ChangeType(..) returns infinity for a number that is too large
+						var number = Convert.ChangeType(value, type, CultureInfo.InvariantCulture);
+						return double.IsInfinity(Convert.ToDouble(number, CultureInfo.InvariantCulture)) && !double.IsInfinity(real) ? null : number;
+					}
+
+					// ChangeType(..) rounds to the nearest integer, and a cast removes the fraction
+					double whole = Math.Truncate(real);
+					var integer = Convert.ChangeType(whole < 0 ? Convert.ToInt64(whole) : (object) Convert.ToUInt64(whole), type, CultureInfo.InvariantCulture);
+					isTruncated |= whole != real;
+					return integer;
 				}
 				catch (OverflowException)
 				{
 					return null;
 				}
-				if (value is float or double)
-				{ // ChangeType(..) rounds to the nearest integer, and returns infinity for a number that is too large
-					double before = Convert.ToDouble(value, CultureInfo.InvariantCulture);
-					double after = Convert.ToDouble(number, CultureInfo.InvariantCulture);
-					bool isReal = number is float or double or decimal;
-					if (isReal ? double.IsInfinity(after) && !double.IsInfinity(before) : after != before) return null;
-				}
-				return number;
 			}
+
+			/// <summary>Returns the type of the parameter of the conversion operator that converts a declared default value into the type of the member</summary>
+			/// <returns><see langword="null"/> if the type does not have a conversion operator for this value</returns>
+			private static ITypeSymbol? GetConversionOperatorSource(TypedConstant declared, ITypeSymbol target)
+			{
+				if (declared.Kind is not (TypedConstantKind.Primitive or TypedConstantKind.Enum) || target.SpecialType != SpecialType.None || IsJsonValueType(target)) return null;
+
+				var source = declared.Type!;
+				var candidates = new List<ITypeSymbol>();
+				foreach (var name in (string[]) [ WellKnownMemberNames.ImplicitConversionName, WellKnownMemberNames.ExplicitConversionName ])
+				{
+					foreach (var method in target.GetMembers(name).OfType<IMethodSymbol>())
+					{
+						if (method.Parameters.Length != 1 || !SymbolEqualityComparer.Default.Equals(method.ReturnType, target)) continue;
+						if (SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, source)) return method.Parameters[0].Type;
+						candidates.Add(method.Parameters[0].Type);
+					}
+				}
+				if (declared.Kind == TypedConstantKind.Enum) return null;
+
+				// same rules as a C# cast: the smallest type that has all the values of the source, or else the largest type
+				var larger = candidates.FindAll(type => IsImplicitNumericConversion(source, type) || IsImplicitConstantConversion(declared.Value!, type));
+				var smaller = candidates.FindAll(type => IsImplicitNumericConversion(type, source));
+				return larger.Find(type => larger.TrueForAll(other => SymbolEqualityComparer.Default.Equals(type, other) || IsImplicitNumericConversion(type, other)))
+					?? smaller.Find(type => smaller.TrueForAll(other => SymbolEqualityComparer.Default.Equals(type, other) || IsImplicitNumericConversion(other, type)));
+			}
+
+			/// <summary>Tests if C# converts a constant into a smaller type of integer without a cast</summary>
+			private static bool IsImplicitConstantConversion(object value, ITypeSymbol to) => value switch
+			{
+				int n => to.SpecialType switch
+				{
+					SpecialType.System_SByte => n is >= sbyte.MinValue and <= sbyte.MaxValue,
+					SpecialType.System_Byte => n is >= byte.MinValue and <= byte.MaxValue,
+					SpecialType.System_Int16 => n is >= short.MinValue and <= short.MaxValue,
+					SpecialType.System_UInt16 => n is >= ushort.MinValue and <= ushort.MaxValue,
+					SpecialType.System_UInt32 or SpecialType.System_UInt64 => n >= 0,
+					_ => false,
+				},
+				long n => to.SpecialType is SpecialType.System_UInt64 && n >= 0,
+				_ => false,
+			};
+
+			/// <summary>Tests if C# converts a type of number, or a character, into another type of number without a cast</summary>
+			private static bool IsImplicitNumericConversion(ITypeSymbol from, ITypeSymbol to) => from.SpecialType switch
+			{
+				SpecialType.System_SByte => to.SpecialType is SpecialType.System_Int16 or SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Decimal,
+				SpecialType.System_Byte => to.SpecialType is >= SpecialType.System_Int16 and <= SpecialType.System_Double,
+				SpecialType.System_Int16 => to.SpecialType is SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Decimal,
+				SpecialType.System_Char => to.SpecialType is >= SpecialType.System_UInt16 and <= SpecialType.System_Double,
+				SpecialType.System_UInt16 => to.SpecialType is >= SpecialType.System_Int32 and <= SpecialType.System_Double,
+				SpecialType.System_Int32 => to.SpecialType is SpecialType.System_Int64 or SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Decimal,
+				SpecialType.System_UInt32 => to.SpecialType is >= SpecialType.System_Int64 and <= SpecialType.System_Double,
+				SpecialType.System_Int64 or SpecialType.System_UInt64 => to.SpecialType is SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Decimal,
+				SpecialType.System_Single => to.SpecialType is SpecialType.System_Double,
+				_ => false,
+			};
 
 			/// <summary>Reads a number from a string, or returns <see langword="null"/> if it is not a number of this type</summary>
 			private static object? ParseNumber(string text, Type type)

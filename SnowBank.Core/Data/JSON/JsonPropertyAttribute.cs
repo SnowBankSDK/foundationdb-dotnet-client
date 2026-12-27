@@ -53,6 +53,7 @@ namespace SnowBank.Data.Json
 		/// <para>A missing field and an explicit <c>null</c> are both read as this value, for nullable and non-nullable types.</para>
 		/// <para>A <c>null</c> in a member of a nullable type is omitted with the default settings, like in any other member. It reads back as this value.</para>
 		/// <para>The value is converted once to the type of the member, in the same way as the equivalent JSON value: a string for an enum, a date or a <see cref="Guid"/>, a number of seconds for a <see cref="TimeSpan"/>, an array for a collection. Each object gets its own copy of a collection. A value that cannot be converted is reported when the type is first used, or by the source generator (<c>CJSON0032</c>).</para>
+		/// <para>A number or a character is converted into another type of number like a C# cast: <c>2.7</c> is 2 in an <see cref="int"/>, with a warning of the source generator (<c>CJSON0033</c>). A type with a conversion operator for the value also uses it: <c>"abc"</c> for a type with an implicit conversion from <see cref="string"/>.</para>
 		/// </remarks>
 		public object? DefaultValue { get; set; }
 

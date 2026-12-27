@@ -1474,7 +1474,8 @@ namespace SnowBank.Data.Json
 		/// <summary>Converts the declared default value of a member into the type of the member</summary>
 		/// <remarks>
 		/// <para><c>DefaultValue = 7</c> is an <see cref="int"/>, whatever the type of the member.</para>
-		/// <para>A value that is not a number is converted as if it was read from a document: <c>"2024-01-02"</c> for a <see cref="DateTime"/>, or <c>3</c> (seconds) for a <see cref="TimeSpan"/>.</para>
+		/// <para>A number or a character is converted into another type of number like a C# cast, and so is any value if the type of the member has a conversion operator for it.</para>
+		/// <para>Any other value is converted as if it was read from a document: <c>"2024-01-02"</c> for a <see cref="DateTime"/>, or <c>3</c> (seconds) for a <see cref="TimeSpan"/>.</para>
 		/// </remarks>
 		private static object ConvertDefaultValue(object declared, Type type, IJsonMemberConverterBridge? converter)
 		{
@@ -1490,17 +1491,17 @@ namespace SnowBank.Data.Json
 			{
 				declared = Convert.ChangeType(declared, Enum.GetUnderlyingType(declared.GetType()), CultureInfo.InvariantCulture);
 			}
-			if (isNumber && declared is sbyte or byte or short or ushort or int or uint or long or ulong or float or double)
+			if (isNumber && declared is char or sbyte or byte or short or ushort or int or uint or long or ulong or float or double)
 			{
-				var number = Convert.ChangeType(declared, target.IsEnum ? Enum.GetUnderlyingType(target) : target, CultureInfo.InvariantCulture);
-				if (declared is float or double)
-				{ // ChangeType(..) rounds to the nearest integer, and returns infinity for a number that is too large
-					double before = Convert.ToDouble(declared, CultureInfo.InvariantCulture);
-					double after = Convert.ToDouble(number, CultureInfo.InvariantCulture);
-					bool isReal = number is float or double or decimal;
-					if (isReal ? double.IsInfinity(after) && !double.IsInfinity(before) : after != before) throw new InvalidCastException($"The value is not in the range of type {target.GetFriendlyName()}.");
-				}
+				var number = ConvertDefaultNumber(declared, target.IsEnum ? Enum.GetUnderlyingType(target) : target);
 				return target.IsEnum ? Enum.ToObject(target, number) : number;
+			}
+
+			if (!isNumber && GetConversionOperator(declared, target) is { } conversion)
+			{
+				var operandType = conversion.GetParameters()[0].ParameterType;
+				return conversion.Invoke(null, [ operandType.IsInstanceOfType(declared) ? declared : ConvertDefaultNumber(declared, operandType) ])
+					?? throw new InvalidCastException($"The conversion operator of type {target.GetFriendlyName()} returned null.");
 			}
 
 			if (declared is Array items && converter is null && GetDefaultItemType(target) is { } itemType)
@@ -1517,6 +1518,104 @@ namespace SnowBank.Data.Json
 			var json = JsonValue.FromValue(declared);
 			var value = converter is not null ? converter.UnpackBoxed(json, CrystalJson.DefaultResolver) : json.Bind(type, CrystalJson.DefaultResolver);
 			return target.IsInstanceOfType(value) ? value! : throw new InvalidCastException($"The value cannot be read as type {target.GetFriendlyName()}.");
+		}
+
+		/// <summary>Converts a number or a character into another type of number, like a C# cast</summary>
+		/// <exception cref="InvalidCastException">If a real number is not in the range of a smaller type of real number</exception>
+		/// <exception cref="OverflowException">If the value is not in the range of the type</exception>
+		private static object ConvertDefaultNumber(object value, Type type)
+		{
+			if (value is char c)
+			{ // ChangeType(..) does not convert a character into a real number
+				value = (int) c;
+			}
+			if (value is not (float or double))
+			{
+				return Convert.ChangeType(value, type, CultureInfo.InvariantCulture);
+			}
+
+			double real = Convert.ToDouble(value, CultureInfo.InvariantCulture);
+			if (type == typeof(float) || type == typeof(double) || type == typeof(decimal))
+			{ // ChangeType(..) returns infinity for a number that is too large
+				var number = Convert.ChangeType(value, type, CultureInfo.InvariantCulture);
+				return !double.IsInfinity(Convert.ToDouble(number, CultureInfo.InvariantCulture)) || double.IsInfinity(real) ? number : throw new InvalidCastException($"The value is not in the range of type {type.GetFriendlyName()}.");
+			}
+
+			// ChangeType(..) rounds to the nearest integer, and a cast removes the fraction
+			double whole = Math.Truncate(real);
+			return Convert.ChangeType(whole < 0 ? Convert.ToInt64(whole) : (object) Convert.ToUInt64(whole), type, CultureInfo.InvariantCulture);
+		}
+
+		/// <summary>Returns the conversion operator that a C# cast would use to convert a constant into this type</summary>
+		/// <returns><see langword="null"/> if the type does not have a conversion operator for this value</returns>
+		[UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "The declared default values are only read when the serialization by reflection is enabled")]
+		private static MethodInfo? GetConversionOperator(object value, Type target)
+		{
+			var source = value.GetType();
+			if (target.IsPrimitive || target.IsArray || target.IsInterface || target == typeof(string) || source.IsArray || typeof(JsonValue).IsAssignableFrom(target)) return null;
+
+			var candidates = new List<(MethodInfo Method, Type Type)>();
+			foreach (var method in target.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly))
+			{
+				if (method.Name is not ("op_Implicit" or "op_Explicit") || method.ReturnType != target) continue;
+				var type = method.GetParameters()[0].ParameterType;
+				if (type == source) return method;
+				candidates.Add((method, type));
+			}
+
+			// same rules as a C# cast: the smallest type that has all the values of the source, or else the largest type
+			var larger = candidates.FindAll(x => IsImplicitNumericConversion(source, x.Type) || IsImplicitConstantConversion(value, x.Type));
+			foreach (var x in larger)
+			{
+				if (larger.TrueForAll(y => y.Type == x.Type || IsImplicitNumericConversion(x.Type, y.Type))) return x.Method;
+			}
+			var smaller = candidates.FindAll(x => IsImplicitNumericConversion(x.Type, source));
+			foreach (var x in smaller)
+			{
+				if (smaller.TrueForAll(y => y.Type == x.Type || IsImplicitNumericConversion(y.Type, x.Type))) return x.Method;
+			}
+			return null;
+		}
+
+		/// <summary>Tests if C# converts a constant into a smaller type of integer without a cast</summary>
+		private static bool IsImplicitConstantConversion(object value, Type to)
+		{
+			if (to.IsEnum) return false;
+			var target = Type.GetTypeCode(to);
+			return value switch
+			{
+				int n => target switch
+				{
+					TypeCode.SByte => n is >= sbyte.MinValue and <= sbyte.MaxValue,
+					TypeCode.Byte => n is >= byte.MinValue and <= byte.MaxValue,
+					TypeCode.Int16 => n is >= short.MinValue and <= short.MaxValue,
+					TypeCode.UInt16 => n is >= ushort.MinValue and <= ushort.MaxValue,
+					TypeCode.UInt32 or TypeCode.UInt64 => n >= 0,
+					_ => false,
+				},
+				long n => target is TypeCode.UInt64 && n >= 0,
+				_ => false,
+			};
+		}
+
+		/// <summary>Tests if C# converts a type of number, or a character, into another type of number without a cast</summary>
+		private static bool IsImplicitNumericConversion(Type from, Type to)
+		{
+			if (from.IsEnum || to.IsEnum) return false;
+			var target = Type.GetTypeCode(to);
+			return Type.GetTypeCode(from) switch
+			{
+				TypeCode.SByte => target is TypeCode.Int16 or TypeCode.Int32 or TypeCode.Int64 or TypeCode.Single or TypeCode.Double or TypeCode.Decimal,
+				TypeCode.Byte => target is >= TypeCode.Int16 and <= TypeCode.Decimal,
+				TypeCode.Int16 => target is TypeCode.Int32 or TypeCode.Int64 or TypeCode.Single or TypeCode.Double or TypeCode.Decimal,
+				TypeCode.Char => target is >= TypeCode.UInt16 and <= TypeCode.Decimal,
+				TypeCode.UInt16 => target is >= TypeCode.Int32 and <= TypeCode.Decimal,
+				TypeCode.Int32 => target is TypeCode.Int64 or TypeCode.Single or TypeCode.Double or TypeCode.Decimal,
+				TypeCode.UInt32 => target is >= TypeCode.Int64 and <= TypeCode.Decimal,
+				TypeCode.Int64 or TypeCode.UInt64 => target is TypeCode.Single or TypeCode.Double or TypeCode.Decimal,
+				TypeCode.Single => target is TypeCode.Double,
+				_ => false,
+			};
 		}
 
 		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]

@@ -126,6 +126,39 @@ namespace SnowBank.Data.Json.Tests
 			}
 		}
 
+		private readonly record struct Money(int Cents)
+		{
+			public static explicit operator Money(int value) => new(value);
+		}
+
+		private sealed record UserId
+		{
+			public string? Value { get; init; }
+
+			public static implicit operator UserId(string value) => new() { Value = value };
+		}
+
+		private sealed record CastDefaults
+		{
+			[JsonProperty(DefaultValue = 5)] public Money Money { get; set; }
+			[JsonProperty(DefaultValue = (short) 5)] public Money? MaybeMoney { get; set; }
+			[JsonProperty(DefaultValue = "abc")] public UserId? User { get; set; }
+			[JsonProperty(DefaultValue = 'c')] public int Letter { get; set; }
+			[JsonProperty(DefaultValue = 'a')] public DayOfWeek LetterDay { get; set; }
+			[JsonProperty(DefaultValue = 1.5)] public DayOfWeek Day { get; set; }
+			[JsonProperty(DefaultValue = 2.7)] public int? Positive { get; set; }
+			[JsonProperty(DefaultValue = -2.7f)] public long Negative { get; set; }
+		}
+
+		[Test]
+		public void Test_A_Declared_Default_Is_Converted_With_A_Cast()
+		{
+			Assert.That(CrystalJson.Deserialize<CastDefaults>("{}"), Is.EqualTo(new CastDefaults()
+			{
+				Money = new(5), MaybeMoney = new(5), User = "abc", Letter = 99, LetterDay = (DayOfWeek) 97, Day = DayOfWeek.Monday, Positive = 2, Negative = -2,
+			}));
+		}
+
 		private sealed record InvalidDefault<T>
 		{
 			public int A { get; set; }
@@ -138,7 +171,7 @@ namespace SnowBank.Data.Json.Tests
 		{
 			public int A { get; set; }
 
-			[JsonProperty(DefaultValue = 300.5)]
+			[JsonProperty(DefaultValue = 3000000000.5)]
 			public T? Broken { get; set; }
 		}
 
@@ -154,7 +187,7 @@ namespace SnowBank.Data.Json.Tests
 		{
 			public int A { get; set; }
 
-			[JsonProperty(DefaultValue = new[] { 1, 1.5 })]
+			[JsonProperty(DefaultValue = new[] { 1, 3000000000.5 })]
 			public T? Broken { get; set; }
 		}
 
@@ -177,18 +210,18 @@ namespace SnowBank.Data.Json.Tests
 				Verify<InvalidDefault<int>>("nope");
 				Verify<InvalidDefault<int[]>>("nope");
 				Verify<InvalidDefault<Dictionary<string, int>>>("nope");
-				Verify<InvalidNumberDefault<int>>("300.5");
-				Verify<InvalidNumberDefault<byte>>("300.5");
-				Verify<InvalidNumberDefault<DefaultShade>>("300.5");
-				Verify<InvalidNumberDefault<int[]>>("300.5");
+				Verify<InvalidNumberDefault<int>>("3000000000.5");
+				Verify<InvalidNumberDefault<byte>>("3000000000.5");
+				Verify<InvalidNumberDefault<DefaultShade>>("3000000000.5");
+				Verify<InvalidNumberDefault<int[]>>("3000000000.5");
 				Verify<InvalidNestedDefault>("nope");
-				Verify<InvalidArrayDefault<int[]>>("1.5");
-				Verify<InvalidArrayDefault<List<int>>>("1.5");
+				Verify<InvalidArrayDefault<int[]>>("3000000000.5");
+				Verify<InvalidArrayDefault<List<int>>>("3000000000.5");
 				Verify<InvalidNullItemDefault<int[]>>("null");
 			}
 
 			// control: a number that has the same value in the type of the member
-			Assert.That(CrystalJson.Deserialize<InvalidNumberDefault<decimal>>("{\"A\":1}").Broken, Is.EqualTo(300.5m));
+			Assert.That(CrystalJson.Deserialize<InvalidNumberDefault<decimal>>("{\"A\":1}").Broken, Is.EqualTo(3000000000.5m));
 
 			static void Verify<T>(string value) where T : notnull
 			{
