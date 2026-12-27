@@ -3913,6 +3913,8 @@ namespace SnowBank.Serialization.Json.CodeGen
 			private bool IsNotWrittenAsArray(TypeMetadata type)
 			{
 				bool isLegacy = this.Metadata.OutputProfile == "DataContractCompat";
+				// the settings and the type of the value select the form of a sequence of bytes, which can be a Base64 string
+				if (!isLegacy && type is { NameSpace: "System.Collections.Generic", Name: "IEnumerable" or "ICollection" or "IList" or "IReadOnlyCollection" or "IReadOnlyList", ElementType.SpecialType: SpecialType.System_Byte }) return true;
 				return IsByteSequence(type) ? !(isLegacy && type.IsArray()) : isLegacy && (type.NameSpace, type.Name) is
 					("System", "ArraySegment")
 					or ("System.Collections.Generic", "Queue" or "Stack")

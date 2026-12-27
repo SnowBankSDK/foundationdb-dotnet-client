@@ -3247,6 +3247,11 @@ namespace SnowBank.Data.Json
 		/// <inheritdoc />
 		public override object? Bind(Type? type, ICrystalJsonTypeResolver? resolver = null)
 		{
+			if (type == typeof(byte[]))
+			{ // array of numbers, as written by DataContractJsonSerializer: must also work without reflection
+				return ToArray<byte>(0, resolver);
+			}
+
 			//note: we cannot use JIT optimization here, because the type will usually be an array or list of value types, which itself is not a value type.
 			return CrystalJsonTypeResolver.Combine(resolver).BindJsonArray(type, this);
 		}

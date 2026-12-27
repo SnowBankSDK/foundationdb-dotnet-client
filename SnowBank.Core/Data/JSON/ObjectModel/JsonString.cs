@@ -1074,6 +1074,10 @@ namespace SnowBank.Data.Json
 				{
 					return new ArraySegment<byte>(ToBuffer());
 				}
+				else if (typeof(IEnumerable<byte>) == type || typeof(ICollection<byte>) == type || typeof(IList<byte>) == type || typeof(IReadOnlyCollection<byte>) == type || typeof(IReadOnlyList<byte>) == type)
+				{ // a byte[] stored in one of these types is written as Base64
+					return ToBuffer();
+				}
 				else if (typeof(Slice) == type)
 				{
 					return ToBuffer().AsSlice();

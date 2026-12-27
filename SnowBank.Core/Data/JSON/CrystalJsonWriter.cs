@@ -5585,6 +5585,20 @@ namespace SnowBank.Data.Json
 			}
 		}
 
+		/// <summary>Writes a field with a sequence of bytes: a <c>byte[]</c> in the form that the settings select, any other sequence as an array of numbers</summary>
+		public void WriteFieldArray(JsonEncodedPropertyName name, IEnumerable<byte>? items)
+		{
+			if (items is byte[] bytes)
+			{
+				WriteName(name);
+				WriteBuffer(bytes);
+			}
+			else
+			{
+				WriteFieldArray<byte>(name, items);
+			}
+		}
+
 		/// <summary>Writes a field with a read-only collection, in the form that the settings select</summary>
 		public void WriteFieldArray<T>(JsonEncodedPropertyName name, ReadOnlyCollection<T>? items) => WriteFieldCollection(name, items);
 

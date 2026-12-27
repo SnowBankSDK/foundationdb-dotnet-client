@@ -843,7 +843,8 @@ serializer and for generated converters:
 | `ReadOnlyCollection<T>` | array | `{"list":[..]}` |
 | `ArraySegment<T>`, `Queue<T>`, `Stack<T>`, `Queue`, `Stack` | array | `{"_array":[..],"_size":2,..}` |
 
-Both forms are read with any settings. A collection in a member with an interface type is an array in both forms. The setting
+Both forms are read with any settings. A collection in a member with an interface type is an array in both forms, except a
+`byte[]` (in an `IList<byte>` member for example), which is Base64 text in the default form. The setting
 targets the types of the first .NET Framework 4.x versions. Known differences with DCJS: the `_version` of a queue or a
 stack is always 0 and its array has no free space, `ReadOnlyDictionary<K,V>`, `StringDictionary` and `Lazy<T>` do not have
 the DCJS form, and a dictionary stays an object in the DOM.

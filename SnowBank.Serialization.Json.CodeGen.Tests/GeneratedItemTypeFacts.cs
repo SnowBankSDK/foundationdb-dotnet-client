@@ -258,12 +258,37 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		public byte[]? Data { get; set; }
 	}
 
+	/// <summary>Bytes in every kind of member</summary>
+	public sealed record ItemByteForms
+	{
+		public byte[]? Data { get; set; }
+		public required byte[] Key { get; set; }
+		public byte[][]? Arrays { get; set; }
+		public List<byte[]?>? Items { get; set; }
+		public List<List<byte[]>>? Nested { get; set; }
+		public Queue<byte[]>? Queue { get; set; }
+		public Dictionary<string, byte[]>? ByName { get; set; }
+		public Dictionary<int, byte[]>? ByNumber { get; set; }
+		public ImmutableDictionary<string, byte[]>? Fixed { get; set; }
+		public Tuple<byte[], int>? Tuple { get; set; }
+		public ItemContent? Content { get; set; }
+		public List<ItemContent>? Contents { get; set; }
+		public IEnumerable<byte>? Sequence { get; set; }
+		public ICollection<byte>? Collection { get; set; }
+		public IList<byte>? Editable { get; set; }
+		public IReadOnlyList<byte>? View { get; set; }
+		public List<IList<byte>>? EditableItems { get; set; }
+	}
+
+	public sealed record ItemContent(byte[] Data, int Size);
+
 	[CrystalJsonConverter]
 	[CrystalSerializable(typeof(ItemForms))]
 	[CrystalSerializable(typeof(ItemSequences))]
 	[CrystalSerializable(typeof(ItemLegacyValues))]
 	[CrystalSerializable(typeof(ItemLegacyCollections))]
 	[CrystalSerializable(typeof(ItemSegments))]
+	[CrystalSerializable(typeof(ItemByteForms))]
 	public static partial class ItemFormsConverters;
 
 	[CrystalJsonConverter(CrystalJsonSerializerDefaults.Web)]
@@ -276,6 +301,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 	[CrystalSerializable(typeof(ItemBytes))]
 	[CrystalSerializable(typeof(ItemLegacyValues))]
 	[CrystalSerializable(typeof(ItemLegacyCollections))]
+	[CrystalSerializable(typeof(ItemByteForms))]
 	public static partial class ItemBytesCompatConverters;
 
 	[System.Text.Json.Serialization.JsonPolymorphic]
@@ -357,6 +383,72 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				Handle = 7,
 				Time = new(3, 4, 5),
 			};
+		}
+
+		private static ItemLegacyValues MakeLegacyValues()
+		{
+			var date = new DateTimeOffset(2024, 1, 2, 3, 4, 5, TimeSpan.FromHours(2));
+			return new ItemLegacyValues
+			{
+				Data = [ 1, 2, 3 ],
+				Chunks = [ [ 1 ], [ ] ],
+				Id = new("b8c5f1a0-6c3e-4a54-9b7d-0d6a8f5a1c11"),
+				Ids = [ Guid.Empty ],
+				Date = date,
+				DateOrNull = date,
+				Dates = [ date ],
+				Pair = new("a", 1),
+				Pairs = [ new("a", Guid.Empty) ],
+				Delay = TimeSpan.FromSeconds(90),
+				DelayOrNull = TimeSpan.FromSeconds(90),
+				Delays = [ TimeSpan.FromSeconds(90) ],
+				Tuple = System.Tuple.Create(1, "a"),
+				Version = new(1, 2, 3),
+				Infinity = double.NegativeInfinity,
+				Numbers = [ float.PositiveInfinity, float.NaN ],
+				Big = 12345,
+				Complex = new(1, 2),
+			};
+		}
+
+		private static ItemLegacyCollections MakeLegacyCollections()
+		{
+			ItemPart a = new() { ItemName = "a" }, b = new() { ItemName = "b" };
+			return new ItemLegacyCollections
+			{
+				Numbers = new([ 1, 2 ]),
+				Queue = new([ a, b ]),
+				Steps = new([ 1, 2 ]),
+				Stack = new([ a, b ]),
+				Names = new([ "x", "y" ]),
+				Parts = new([ a, b ]),
+				Octets = new([ 1, 2 ]),
+				Range = new([ 1, 2, 3, 4 ], 1, 2),
+				Bytes = new([ 1, 2, 3 ]),
+				PartRange = new([ a, b ]),
+				Queues = [ new([ a ]), new() ],
+				StepsByName = new() { ["s"] = new([ 1, 2 ]) },
+				Sequence = new Queue<int>([ 1, 2 ]),
+			};
+		}
+
+		/// <summary>Tests that the members of two instances have equal values, including the offset of the dates</summary>
+		private static void VerifySameValues<T>(T actual, T expected, string label)
+		{
+			foreach (var property in typeof(T).GetProperties())
+			{
+				var x = property.GetValue(actual);
+				var y = property.GetValue(expected);
+				if (y is ArraySegment<ItemPart> { Array: null })
+				{
+					Assert.That(((ArraySegment<ItemPart>) x!).Array, Is.Null, $"{label}: {property.Name}");
+					continue;
+				}
+				Assert.That(x, Is.EqualTo(y), $"{label}: {property.Name}");
+				if (y is DateTimeOffset date) Assert.That(((DateTimeOffset) x!).Offset, Is.EqualTo(date.Offset), $"{label}: {property.Name}");
+				if (y is List<DateTimeOffset> dates) Assert.That(((List<DateTimeOffset>) x!).Select(d => d.Offset), Is.EqualTo(dates.Select(d => d.Offset)), $"{label}: {property.Name}");
+				if (property.PropertyType is { IsInterface: false }) Assert.That(x?.GetType(), Is.EqualTo(y?.GetType()), $"{label}: {property.Name}");
+			}
 		}
 
 		private static void VerifySameMembers(string actual, string expected, string label)
@@ -457,6 +549,99 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			}
 		}
 
+		private static ItemByteForms MakeByteForms() => new()
+		{
+			Data = [ 1, 2, 3 ],
+			Key = [ 1, 2, 3 ],
+			Arrays = [ [ 1, 2, 3 ], [ ] ],
+			Items = [ [ 1, 2, 3 ], null ],
+			Nested = [ [ [ 1, 2, 3 ] ] ],
+			Queue = new([ [ 1, 2, 3 ] ]),
+			ByName = new() { ["a"] = [ 1, 2, 3 ] },
+			ByNumber = new() { [1] = [ 1, 2, 3 ] },
+			Fixed = ImmutableDictionary<string, byte[]>.Empty.Add("a", [ 1, 2, 3 ]),
+			Tuple = System.Tuple.Create<byte[], int>([ 1, 2, 3 ], 1),
+			Content = new([ 1, 2, 3 ], 3),
+			Contents = [ new([ 1, 2, 3 ], 3) ],
+			Sequence = new byte[] { 1, 2, 3 },
+			Collection = new byte[] { 1, 2, 3 },
+			Editable = new byte[] { 1, 2, 3 },
+			View = new byte[] { 1, 2, 3 },
+			EditableItems = [ new byte[] { 1, 2, 3 } ],
+		};
+
+		[Test]
+		public void Test_Bytes_Are_Base64_In_Every_Kind_Of_Member()
+		{
+			var value = MakeByteForms();
+			using (Assert.EnterMultipleScope())
+			{
+				var expected = CrystalJson.Serialize(value);
+				Assert.That(expected, Does.Not.Contain("[ 1, 2, 3 ]"));
+				VerifySameMembers(ItemFormsConverters.ItemByteForms.ToJsonText(value), expected, "text");
+				VerifySameMembers(ItemFormsConverters.ItemByteForms.Pack(value).ToJsonText(), expected, "Pack");
+
+				var legacy = CrystalJson.Serialize(value, CrystalJsonSettings.DataContractCompat);
+				Assert.That(legacy, Does.Not.Contain("AQID"));
+				VerifySameMembers(ItemBytesCompatConverters.ItemByteForms.ToJsonText(value), legacy, "compat text");
+				VerifySameMembers(ItemBytesCompatConverters.ItemByteForms.Pack(value).ToJsonText(CrystalJsonSettings.DataContractCompat), JsonValue.FromValue(value, CrystalJsonSettings.DataContractCompat).ToJsonText(CrystalJsonSettings.DataContractCompat), "compat Pack");
+
+				// a list of bytes is an array of numbers
+				value.Editable = new List<byte> { 1, 2, 3 };
+				Assert.That(JsonObject.Parse(ItemFormsConverters.ItemByteForms.ToJsonText(value))["Editable"].ToJsonText(), Is.EqualTo("[ 1, 2, 3 ]"));
+				Assert.That(ItemFormsConverters.ItemByteForms.Pack(value)["Editable"].ToJsonText(), Is.EqualTo("[ 1, 2, 3 ]"));
+			}
+		}
+
+		[Test]
+		public void Test_Bytes_Are_Read_From_Base64_And_From_An_Array_Of_Numbers()
+		{
+			var value = MakeByteForms();
+			var base64 = CrystalJson.Serialize(value);
+			var numbers = base64.Replace("\"AQID\"", "[ 1, 2, 3 ]").Replace("\"\"", "[ ]");
+			Assert.That(numbers, Is.Not.EqualTo(base64));
+
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var (form, json) in ((string, string)[]) [ ("Base64", base64), ("numbers", numbers), ("legacy", CrystalJson.Serialize(value, CrystalJsonSettings.DataContractCompat)) ])
+				{
+					Verify(CrystalJson.Deserialize<ItemByteForms>(json), form + ", runtime");
+					Verify(ItemFormsConverters.ItemByteForms.Deserialize(json), form + ", text");
+					Verify(ItemFormsConverters.ItemByteForms.Unpack(JsonObject.Parse(json)), form + ", DOM");
+					Verify(ItemFormsConverters.ItemByteForms.ToReadOnly(JsonObject.ReadOnly.Parse(json)).ToValue(), form + ", read-only proxy");
+					Verify(ItemFormsConverters.ItemByteForms.ToMutable(JsonObject.Parse(json)).ToValue(), form + ", writable proxy");
+					Verify(ItemBytesCompatConverters.ItemByteForms.Deserialize(json), form + ", compat text");
+					Verify(ItemBytesCompatConverters.ItemByteForms.Unpack(JsonObject.Parse(json)), form + ", compat DOM");
+
+					var view = ItemFormsConverters.ItemByteForms.ToReadOnly(JsonObject.ReadOnly.Parse(json));
+					Assert.That(view.Data, Is.EqualTo(value.Data), form);
+					Assert.That(view.Key, Is.EqualTo(value.Key), form);
+					Assert.That(view.Sequence, Is.EqualTo(value.Sequence), form);
+					Assert.That(view.Editable, Is.EqualTo(value.Editable), form);
+					Assert.That(view.View, Is.EqualTo(value.View), form);
+					Assert.That(view.Content.Data, Is.EqualTo(value.Data), form);
+				}
+
+				var mutable = ItemFormsConverters.ItemByteForms.ToMutable(value);
+				mutable.Data = [ 1 ];
+				mutable.Editable = new byte[] { 2 };
+				Assert.That(mutable.Data, Is.EqualTo((byte[]) [ 1 ]));
+				Assert.That(mutable.ToJsonValue()["Data"].ToJsonText(), Is.EqualTo("\"AQ==\""));
+				Assert.That(mutable.ToJsonValue()["Editable"].ToJsonText(), Is.EqualTo("\"Ag==\""));
+			}
+
+			void Verify(ItemByteForms actual, string label)
+			{
+				foreach (var property in typeof(ItemByteForms).GetProperties())
+				{
+					if (property.Name is nameof(ItemByteForms.Content) or nameof(ItemByteForms.Contents)) continue; // the equality of the record is the equality of the references
+					Assert.That(property.GetValue(actual), Is.EqualTo(property.GetValue(value)), $"{label}: {property.Name}");
+				}
+				Assert.That(actual.Content?.Data, Is.EqualTo(value.Content!.Data), label);
+				Assert.That(actual.Contents?.Single().Data, Is.EqualTo(value.Content.Data), label);
+			}
+		}
+
 		[Test]
 		public void Test_Immutable_Queues_Stacks_And_Sets_Read_Back()
 		{
@@ -524,28 +709,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		[Test]
 		public void Test_The_Output_Follows_The_Settings_For_The_Values_With_A_Legacy_Form()
 		{
-			var date = new DateTimeOffset(2024, 1, 2, 3, 4, 5, TimeSpan.FromHours(2));
-			var value = new ItemLegacyValues
-			{
-				Data = [ 1, 2, 3 ],
-				Chunks = [ [ 1 ], [ ] ],
-				Id = new("b8c5f1a0-6c3e-4a54-9b7d-0d6a8f5a1c11"),
-				Ids = [ Guid.Empty ],
-				Date = date,
-				DateOrNull = date,
-				Dates = [ date ],
-				Pair = new("a", 1),
-				Pairs = [ new("a", Guid.Empty) ],
-				Delay = TimeSpan.FromSeconds(90),
-				DelayOrNull = TimeSpan.FromSeconds(90),
-				Delays = [ TimeSpan.FromSeconds(90) ],
-				Tuple = System.Tuple.Create(1, "a"),
-				Version = new(1, 2, 3),
-				Infinity = double.NegativeInfinity,
-				Numbers = [ float.PositiveInfinity, float.NaN ],
-				Big = 12345,
-				Complex = new(1, 2),
-			};
+			var value = MakeLegacyValues();
 
 			using (Assert.EnterMultipleScope())
 			{
@@ -572,23 +736,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		[Test]
 		public void Test_The_Output_Follows_The_Settings_For_The_Collections_With_A_Legacy_Form()
 		{
-			ItemPart a = new() { ItemName = "a" }, b = new() { ItemName = "b" };
-			var value = new ItemLegacyCollections
-			{
-				Numbers = new([ 1, 2 ]),
-				Queue = new([ a, b ]),
-				Steps = new([ 1, 2 ]),
-				Stack = new([ a, b ]),
-				Names = new([ "x", "y" ]),
-				Parts = new([ a, b ]),
-				Octets = new([ 1, 2 ]),
-				Range = new([ 1, 2, 3, 4 ], 1, 2),
-				Bytes = new([ 1, 2, 3 ]),
-				PartRange = new([ a, b ]),
-				Queues = [ new([ a ]), new() ],
-				StepsByName = new() { ["s"] = new([ 1, 2 ]) },
-				Sequence = new Queue<int>([ 1, 2 ]),
-			};
+			var value = MakeLegacyCollections();
 
 			using (Assert.EnterMultipleScope())
 			{

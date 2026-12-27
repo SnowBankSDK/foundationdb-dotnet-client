@@ -2013,6 +2013,11 @@ namespace SnowBank.Data.Json
 			return JsonArray.FromValues(items, settings, resolver);
 		}
 
+		/// <summary>Converts a sequence of bytes into a JSON value: a <c>byte[]</c> in the form that the settings select, any other sequence as an array of numbers</summary>
+		[return: NotNullIfNotNull(nameof(items))]
+		public static JsonValue? PackEnumerable(IEnumerable<byte>? items, CrystalJsonSettings? settings, ICrystalJsonTypeResolver? resolver)
+			=> items is byte[] bytes && settings is not { DataContractValues: true } ? JsonString.Return(bytes) : PackEnumerable<byte>(items, settings, resolver);
+
 		/// <summary>Converts a read-only collection into a JSON value, in the form that the settings select</summary>
 		[return: NotNullIfNotNull(nameof(items))]
 		public static JsonValue? PackEnumerable<TValue>(ReadOnlyCollection<TValue>? items, CrystalJsonSettings? settings, ICrystalJsonTypeResolver? resolver)

@@ -308,6 +308,83 @@ namespace SnowBank.Data.Json.Tests
 			}
 		}
 
+		/// <summary>Types that hold bytes, with a document where <c>$</c> is the place of the bytes</summary>
+		public static IEnumerable<TestCaseData> ByteHolders()
+		{
+			static TestCaseData Case<T>(string json, Func<T, IEnumerable<byte>?> reader) => new TestCaseData(json, reader) { TypeArgs = [ typeof(T) ] }.SetArgDisplayNames(typeof(T).ToString(), json);
+
+			yield return Case<byte[]>("$", static x => x);
+			yield return Case<ArraySegment<byte>>("$", static x => x.ToArray());
+			yield return Case<ImmutableArray<byte>>("$", static x => x.ToArray());
+			yield return Case<IEnumerable<byte>>("$", static x => x);
+			yield return Case<ICollection<byte>>("$", static x => x);
+			yield return Case<IList<byte>>("$", static x => x);
+			yield return Case<IReadOnlyCollection<byte>>("$", static x => x);
+			yield return Case<IReadOnlyList<byte>>("$", static x => x);
+			yield return Case<Holder<byte[]>>("{ \"Value\": $ }", static x => x.Value);
+			yield return Case<Holder<IList<byte>>>("{ \"Value\": $ }", static x => x.Value);
+			yield return Case<byte[][]>("[ $ ]", static x => x[0]);
+			yield return Case<List<byte[]>>("[ null, $ ]", static x => x[1]);
+			yield return Case<List<List<byte[]>>>("[ [ $ ] ]", static x => x[0][0]);
+			yield return Case<List<IReadOnlyList<byte>>>("[ $ ]", static x => x[0]);
+			yield return Case<Queue<byte[]>>("[ $ ]", static x => x.Peek());
+			yield return Case<Dictionary<string, byte[]>>("{ \"k\": $ }", static x => x["k"]);
+			yield return Case<Dictionary<string, byte[]>>("[ { \"Key\": \"k\", \"Value\": $ } ]", static x => x["k"]);
+			yield return Case<Dictionary<int, byte[]>>("{ \"1\": $ }", static x => x[1]);
+			yield return Case<Dictionary<string, List<byte[]>>>("{ \"k\": [ $ ] }", static x => x["k"][0]);
+			yield return Case<IReadOnlyDictionary<string, byte[]>>("{ \"k\": $ }", static x => x["k"]);
+			yield return Case<ImmutableDictionary<string, byte[]>>("{ \"k\": $ }", static x => x["k"]);
+			yield return Case<KeyValuePair<string, byte[]>>("[ \"k\", $ ]", static x => x.Value);
+			yield return Case<Tuple<byte[], int>>("{ \"Item1\": $, \"Item2\": 1 }", static x => x.Item1);
+		}
+
+		[TestCaseSource(nameof(ByteHolders))]
+		public void Test_Bytes_Are_Read_From_Base64_And_From_An_Array_Of_Numbers<T>(string json, Func<T, IEnumerable<byte>?> reader)
+			where T : notnull
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var (form, expected) in ((string, byte[])[]) [ ("\"AQL/\"", [ 1, 2, 255 ]), ("[ 1, 2, 255 ]", [ 1, 2, 255 ]), ("\"\"", [ ]), ("[ ]", [ ]) ])
+				{
+					var text = json.Replace("$", form);
+					Assert.That(reader(CrystalJson.Deserialize<T>(text)), Is.EqualTo(expected), text);
+					Assert.That(reader(CrystalJson.Deserialize<T>(text, CrystalJsonSettings.DataContractCompat)), Is.EqualTo(expected), "compat: " + text);
+					Assert.That(reader(JsonValue.Parse(text).Required<T>()), Is.EqualTo(expected), "DOM: " + text);
+				}
+			}
+		}
+
+		[Test]
+		public void Test_Bytes_Are_Cast_From_Base64_And_From_An_Array_Of_Numbers()
+		{
+			byte[] expected = [ 1, 2, 255 ];
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var json in (string[]) [ "\"AQL/\"", "[ 1, 2, 255 ]" ])
+				{
+					Assert.That((byte[]?) JsonValue.Parse(json), Is.EqualTo(expected), json);
+					Assert.That(((ArraySegment<byte>) JsonValue.Parse(json)).ToArray(), Is.EqualTo(expected), json);
+				}
+				Assert.That(() => JsonValue.Parse("[ 1, 256 ]").Required<byte[]>(), Throws.InstanceOf<OverflowException>());
+				Assert.That(() => (byte[]?) JsonValue.Parse("{ }"), Throws.InstanceOf<JsonBindingException>());
+			}
+		}
+
+		[Test]
+		public void Test_Bytes_In_A_Member_With_An_Interface_Type_Are_Base64()
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				var value = new Holder<IList<byte>> { Value = new byte[] { 1, 2, 3 } };
+				Assert.That(CrystalJson.Serialize(value), Is.EqualTo("{ \"Value\": \"AQID\" }"));
+				Assert.That(JsonValue.FromValue(value).ToJsonText(), Is.EqualTo("{ \"Value\": \"AQID\" }"));
+				Assert.That(CrystalJson.Serialize(CrystalJson.Deserialize<Holder<IList<byte>>>("{ \"Value\": \"AQID\" }")), Is.EqualTo("{ \"Value\": \"AQID\" }"));
+
+				value.Value = new List<byte> { 1, 2, 3 };
+				Assert.That(CrystalJson.Serialize(value), Is.EqualTo("{ \"Value\": [ 1, 2, 3 ] }"));
+			}
+		}
+
 		[TestCaseSource(nameof(Values))]
 		public void Test_A_Value_Has_One_Json_Form<T>(T value, string json)
 		{

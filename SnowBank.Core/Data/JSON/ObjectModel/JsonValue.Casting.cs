@@ -77,6 +77,11 @@ namespace SnowBank.Data.Json
 				return Convert.FromBase64String(((JsonString)value).Value);
 			}
 
+			if (value is JsonArray numbers)
+			{ // array of numbers, as written by DataContractJsonSerializer
+				return numbers.ToArray<byte>();
+			}
+
 			throw Errors.JsonConversionNotSupported(value, typeof(byte[]));
 		}
 
@@ -121,6 +126,11 @@ namespace SnowBank.Data.Json
 			if (value.Type == JsonType.String)
 			{
 				return new ArraySegment<byte>(Convert.FromBase64String(((JsonString)value).Value));
+			}
+
+			if (value is JsonArray numbers)
+			{ // array of numbers, as written by DataContractJsonSerializer
+				return new ArraySegment<byte>(numbers.ToArray<byte>());
 			}
 
 			throw Errors.JsonConversionNotSupported(value, typeof(ArraySegment<byte>));
