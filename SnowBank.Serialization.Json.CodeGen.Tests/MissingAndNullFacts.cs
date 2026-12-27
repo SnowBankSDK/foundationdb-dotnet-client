@@ -232,6 +232,42 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		[JsonConvertWith(typeof(NullLevelConverter))] public required int Level { get; init; }
 	}
 
+	/// <summary>Members with a declared default value, of the types that write their zero value as <c>null</c></summary>
+	public sealed record NullZero(char Parameter = 'x', char? MaybeParameter = 'x', char ZeroParameter = '\0')
+	{
+		[JsonProperty(DefaultValue = "11111111-2222-3333-4444-555555555555")] public Guid Uid { get; set; }
+		[JsonProperty(DefaultValue = "11111111-2222-3333-4444-555555555555")] public Guid? MaybeUid { get; set; }
+		[JsonProperty(DefaultValue = "11111111-2222-3333-4444-555555555555")] public required Guid RequiredUid { get; set; }
+		[JsonProperty(DefaultValue = "11111111-2222-3333-4444-555555555555")] public Uuid128 Key128 { get; set; }
+		[JsonProperty(DefaultValue = "11111111-2222-3333-4444-555555555555")] public Uuid128? MaybeKey128 { get; set; }
+		[JsonProperty(DefaultValue = "11111111-22222222-33333333")] public Uuid96 Key96 { get; set; }
+		[JsonProperty(DefaultValue = "11111111-22222222-33333333")] public Uuid96? MaybeKey96 { get; set; }
+		[JsonProperty(DefaultValue = "1111-22222222-33333333")] public Uuid80 Key80 { get; set; }
+		[JsonProperty(DefaultValue = "1111-22222222-33333333")] public Uuid80? MaybeKey80 { get; set; }
+		[JsonProperty(DefaultValue = "11111111-22222222")] public Uuid64 Key64 { get; set; }
+		[JsonProperty(DefaultValue = "11111111-22222222")] public Uuid64? MaybeKey64 { get; set; }
+		[JsonProperty(DefaultValue = "AQID")] public Slice Bytes { get; set; }
+		[JsonProperty(DefaultValue = "AQID")] public Slice? MaybeBytes { get; set; }
+		[JsonProperty(DefaultValue = 'x')] public char Letter { get; set; }
+		[JsonProperty(DefaultValue = 'x')] public char? MaybeLetter { get; set; }
+		[JsonProperty(DefaultValue = "11111111-2222-3333-4444-555555555555")] [STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.Never)] public Guid Always { get; set; }
+		[JsonProperty(DefaultValue = "11111111-2222-3333-4444-555555555555")] [STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.WhenWritingNull)] public Guid? WhenNull { get; set; }
+		[JsonProperty(DefaultValue = "11111111-2222-3333-4444-555555555555")] [STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.WhenWritingDefault)] public Guid? WhenDefault { get; set; }
+	}
+
+	/// <summary>Members of the same types, where the default value is the zero value</summary>
+	public sealed record NullZeroPlain
+	{
+		public Guid Uid { get; set; }
+		public Guid? MaybeUid { get; set; }
+		public Uuid128 Key128 { get; set; }
+		public Uuid64? MaybeKey64 { get; set; }
+		public Slice Bytes { get; set; }
+		public char Letter { get; set; }
+		[JsonProperty(DefaultValue = "00000000-0000-0000-0000-000000000000")] public Guid DeclaredUid { get; set; }
+		[JsonProperty(DefaultValue = '\0')] public char DeclaredLetter { get; set; }
+	}
+
 	/// <summary>Members that must be present in the document, where an explicit null is valid</summary>
 	[DataContract]
 	public sealed record NullPresence
@@ -250,6 +286,8 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 	[CrystalSerializable(typeof(NullRequiredNullable))]
 	[CrystalSerializable(typeof(NullRequired))]
 	[CrystalSerializable(typeof(NullPresence))]
+	[CrystalSerializable(typeof(NullZero))]
+	[CrystalSerializable(typeof(NullZeroPlain))]
 	public static partial class NullConverters { }
 
 	/// <summary>A missing field and an explicit null have the same value for every kind of member, with every reader</summary>
@@ -365,6 +403,85 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				VerifySameValue(NullConverters.NullRequiredNullable.Default, new NullRequiredNullable() { Number = null, Text = null, Shade = null, Uid = null, Point = null, Part = null, Numbers = null, Items = null, ItemMap = null, Json = null, Declared = 30, Level = null });
 				// the generated readers replace the value of an initializer
 				VerifySameValue(NullConverters.NullInitialized.Default, new NullInitialized(), new NullInitialized() { Number = 0, MaybeNumber = null, Text = null, Shade = null, Numbers = null });
+			}
+		}
+
+		/// <summary>Writes a value with each writer of a type</summary>
+		private static IEnumerable<(string Label, JsonObject Json)> GetWrites<T, TReadOnly, TWritable>(IJsonConverter<T, TReadOnly, TWritable> converter, T value, CrystalJsonSettings settings)
+			where T : notnull
+			where TReadOnly : IJsonReadOnlyProxy<T>
+			where TWritable : IJsonWritableProxy<T>
+		{
+			var resolver = NullConverters.GetResolver();
+			yield return ("runtime text", JsonObject.Parse(CrystalJson.Serialize(value, settings)));
+			yield return ("runtime DOM", JsonValue.FromValue(value, settings).AsObject());
+			yield return ("generated text", JsonObject.Parse(converter.ToJson(value, settings)));
+			yield return ("generated DOM", converter.Pack(value, settings, null).AsObject());
+			yield return ("runtime text with the generated converters", JsonObject.Parse(CrystalJson.Serialize(value, settings, resolver)));
+			yield return ("runtime DOM with the generated converters", JsonValue.FromValue(value, settings, resolver).AsObject());
+		}
+
+		[Test]
+		public void Test_A_Zero_Value_Is_Not_Written_As_Null_If_The_Default_Is_Another_Value()
+		{
+			var zero = new NullZero('\0', '\0', '\0')
+			{
+				RequiredUid = Guid.Empty, MaybeUid = Guid.Empty, MaybeKey128 = Uuid128.Empty, MaybeKey96 = Uuid96.Empty, MaybeKey80 = Uuid80.Empty, MaybeKey64 = Uuid64.Empty,
+				Bytes = Slice.Empty, MaybeBytes = Slice.Empty, MaybeLetter = '\0', WhenNull = Guid.Empty, WhenDefault = Guid.Empty,
+			};
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var settings in (CrystalJsonSettings[]) [ CrystalJsonSettings.Json, CrystalJsonSettings.Json.WithNullMembers(), CrystalJsonSettings.Json.WithoutDefaultValues(), CrystalJsonSettings.DataContractCompat ])
+				{
+					foreach (var (label, json) in GetWrites(NullConverters.NullZero.Default, zero, settings))
+					{
+						foreach (var name in GetNames(typeof(NullZero)))
+						{
+							if (name is nameof(NullZero.ZeroParameter)) continue;
+							Assert.That(json[name], Is.Not.InstanceOf<JsonNull>(), $"{label}, {settings}: {name} in {json}");
+						}
+						Assert.That(json["Uid"], IsJson.EqualTo("00000000-0000-0000-0000-000000000000"), $"{label}, {settings}");
+						Assert.That(json["Letter"], IsJson.EqualTo("\0"), $"{label}, {settings}");
+						Assert.That(json["Bytes"], IsJson.EqualTo(""), $"{label}, {settings}");
+						foreach (var (reader, _, read) in GetReaders(NullConverters.NullZero.Default))
+						{
+							if (read(json) is not NullZero back) continue;
+							foreach (var name in GetNames(typeof(NullZero)))
+							{
+								if (name is nameof(NullZero.MaybeBytes)) continue; // an empty string reads as null for a Slice?
+								Assert.That(GetMemberValue(back, name), Is.EqualTo(GetMemberValue(zero, name)), $"{label}, {settings}, {reader}: {name}");
+							}
+						}
+					}
+				}
+
+				var proxy = NullConverters.NullZero.Default.ToMutable(new JsonObject());
+				foreach (var name in GetNames(typeof(NullZero)))
+				{
+					var property = proxy.GetType().GetProperty(name)!;
+					Assert.That(property.PropertyType, Is.EqualTo(GetMemberType(typeof(NullZero), name)), name);
+					property.SetValue(proxy, GetMemberValue(zero, name));
+					if (name is nameof(NullZero.MaybeBytes)) continue;
+					Assert.That(property.GetValue(proxy), Is.EqualTo(GetMemberValue(zero, name)), $"writable proxy: {name}");
+				}
+				Assert.That(proxy.ToValue() with { MaybeBytes = Slice.Empty }, Is.EqualTo(zero), "writable proxy");
+				Assert.That(NullConverters.NullZero.Pack(zero with { Bytes = Slice.Nil })["Bytes"], IsJson.EqualTo(""));
+				Assert.That(JsonValue.FromValue(zero with { Bytes = Slice.Nil })["Bytes"], IsJson.EqualTo(""));
+				Assert.That(JsonValue.Parse(NullConverters.NullZero.ToJsonText(zero with { Bytes = Slice.Nil }))["Bytes"], IsJson.EqualTo(""));
+				Assert.That(JsonValue.Parse(CrystalJson.Serialize(zero with { Bytes = Slice.Nil }))["Bytes"], IsJson.EqualTo(""));
+			}
+		}
+
+		[Test]
+		public void Test_A_Zero_Value_Is_Written_As_Null_If_It_Is_The_Default()
+		{
+			var value = new NullZeroPlain() { MaybeUid = Guid.Empty, MaybeKey64 = Uuid64.Empty };
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(CrystalJson.Serialize(value), Is.EqualTo("""{ "Uid": null, "MaybeUid": null, "Key128": null, "MaybeKey64": null, "Bytes": null, "Letter": null, "DeclaredUid": null, "DeclaredLetter": null }"""));
+				Assert.That(NullConverters.NullZeroPlain.ToJsonText(value), Is.EqualTo(CrystalJson.Serialize(value)));
+				Assert.That(NullConverters.NullZeroPlain.Pack(value with { MaybeUid = null, MaybeKey64 = null }), IsJson.EqualTo(JsonValue.FromValue(value with { MaybeUid = null, MaybeKey64 = null })));
+				Assert.That(NullConverters.NullZeroPlain.Pack(value)["DeclaredUid"], Is.InstanceOf<JsonNull>());
 			}
 		}
 

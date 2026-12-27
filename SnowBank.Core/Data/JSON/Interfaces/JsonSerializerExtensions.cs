@@ -2462,6 +2462,41 @@ namespace SnowBank.Data.Json
 		public static JsonValue PackValue(DateTimeOffset? value, CrystalJsonSettings? settings)
 			=> value is null ? JsonNull.Null : PackValue(value.Value, settings);
 
+		/// <summary>Returns the text of a value that is usually written as <c>null</c>: <see cref="Guid.Empty"/>, an empty <c>Uuid*</c>, <see cref="Slice.Nil"/> or <c>'\0'</c></summary>
+		/// <returns><see langword="null"/> for any other value</returns>
+		[Pure]
+		internal static string? GetZeroLiteral<TValue>(TValue value) => value switch
+		{
+			Guid x => x == Guid.Empty ? x.ToString() : null,
+			Uuid128 x => x == Uuid128.Empty ? x.ToString() : null,
+			Uuid96 x => x == Uuid96.Empty ? x.ToString() : null,
+			Uuid80 x => x == Uuid80.Empty ? x.ToString() : null,
+			Uuid64 x => x == Uuid64.Empty ? x.ToString() : null,
+			Slice x => x.IsNull ? "" : null, // the text form is the same for Nil and Empty
+			char x => x == '\0' ? "\0" : null,
+			_ => null,
+		};
+
+		/// <summary>Packs a value that is usually written as <c>null</c>, like <see cref="Guid.Empty"/>, into its text form</summary>
+		/// <remarks>Used by source-generated converters, for a member with another default value: a <c>null</c> would read back as this default.</remarks>
+		/// <returns><see langword="null"/> for any other value</returns>
+		[Pure]
+		[EditorBrowsable(EditorBrowsableState.Never)]
+		public static JsonValue? PackZeroValue<TValue>(TValue value)
+			=> GetZeroLiteral(value) is { } literal ? JsonString.Return(literal) : null;
+
+		/// <summary>Writes a member that has a value that is usually written as <c>null</c>, like <see cref="Guid.Empty"/>, in its text form</summary>
+		/// <remarks>Used by source-generated converters, for a member with another default value: a <c>null</c> would read back as this default.</remarks>
+		/// <returns><see langword="false"/> for any other value, and nothing is written</returns>
+		[EditorBrowsable(EditorBrowsableState.Never)]
+		public static bool TryWriteZeroField<TValue>(CrystalJsonWriter writer, JsonEncodedPropertyName name, TValue value)
+		{
+			if (GetZeroLiteral(value) is not { } literal) return false;
+			writer.WriteName(name);
+			writer.WriteValue(literal);
+			return true;
+		}
+
 		/// <summary>Adds the packed value of a member that can be null</summary>
 		/// <remarks>Used by source-generated converters. A null member is omitted, unless <see cref="CrystalJsonSettings.ShowNullMembers"/> is set without <see cref="CrystalJsonSettings.HideDefaultValues"/>.</remarks>
 		[EditorBrowsable(EditorBrowsableState.Never)]

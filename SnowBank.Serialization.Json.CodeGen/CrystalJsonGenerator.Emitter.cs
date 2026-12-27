@@ -1773,7 +1773,9 @@ namespace SnowBank.Serialization.Json.CodeGen
 							sb.EnterBlock();
 							if (proxyType == member.Type.FullyQualifiedNameAnnotated) getterExpr = WithDefaultWhenNull(declared, getterExpr, $"m_value.GetValue({GetTargetPropertyNameRef(typeDef, member)})");
 							sb.AppendLine($"get => {getterExpr};");
-							sb.AppendLine($"set => {setterExpr};");
+							sb.AppendLine(HasZeroWrittenAsText(member)
+								? $"set {{ if ({KnownTypeSymbols.JsonSerializerExtensionsFullName}.PackZeroValue(value) is {{ }} zero) m_value.Set({GetTargetPropertyNameRef(typeDef, member)}, zero); else {setterExpr}; }}"
+								: $"set => {setterExpr};");
 							sb.LeaveBlock();
 							sb.NewLine();
 						}
@@ -3334,6 +3336,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 					var getterExpr = GetInstanceMemberReadExpr(typeDef, member);
 					var packerExpr = GetMemberPackerExpression(member, getterExpr);
+					if (HasZeroWrittenAsText(member)) packerExpr = $"{KnownTypeSymbols.JsonSerializerExtensionsFullName}.PackZeroValue({getterExpr}) ?? ({packerExpr})";
 
 					if (member.IgnoreCondition == "Never")
 					{ // always present, even as an explicit null
@@ -4201,6 +4204,14 @@ namespace SnowBank.Serialization.Json.CodeGen
 				=> member.EnumFormat is "String" or "Number" && (member.Type.NullableOfType ?? member.Type).IsEnum()
 				|| member.NumberFormat is "String" && IsNumberFormatCapable(member.Type.NullableOfType ?? member.Type);
 
+			/// <summary>Tests if the zero value of this member needs its text form: it is usually written as <c>null</c>, which reads back as the default value of the member</summary>
+			private static bool HasZeroWrittenAsText(CrystalJsonMemberMetadata member)
+			{
+				if (!member.HasNonZeroDefault || member.IsDefaultZeroOfType || member.CustomConverterType is not null) return false;
+				var type = member.Type.NullableOfType ?? member.Type;
+				return type.SpecialType is SpecialType.System_Char || type is { NameSpace: "System", Name: "Guid" or "Uuid128" or "Uuid96" or "Uuid80" or "Uuid64" or "Slice" };
+			}
+
 			/// <summary>Tests if the writer method for this member omits a <c>null</c> or the default value of its type when the settings ask for it, and no other value</summary>
 			private static bool IsDefaultOmittedByWriter(CrystalJsonMemberMetadata member)
 				=> member.CustomConverterType is null
@@ -4307,6 +4318,19 @@ namespace SnowBank.Serialization.Json.CodeGen
 			/// <summary>Writes a member with any value, also <c>null</c> or the default of its type, whatever the settings of the writer</summary>
 			private void WriteMemberAlways(CSharpCodeBuilder sb, CrystalJsonMemberMetadata member, string propertyName, string getterExpr)
 			{
+				if (HasZeroWrittenAsText(member))
+				{
+					sb.AppendLine($"if (!{KnownTypeSymbols.JsonSerializerExtensionsFullName}.TryWriteZeroField(writer, {propertyName}, {getterExpr}))");
+					sb.EnterBlock();
+					this.WriteMemberAlwaysCore(sb, member, propertyName, getterExpr);
+					sb.LeaveBlock();
+					return;
+				}
+				this.WriteMemberAlwaysCore(sb, member, propertyName, getterExpr);
+			}
+
+			private void WriteMemberAlwaysCore(CSharpCodeBuilder sb, CrystalJsonMemberMetadata member, string propertyName, string getterExpr)
+			{
 				if (member.CustomConverterType != null)
 				{ // pack through the converter, with an explicit null
 					sb.AppendLine($"writer.WriteName({propertyName});");
@@ -4361,6 +4385,19 @@ namespace SnowBank.Serialization.Json.CodeGen
 			}
 
 			private void WriteMemberSerializerCore(CSharpCodeBuilder sb, CrystalJsonMemberMetadata member, string propertyName, string getterExpr)
+			{
+				if (HasZeroWrittenAsText(member))
+				{
+					sb.AppendLine($"if (!{KnownTypeSymbols.JsonSerializerExtensionsFullName}.TryWriteZeroField(writer, {propertyName}, {getterExpr}))");
+					sb.EnterBlock();
+					this.WriteMemberFieldCore(sb, member, propertyName, getterExpr);
+					sb.LeaveBlock();
+					return;
+				}
+				this.WriteMemberFieldCore(sb, member, propertyName, getterExpr);
+			}
+
+			private void WriteMemberFieldCore(CSharpCodeBuilder sb, CrystalJsonMemberMetadata member, string propertyName, string getterExpr)
 			{
 				if (member.CustomConverterType != null)
 				{ // a custom converter takes over the member's format form

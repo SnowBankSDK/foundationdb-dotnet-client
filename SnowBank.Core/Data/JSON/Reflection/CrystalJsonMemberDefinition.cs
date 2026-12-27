@@ -126,6 +126,19 @@ namespace SnowBank.Data.Json
 		/// <remarks>This is the declared default value of the member, or the default value of its constructor parameter, or the default of its type (<see langword="null"/> for ref types or Nullable&lt;T&gt;, <see langword="0"/> for numbers, <see langword="false"/> for booleans, ...)</remarks>
 		public bool IsDefaultValue(object? value) => this.MissingValue?.Equals(value) ?? (value is null);
 
+		/// <summary>Returns the text to write for a value that is usually written as <see langword="null"/>, like <see cref="Guid.Empty"/>, if a <see langword="null"/> reads back as another value</summary>
+		/// <returns><see langword="null"/> if the value does not need a specific form</returns>
+		internal string? GetZeroLiteral(object value)
+		{
+			if (this.CustomConverter is not null || JsonSerializerExtensions.GetZeroLiteral(value) is not { } literal || (this.NullableOfType ?? this.Type) != value.GetType())
+			{
+				return null;
+			}
+			bool hasOtherDefault = this.HasDefaultValue
+				|| (this.HasParameterDefault && this.ParameterDefaultValue is not null && (this.NullableOfType is not null || !this.ParameterDefaultValue.Equals(value)));
+			return hasOtherDefault ? literal : null;
+		}
+
 		/// <summary>Cache for the various encoded versions of a property name</summary>
 		public required JsonEncodedPropertyName EncodedName { get; init; }
 

@@ -311,6 +311,9 @@ namespace SnowBank.Serialization.Json.CodeGen
 		/// <summary><c>true</c> if <see cref="DefaultLiteral"/> is not the default for this type</summary>
 		public required bool HasNonZeroDefault { get; init; }
 
+		/// <summary>The declared default value is the zero value of its type, like <c>'\0'</c> or an empty <see cref="Guid"/>, and the type is not nullable</summary>
+		public bool IsDefaultZeroOfType { get; init; }
+
 		/// <summary>Serialization condition from <c>[JsonIgnore(Condition = ...)]</c>: <c>"Never"</c>, <c>"WhenWritingNull"</c>, <c>"WhenWritingDefault"</c>, or <see langword="null"/> when unconditional</summary>
 		/// <remarks>A member ignored with <c>JsonIgnoreCondition.Always</c> is not part of the member list at all.</remarks>
 		public string? IgnoreCondition { get; init; }

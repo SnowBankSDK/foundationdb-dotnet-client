@@ -312,8 +312,8 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				VerifyReadsBack(DefaultValueConverters.ConvertedDefaults.Default, expected);
 				VerifyReadsBack(DefaultValueConverters.ConvertedDefaults.Default, new ConvertedDefaults() { Letter = 'a' }, new ConvertedDefaults()
 				{ // the members that are written as null
-					Uid = expected.Uid, MaybeUid = expected.MaybeUid, Token = expected.Token, Stamp = expected.Stamp, Timeout = expected.Timeout, ShadeName = expected.ShadeName, Letter = 'a',
-					Link = expected.Link, Version = expected.Version, Key = expected.Key, Literal = expected.Literal, Any = expected.Any,
+					MaybeUid = expected.MaybeUid, Token = expected.Token, Stamp = expected.Stamp, Timeout = expected.Timeout, ShadeName = expected.ShadeName, Letter = 'a',
+					Link = expected.Link, Version = expected.Version, Literal = expected.Literal, Any = expected.Any,
 				});
 				VerifyReadsBack(DefaultValueConverters.ConvertedParameters.Default, new ConvertedParameters(0, DefaultShade.Red), new ConvertedParameters(0, DefaultShade.Red, TimeSpan.FromSeconds(3)));
 				VerifyReadsBack(DefaultValueConverters.ConvertedParameters.Default, new ConvertedParameters(0, DefaultShade.Green, TimeSpan.Zero));

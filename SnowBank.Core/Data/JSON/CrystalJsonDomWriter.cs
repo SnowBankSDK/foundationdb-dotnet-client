@@ -1105,6 +1105,11 @@ namespace SnowBank.Data.Json
 				return member.CustomConverter.PackBoxed(value, m_settings, m_resolver);
 			}
 
+			if (member.GetZeroLiteral(value) is { } zero)
+			{ // a null would read back as the default value of the member
+				return JsonString.Return(zero);
+			}
+
 			if (member.Attributes?.EnumFormat is JsonEnumFormat.String or JsonEnumFormat.Number && value is Enum enumValue)
 			{ // [JsonProperty(EnumFormat = ...)] forces the output form for this member, same as on the text route
 				return member.Attributes.EnumFormat == JsonEnumFormat.String

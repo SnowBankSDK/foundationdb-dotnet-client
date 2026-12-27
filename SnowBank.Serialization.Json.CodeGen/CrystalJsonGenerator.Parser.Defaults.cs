@@ -185,6 +185,16 @@ namespace SnowBank.Serialization.Json.CodeGen
 				return target is IArrayTypeSymbol { ElementType.SpecialType: not SpecialType.System_Char } || IsSystemCollection(target) || !CanReadScalar(target) ? null : readExpr;
 			}
 
+			/// <summary>Tests if a declared default value is the zero value of a character, a <see cref="Guid"/> or a <c>Uuid*</c></summary>
+			private static bool IsZeroValue(TypedConstant declared)
+				=> declared.Kind == TypedConstantKind.Primitive && declared.Value switch
+				{
+					char c => c == '\0',
+					string s => s == "\0" || (s.IndexOf('0') >= 0 && s.All(static c => c is '0' or '-' or '{' or '}' or '(' or ')')),
+					int n => n == 0,
+					_ => false,
+				};
+
 			/// <summary>Converts an array into an expression that creates a new collection</summary>
 			private static string? ConvertDefaultArray(TypedConstant declared, ITypeSymbol target, string readExpr)
 			{

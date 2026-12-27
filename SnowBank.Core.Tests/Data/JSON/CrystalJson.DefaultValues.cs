@@ -117,7 +117,7 @@ namespace SnowBank.Data.Json.Tests
 
 				var zeros = new ConvertedDefaults();
 				// the members that are written as null
-				var readBack = new ConvertedDefaults() { Uid = expected.Uid, MaybeUid = expected.MaybeUid, Token = expected.Token, Timeout = expected.Timeout, Link = expected.Link };
+				var readBack = new ConvertedDefaults() { MaybeUid = expected.MaybeUid, Token = expected.Token, Timeout = expected.Timeout, Link = expected.Link };
 				foreach (var settings in (CrystalJsonSettings[]) [ CrystalJsonSettings.Json, CrystalJsonSettings.Json.WithoutDefaultValues() ])
 				{
 					Assert.That(CrystalJson.Deserialize<ConvertedDefaults>(CrystalJson.Serialize(zeros, settings)), Is.EqualTo(readBack));

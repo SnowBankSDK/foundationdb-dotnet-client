@@ -4108,6 +4108,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 				string defaultLiteral = GetDefaultLiteral(type);
 				bool hasNonZeroDefault = false;
+				bool isDefaultZeroOfType = false;
 				if (declaredDefault is { Kind: not TypedConstantKind.Error } declared)
 				{ // "DefaultValue = 7" is an int, whatever the type of the member
 					string? converted = null;
@@ -4119,6 +4120,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					{
 						defaultLiteral = converted;
 						hasNonZeroDefault = true;
+						isDefaultZeroOfType = ReferenceEquals(GetUnderlyingValueType(typeSymbol), typeSymbol) && IsZeroValue(declared);
 					}
 					else
 					{
@@ -4225,6 +4227,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 						IsNotNull = isNotNull,
 						IsKey = isKey,
 						HasNonZeroDefault = hasNonZeroDefault,
+						IsDefaultZeroOfType = isDefaultZeroOfType,
 						DefaultLiteral = defaultLiteral,
 						IgnoreCondition = ignoreCondition,
 						EnumFormat = enumFormat,

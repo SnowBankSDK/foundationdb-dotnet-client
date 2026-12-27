@@ -3057,7 +3057,11 @@ namespace SnowBank.Data.Json
 
 				writer.WriteFieldSeparator();
 				writer.WritePropertyName(camelCasedMembers ? member.CamelCasedName : member.EncodedName);
-				if (member.Attributes != null)
+				if (child is not null && member.GetZeroLiteral(child) is { } zero)
+				{ // a null would read back as the default value of the member
+					writer.WriteValue(zero);
+				}
+				else if (member.Attributes != null)
 				{
 					var tmp = writer.PushAttributes(member.Attributes);
 					if (member.Attributes.NumberFormat != JsonNumberFormat.String || child == null || !writer.TryWriteNumberAsString(child))
