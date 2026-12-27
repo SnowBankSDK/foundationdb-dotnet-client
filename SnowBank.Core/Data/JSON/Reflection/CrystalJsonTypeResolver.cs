@@ -3679,8 +3679,22 @@ namespace SnowBank.Data.Json
 		}
 
 		/// <summary>Converts the key of a legacy key/value pair into a dictionary key</summary>
+		/// <exception cref="JsonBindingException">If the value is not a valid key of this type</exception>
 		internal static object BindDictionaryKey(JsonValue key, Type keyType, ICrystalJsonTypeResolver? resolver)
-			=> key.Bind(keyType, resolver) ?? throw new JsonBindingException("A legacy key/value pair has a null key.", key);
+		{
+			if (key.IsNullOrMissing()) throw new JsonBindingException("A legacy key/value pair has a null key.", key);
+
+			Exception? error = null;
+			try
+			{
+				if (key.Bind(keyType, resolver) is { } result) return result;
+			}
+			catch (Exception e) when (!e.IsFatalError())
+			{
+				error = e;
+			}
+			throw new JsonBindingException($"Cannot convert the key of a legacy key/value pair into a dictionary key of type {keyType.GetFriendlyName()}.", JsonPath.Create("Key"), key, keyType, error);
+		}
 
 		/// <summary>Binds the value of a dictionary entry</summary>
 		private static object? BindDictionaryValue(IJsonConverter converter, Type valueType, JsonValue value, ICrystalJsonTypeResolver? resolver)

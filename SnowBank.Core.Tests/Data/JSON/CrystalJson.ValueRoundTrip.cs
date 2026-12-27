@@ -385,6 +385,41 @@ namespace SnowBank.Data.Json.Tests
 			}
 		}
 
+		[Test]
+		public void Test_A_Name_That_Is_Not_A_Valid_Key_Throws()
+		{
+			static void Verify<TDictionary>(params string[] keys) where TDictionary : notnull
+			{
+				foreach (var key in keys)
+				{
+					foreach (var json in (string[]) [ $"{{ \"{key}\": 1 }}", $"[ {{ \"Key\": \"{key}\", \"Value\": 1 }} ]" ])
+					{
+						Assert.That(() => CrystalJson.Deserialize<TDictionary>(json), Throws.InstanceOf<JsonBindingException>(), $"{typeof(TDictionary)}: {json}");
+						Assert.That(() => JsonValue.Parse(json).Required<TDictionary>(), Throws.InstanceOf<JsonBindingException>(), $"{typeof(TDictionary)}, DOM: {json}");
+						Assert.That(() => CrystalJson.Deserialize<Holder<TDictionary>>($"{{ \"Value\": {json} }}"), Throws.InstanceOf<JsonBindingException>(), $"{typeof(TDictionary)}, member: {json}");
+					}
+				}
+			}
+
+			using (Assert.EnterMultipleScope())
+			{
+				Verify<Dictionary<int, int>>("abc", "1.5", "0x1", "null", "99999999999999999999");
+				Verify<Dictionary<uint, int>>("abc", "-1");
+				Verify<Dictionary<long, int>>("abc", "1.5");
+				Verify<Dictionary<byte, int>>("abc", "256");
+				Verify<Dictionary<Guid, int>>("abc");
+				Verify<Dictionary<DayOfWeek, int>>("abc");
+				Verify<Dictionary<DateTime, int>>("abc");
+				Verify<Dictionary<double, int>>("abc");
+				Verify<Dictionary<BigInteger, int>>("abc", "1.5");
+				Verify<IDictionary<int, int>>("abc");
+				Verify<IReadOnlyDictionary<int, int>>("abc");
+				Verify<SortedDictionary<int, int>>("abc");
+				Verify<ImmutableDictionary<int, int>>("abc");
+				Assert.That(() => CrystalJson.Deserialize<Dictionary<int, int>>("[ { \"Key\": null, \"Value\": 1 } ]"), Throws.InstanceOf<JsonBindingException>());
+			}
+		}
+
 		[TestCaseSource(nameof(Values))]
 		public void Test_A_Value_Has_One_Json_Form<T>(T value, string json)
 		{

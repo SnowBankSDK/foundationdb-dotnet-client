@@ -282,6 +282,20 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 
 	public sealed record ItemContent(byte[] Data, int Size);
 
+	/// <summary>Dictionaries whose keys are not strings</summary>
+	public sealed record ItemKeys
+	{
+		public Dictionary<int, int>? Numbers { get; set; }
+		public Dictionary<int, ItemPart>? Parts { get; set; }
+		public Dictionary<uint, int>? Unsigned { get; set; }
+		public Dictionary<long, string>? Names { get; set; }
+		public Dictionary<Guid, int>? Ids { get; set; }
+		public Dictionary<DayOfWeek, ItemPart>? Days { get; set; }
+		public IReadOnlyDictionary<int, ItemPart>? View { get; set; }
+		public ImmutableDictionary<int, int>? Fixed { get; set; }
+		public List<Dictionary<int, int>>? Items { get; set; }
+	}
+
 	[CrystalJsonConverter]
 	[CrystalSerializable(typeof(ItemForms))]
 	[CrystalSerializable(typeof(ItemSequences))]
@@ -289,6 +303,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 	[CrystalSerializable(typeof(ItemLegacyCollections))]
 	[CrystalSerializable(typeof(ItemSegments))]
 	[CrystalSerializable(typeof(ItemByteForms))]
+	[CrystalSerializable(typeof(ItemKeys))]
 	public static partial class ItemFormsConverters;
 
 	[CrystalJsonConverter(CrystalJsonSerializerDefaults.Web)]
@@ -302,6 +317,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 	[CrystalSerializable(typeof(ItemLegacyValues))]
 	[CrystalSerializable(typeof(ItemLegacyCollections))]
 	[CrystalSerializable(typeof(ItemByteForms))]
+	[CrystalSerializable(typeof(ItemKeys))]
 	public static partial class ItemBytesCompatConverters;
 
 	[System.Text.Json.Serialization.JsonPolymorphic]
@@ -639,6 +655,31 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				}
 				Assert.That(actual.Content?.Data, Is.EqualTo(value.Content!.Data), label);
 				Assert.That(actual.Contents?.Single().Data, Is.EqualTo(value.Content.Data), label);
+			}
+		}
+
+		[Test]
+		public void Test_A_Name_That_Is_Not_A_Valid_Key_Throws()
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var property in typeof(ItemKeys).GetProperties())
+				{
+					var item = property.Name is nameof(ItemKeys.Numbers) or nameof(ItemKeys.Unsigned) or nameof(ItemKeys.Ids) or nameof(ItemKeys.Fixed) or nameof(ItemKeys.Items) ? "1" : property.Name is nameof(ItemKeys.Names) ? "\"a\"" : "{ \"ItemName\": \"a\" }";
+					foreach (var key in (string[]) [ "abc", "1.5", "99999999999999999999", "" ])
+					{
+						foreach (var entries in (string[]) [ $"{{ \"{key}\": {item} }}", $"[ {{ \"Key\": \"{key}\", \"Value\": {item} }} ]" ])
+						{
+							if (key == "" && entries[0] == '[') continue; // an empty string is the default value of the key
+							var json = $"{{ \"{property.Name}\": {(property.Name is nameof(ItemKeys.Items) ? "[ " + entries + " ]" : entries)} }}";
+							Assert.That(() => CrystalJson.Deserialize<ItemKeys>(json), Throws.InstanceOf<JsonBindingException>(), "runtime: " + json);
+							Assert.That(() => ItemFormsConverters.ItemKeys.Deserialize(json), Throws.InstanceOf<JsonBindingException>(), "text: " + json);
+							Assert.That(() => ItemFormsConverters.ItemKeys.Unpack(JsonObject.Parse(json)), Throws.InstanceOf<JsonBindingException>(), "DOM: " + json);
+							Assert.That(() => ItemFormsConverters.ItemKeys.ToReadOnly(JsonObject.ReadOnly.Parse(json)).ToValue(), Throws.InstanceOf<JsonBindingException>(), "proxy: " + json);
+							Assert.That(() => ItemBytesCompatConverters.ItemKeys.Deserialize(json), Throws.InstanceOf<JsonBindingException>(), "compat: " + json);
+						}
+					}
+				}
 			}
 		}
 

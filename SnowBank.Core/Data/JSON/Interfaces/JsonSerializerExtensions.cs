@@ -682,7 +682,7 @@ namespace SnowBank.Data.Json
 			{
 				null or JsonNull => defaultValue,
 				JsonObject obj   => UnpackDictionaryInt32(serializer, obj, resolver),
-				JsonArray pairs  => FillFromLegacyPairs(new Dictionary<int, TValue>(pairs.Count), serializer, pairs, static (k) => k.ToInt32(), resolver),
+				JsonArray pairs  => FillFromLegacyPairs(new Dictionary<int, TValue>(pairs.Count), serializer, pairs, (k) => (int) CrystalJsonTypeResolver.BindDictionaryKey(k, typeof(int), resolver), resolver),
 				_                => throw (fieldName != null ? CrystalJson.Errors.Parsing_CannotCastFieldToJsonObject(value, fieldName) : CrystalJson.Errors.Parsing_CannotCastToJsonObject(value))
 			};
 
