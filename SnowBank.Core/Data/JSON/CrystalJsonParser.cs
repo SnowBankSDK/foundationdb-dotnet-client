@@ -321,11 +321,11 @@ namespace SnowBank.Data.Json
 #endif
 			{
 #if NET5_0_OR_GREATER
-				if (hasExponent && double.TryParse(literal, styles, NumberFormatInfo.InvariantInfo, out var exact) && (double) dec != exact)
+				if (hasExponent && Math.Abs(dec) < 1E-11m && double.TryParse(literal, styles, NumberFormatInfo.InvariantInfo, out var exact) && (double) dec != exact)
 #else
-				if (hasExponent && double.TryParse(literal.ToString(), styles, NumberFormatInfo.InvariantInfo, out var exact) && (double) dec != exact)
+				if (hasExponent && Math.Abs(dec) < 1E-11m && double.TryParse(literal.ToString(), styles, NumberFormatInfo.InvariantInfo, out var exact) && (double) dec != exact)
 #endif
-				{ // a decimal has 28 digits after the point, and rounds a number like 1E-30 to zero
+				{ // a decimal has 28 digits after the point: below 1E-11 it has fewer digits than a double, and 1E-30 is rounded to zero
 					return JsonNumber.Parse(exact, literal, original);
 				}
 				return JsonNumber.Parse(dec, literal, original);

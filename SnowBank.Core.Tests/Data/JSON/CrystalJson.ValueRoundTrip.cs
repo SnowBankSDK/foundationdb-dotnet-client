@@ -449,6 +449,36 @@ namespace SnowBank.Data.Json.Tests
 			}
 		}
 
+		[Test]
+		public void Test_A_Decimal_Has_All_The_Digits_Of_Its_Literal()
+		{
+			var rnd = new Random(20261227);
+			var failures = new List<string>();
+
+			void Verify(string literal)
+			{
+				var expected = decimal.Parse(literal, NumberStyles.Float, CultureInfo.InvariantCulture);
+				var actual = CrystalJson.Deserialize<decimal>(literal);
+				if (actual != expected) failures.Add($"{literal}: expected {expected}, got {actual}");
+				if (JsonValue.Parse(literal).ToJsonText() != literal) failures.Add($"{literal}: written as {JsonValue.Parse(literal).ToJsonText()}");
+			}
+
+			Verify("21281515826350069E-1");
+			Verify("-8868402856728781641026E-3");
+			for (int i = 0; i < 50_000; i++)
+			{
+				var digits = new char[rnd.Next(1, 29)];
+				for (int j = 0; j < digits.Length; j++) digits[j] = (char) ('0' + rnd.Next(j == 0 ? 1 : 0, 10));
+				var mantissa = new string(digits);
+				string sign = rnd.Next(2) == 0 ? "" : "-";
+
+				Verify($"{sign}{mantissa}E-{rnd.Next(1, 33)}");
+				int point = rnd.Next(1, digits.Length + 1);
+				if (point < digits.Length) Verify($"{sign}{mantissa.Substring(0, point)}.{mantissa.Substring(point)}");
+			}
+			Assert.That(failures, Is.Empty, $"{failures.Count} failures: {string.Join("; ", failures.Take(5))}");
+		}
+
 		[TestCaseSource(nameof(Values))]
 		public void Test_A_Value_Has_One_Json_Form<T>(T value, string json)
 		{

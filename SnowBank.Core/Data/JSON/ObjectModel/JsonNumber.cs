@@ -1902,7 +1902,7 @@ namespace SnowBank.Data.Json
 		{
 			// first try to coerce to an integer
 			long l = (long) value;
-			if (l == value)
+			if (l == value && !HasMoreDigits(literal, l))
 			{ // we can probably use a cached number for this
 				return ParseSigned(l, literal, original);
 			}
@@ -1913,6 +1913,18 @@ namespace SnowBank.Data.Json
 			}
 
 			return new JsonNumber(new Number(value), Kind.Double, original ?? (literal.Length > 0 ? literal.ToString() : null));
+		}
+
+		/// <summary>Tests if a literal has a fraction that is lost when it is rounded to the nearest <see cref="double"/>, like <c>2128151582635006.9</c></summary>
+		private static bool HasMoreDigits(ReadOnlySpan<char> literal, long rounded)
+		{
+			if (literal.Length <= 16) return false; // a double represents all the numbers with 15 digits
+#if NET5_0_OR_GREATER
+			return decimal.TryParse(literal, NumberStyles.Float, CultureInfo.InvariantCulture, out var exact) && exact != rounded;
+#else
+			// span-based TryParse is not on netstandard2.0
+			return decimal.TryParse(literal.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var exact) && exact != rounded;
+#endif
 		}
 
 		[Pure]
