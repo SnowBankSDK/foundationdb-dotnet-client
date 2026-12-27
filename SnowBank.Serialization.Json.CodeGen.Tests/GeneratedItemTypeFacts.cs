@@ -32,7 +32,9 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 	using System.Collections.Immutable;
 	using System.Collections.ObjectModel;
 	using System.Numerics;
+	using System.Text;
 	using Microsoft.CodeAnalysis;
+	using Microsoft.CodeAnalysis.CSharp;
 	using NodaTime;
 
 	#region Types...
@@ -1075,6 +1077,64 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				using var stream = new MemoryStream();
 				Assert.That(output.Emit(stream).Success, Is.True, members);
 				return (string) System.Reflection.Assembly.Load(stream.ToArray()).GetType("Probe.Program")!.GetMethod("Run")!.Invoke(null, null)!;
+			}
+		}
+
+		[TestCase("public List<List<Item?>>? A { get; set; } public List<List<Item>>? B { get; set; }")]
+		[TestCase("public List<List<Item>>? B { get; set; } public List<List<Item?>>? A { get; set; }")]
+		public void Test_The_Signatures_Of_An_Item_Type_Do_Not_Depend_On_The_First_Reference(string members)
+		{
+			var compilation = GeneratorProbeHarness.Compile($$"""
+				using System.Collections.Generic; using SnowBank.Data; using SnowBank.Data.Json;
+				namespace Probe
+				{
+					public class Item { public int A { get; set; } }
+					public class Root { {{members}} }
+					[CrystalJsonConverter] [CrystalSerializable(typeof(Root))] public static partial class Converters { }
+				}
+				""", GeneratorProbeHarness.ParseOptions);
+			var (output, diagnostics) = GeneratorProbeHarness.RunGenerator(compilation, GeneratorProbeHarness.ParseOptions);
+			Assert.That(diagnostics, Is.Empty);
+			var method = output.GetTypeByMetadataName("Probe.Converters+Item")!.GetMembers("ToJsonText").OfType<IMethodSymbol>().First();
+			Assert.That(method.Parameters[0].NullableAnnotation, Is.EqualTo(NullableAnnotation.NotAnnotated));
+		}
+
+		[TestCase(false)]
+		[TestCase(true)]
+		public void Test_The_Cost_Of_A_Container_Is_Proportional_To_Its_Size(bool isUnsupported)
+		{
+			// the allocated memory is a stable measure of the work, and the time is not
+			_ = Measure(50);
+			long small = Measure(100);
+			long large = Measure(400);
+			Log($"100 types: {small:N0} bytes, 400 types: {large:N0} bytes");
+			Assert.That(large, Is.LessThan(small * 6), "4 times more types");
+
+			long Measure(int count)
+			{
+				var sb = new StringBuilder("using System.Collections.Generic; using SnowBank.Data; using SnowBank.Data.Json; namespace Probe {\n");
+				for (int i = 0; i < count; i++)
+				{ // each type refers to all the others
+					sb.AppendLine($"public class T{i} {{ public int A {{ get; set; }} public List<T{(i + 1) % count}>? Next {{ get; set; }} public List<List<T{(i + 13) % count}>>? Items {{ get; set; }} }}");
+				}
+				if (isUnsupported)
+				{ // the last type of a chain is not supported, and neither are the ones that lead to it
+					for (int i = 0; i < count; i++) sb.AppendLine($"public class U{i} {{ public List<List<U{i + 1}>>? Items {{ get; set; }} public U{i + 1}? Next {{ get; set; }} }}");
+					sb.AppendLine($"public class U{count} {{ public int @class {{ get; set; }} }}");
+					sb.Append("public class Root { ");
+					for (int i = 0; i < count; i++) sb.Append($"public List<List<U{i}>>? M{i} {{ get; set; }} ");
+					sb.AppendLine("}");
+				}
+				sb.AppendLine($"[CrystalJsonConverter] [CrystalSerializable(typeof(T0))] {(isUnsupported ? "[CrystalSerializable(typeof(Root))]" : "")} public static partial class Converters {{ }} }}");
+
+				var compilation = GeneratorProbeHarness.Compile(sb.ToString(), GeneratorProbeHarness.ParseOptions);
+				GeneratorDriver driver = CSharpGeneratorDriver.Create([ new CrystalJsonSourceGenerator().AsSourceGenerator() ], parseOptions: GeneratorProbeHarness.ParseOptions);
+				long before = GC.GetAllocatedBytesForCurrentThread();
+				var result = driver.RunGenerators(compilation).GetRunResult();
+				long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+				Assert.That(result.Diagnostics, Is.Empty);
+				Assert.That(result.GeneratedTrees, Has.Length.GreaterThanOrEqualTo(count));
+				return allocated;
 			}
 		}
 

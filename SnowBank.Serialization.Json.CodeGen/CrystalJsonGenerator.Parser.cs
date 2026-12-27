@@ -967,6 +967,12 @@ namespace SnowBank.Serialization.Json.CodeGen
 				var excludedTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
 				var deferredTypes = new Queue<INamedTypeSymbol>();
 				var optionalItems = new List<(INamedTypeSymbol Type, TypeMetadata Metadata)>();
+				var typesByName = new Dictionary<string, INamedTypeSymbol>(StringComparer.Ordinal);
+				foreach (var type in mappedTypes)
+				{
+					string name = GetSerializerScopeName(type);
+					if (!typesByName.ContainsKey(name)) typesByName.Add(name, type);
+				}
 
 				while (work.Count > 0 || deferredTypes.Count > 0)
 				{
@@ -995,21 +1001,30 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 				var scopeNames = new HashSet<string>(mappedTypes.Select(GetSerializerScopeName), StringComparer.OrdinalIgnoreCase);
 
+				// types that were already included below, with all the types that must be generated with them
+				var visitedTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+
 				// the list grows: the types that are included below also have items
 				for (int i = 0; i < optionalItems.Count; i++)
 				{
 					var (type, metadata) = optionalItems[i];
 					if (excludedTypes.Contains(type)) continue; // this was reported
 
-					if (GetOptionalTypes(type, propertyNamingPolicy, xmlProfile) is not { } closure)
+					if (!CanGenerateWithReferences(type, propertyNamingPolicy, xmlProfile))
 					{ // this type can still have a converter, if another member requires it
 						Kenobi($"### Leave {type} to the runtime serializer");
 						metadata.UsesRuntimeSerializer = true;
 						continue;
 					}
 
-					foreach (var parsed in closure)
+					if (visitedTypes.Add(type)) work.Enqueue(type);
+					while (work.Count > 0)
 					{
+						var parsed = ParseType(work.Dequeue(), propertyNamingPolicy, xmlProfile);
+						foreach (var reference in GetGeneratedReferences(parsed, propertyNamingPolicy, xmlProfile))
+						{
+							if (visitedTypes.Add(reference)) work.Enqueue(reference);
+						}
 						if (excludedTypes.Contains(parsed.Type) || !mappedTypes.Add(parsed.Type)) continue;
 
 						string name = GetSerializerScopeName(parsed.Type);
@@ -1032,17 +1047,15 @@ namespace SnowBank.Serialization.Json.CodeGen
 					}
 
 					string name = GetSerializerScopeName(type);
-					foreach (var other in mappedTypes)
-					{
-						if (GetSerializerScopeName(other) == name)
-						{ // both types would be generated in the same scope
-							excludedTypes.Add(type);
-							ReportDuplicateTypeName(type, other);
-							return;
-						}
+					if (typesByName.TryGetValue(name, out var other))
+					{ // both types would be generated in the same scope
+						excludedTypes.Add(type);
+						ReportDuplicateTypeName(type, other);
+						return;
 					}
 
 					Kenobi("### Include " + type);
+					typesByName.Add(name, type);
 					mappedTypes.Add(type);
 					work.Enqueue(type);
 				}
@@ -1076,56 +1089,101 @@ namespace SnowBank.Serialization.Json.CodeGen
 				/// <summary>Problems found in the type, which are only reported if the type must be generated</summary>
 				public required List<DiagnosticInfo> Diagnostics { get; init; }
 
+				/// <summary>Result of <see cref="GetGeneratedReferences"/></summary>
+				public List<INamedTypeSymbol>? GeneratedReferences { get; set; }
+
 			}
 
 			/// <summary>Types that were already parsed for this container</summary>
 			private Dictionary<INamedTypeSymbol, ParsedType> ParsedTypes { get; } = new(SymbolEqualityComparer.Default);
 
-			/// <summary>Results of <see cref="GetOptionalTypes"/></summary>
-			private Dictionary<INamedTypeSymbol, List<ParsedType>?> OptionalTypes { get; } = new(SymbolEqualityComparer.Default);
+			/// <summary>Results of <see cref="CanGenerateWithReferences"/></summary>
+			private Dictionary<INamedTypeSymbol, bool> OptionalTypes { get; } = new(SymbolEqualityComparer.Default);
 
 			/// <summary>Maximum depth of the type arguments of an item type</summary>
 			/// <remarks>A generic type with a member that is a larger instance of itself (<c>class Foo&lt;T&gt; { Foo&lt;Foo&lt;T&gt;&gt;? Next; }</c>) has no end.</remarks>
 			private const int MaxTypeArgumentDepth = 8;
 
-			/// <summary>Returns an item type with all the types that must be generated with it</summary>
-			/// <returns><see langword="null"/> if one of these types cannot be generated without a diagnostic: the runtime serializer handles the item</returns>
-			/// <remarks>The result only depends on the type: the format of an item must not change when an unrelated member is added to the container.</remarks>
-			private List<ParsedType>? GetOptionalTypes(INamedTypeSymbol type, string? propertyNamingPolicy, string? xmlProfile)
+			/// <summary>Tests if an item type can be generated, with all the types that must be generated with it</summary>
+			/// <returns><see langword="false"/> if one of these types cannot be generated without a diagnostic: the runtime serializer handles the item</returns>
+			/// <remarks>
+			/// <para>The result only depends on the type: the format of an item must not change when an unrelated member is added to the container.</para>
+			/// <para>Each type is visited once per container. The types that refer to each other form a group that has a single result, so the result of a type is only known at the end of its group (Tarjan's algorithm).</para>
+			/// </remarks>
+			private bool CanGenerateWithReferences(INamedTypeSymbol root, string? propertyNamingPolicy, string? xmlProfile)
 			{
-				if (!this.OptionalTypes.TryGetValue(type, out var result))
-				{
-					result = Resolve();
-					this.OptionalTypes.Add(type, result);
-				}
-				return result;
+				if (this.OptionalTypes.TryGetValue(root, out bool known)) return known;
 
-				List<ParsedType>? Resolve()
+				// types without a result yet, with the lowest position in this list of a type that they lead to
+				var pending = new List<(INamedTypeSymbol Type, int Lowest)>();
+				var positions = new Dictionary<INamedTypeSymbol, int>(SymbolEqualityComparer.Default);
+				// types between the root and the current type, with the next reference to visit
+				var path = new Stack<(int Position, List<INamedTypeSymbol> References, int Next)>();
+
+				if (!Enter(root)) return Fail();
+				while (path.Count > 0)
 				{
-					var closure = new List<ParsedType>();
-					var seen = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default) { type };
-					var work = new Queue<INamedTypeSymbol>();
-					work.Enqueue(type);
-					while (work.Count > 0)
+					var (position, references, next) = path.Pop();
+					if (next < references.Count)
 					{
-						var current = work.Dequeue();
-						if (GetTypeArgumentDepth(current) > MaxTypeArgumentDepth) return null;
-
-						var parsed = ParseType(current, propertyNamingPolicy, xmlProfile);
-						if (parsed.Diagnostics.Count > 0 || !CanGenerateType(parsed)) return null;
-						closure.Add(parsed);
-
-						foreach (var (reference, _) in parsed.References.Types)
+						path.Push((position, references, next + 1));
+						var reference = references[next];
+						if (this.OptionalTypes.TryGetValue(reference, out bool canGenerate))
 						{
-							if (seen.Add(reference)) work.Enqueue(reference);
+							if (!canGenerate) return Fail();
 						}
-						foreach (var parent in GetPolymorphicParents(current, propertyNamingPolicy, xmlProfile))
-						{ // the discriminator of a derived type is only written if its parent is generated
-							if (seen.Add(parent)) work.Enqueue(parent);
+						else if (positions.TryGetValue(reference, out int other))
+						{
+							SetLowest(position, other);
 						}
+						else if (!Enter(reference))
+						{
+							return Fail();
+						}
+						continue;
 					}
 
-					return closure;
+					int lowest = pending[position].Lowest;
+					if (lowest == position)
+					{ // end of the group: every type that it leads to can be generated
+						for (int i = position; i < pending.Count; i++)
+						{
+							this.OptionalTypes.Add(pending[i].Type, true);
+							positions.Remove(pending[i].Type);
+						}
+						pending.RemoveRange(position, pending.Count - position);
+					}
+					else
+					{ // the previous type of the path is in the same group
+						SetLowest(path.Peek().Position, lowest);
+					}
+				}
+				return true;
+
+				bool Enter(INamedTypeSymbol type)
+				{
+					int position = pending.Count;
+					positions.Add(type, position);
+					pending.Add((type, position));
+					if (GetTypeArgumentDepth(type) > MaxTypeArgumentDepth) return false;
+
+					// the first reference can be nullable, and the code generated for the type must not depend on it
+					var parsed = ParseType((INamedTypeSymbol) type.WithNullableAnnotation(NullableAnnotation.None), propertyNamingPolicy, xmlProfile);
+					if (parsed.Diagnostics.Count > 0 || !CanGenerateType(parsed)) return false;
+
+					path.Push((position, GetGeneratedReferences(parsed, propertyNamingPolicy, xmlProfile), 0));
+					return true;
+				}
+
+				void SetLowest(int position, int lowest)
+				{
+					if (lowest < pending[position].Lowest) pending[position] = (pending[position].Type, lowest);
+				}
+
+				bool Fail()
+				{ // every type without a result leads to a type of the path, and so to the type that cannot be generated
+					foreach (var (type, _) in pending) this.OptionalTypes.Add(type, false);
+					return false;
 				}
 
 				static int GetTypeArgumentDepth(ITypeSymbol type) => type switch
@@ -1134,6 +1192,19 @@ namespace SnowBank.Serialization.Json.CodeGen
 					INamedTypeSymbol { TypeArguments.Length: > 0 } named => 1 + named.TypeArguments.Max(GetTypeArgumentDepth),
 					_ => 0
 				};
+			}
+
+			/// <summary>Returns the types that must be generated with an item type, in order</summary>
+			private List<INamedTypeSymbol> GetGeneratedReferences(ParsedType parsed, string? propertyNamingPolicy, string? xmlProfile)
+			{
+				if (parsed.GeneratedReferences is not { } references)
+				{
+					references = parsed.References.Types.ConvertAll(static x => x.Type);
+					// the discriminator of a derived type is only written if its parent is generated
+					references.AddRange(GetPolymorphicParents(parsed.Type, propertyNamingPolicy, xmlProfile));
+					parsed.GeneratedReferences = references;
+				}
+				return references;
 			}
 
 			/// <summary>Returns the polymorphic base types and interfaces that list a type as one of their derived types</summary>
