@@ -78,11 +78,8 @@ namespace SnowBank.Data.Json
 		/// <remarks>This is <see langword="false"/> if the default is <see langword="null"/>, <see langword="false"/>, <see langword="0"/>, etc...</remarks>
 		public bool HasDefaultValue => this.Flags.HasFlag(CrystalJsonMemberFlags.NonZeroDefault);
 
-		/// <summary>Default value for this member (when it is missing)</summary>
+		/// <summary>Default value for this member, when it is absent from the document or is an explicit <see langword="null"/></summary>
 		public object? DefaultValue { get; init; }
-
-		/// <summary>Default value of the type of this member</summary>
-		internal object? TypeDefaultValue { get; init; }
 
 		/// <summary>Function that creates the default value of this member, when each object needs its own instance (arrays, collections, ...)</summary>
 		internal Func<object?>? DefaultValueFactory { get; init; }
@@ -94,29 +91,20 @@ namespace SnowBank.Data.Json
 		/// <summary>If <see langword="true"/>, the member is bound to a constructor parameter that has a default value</summary>
 		internal bool HasParameterDefault { get; init; }
 
-		/// <summary>Value of this member when it is absent from the document</summary>
+		/// <summary>Value of this member when it is absent from the document or is an explicit <see langword="null"/></summary>
 		/// <remarks>The declared default value of the member comes first, then the default value of the constructor parameter, then the default of the type.</remarks>
 		private object? MissingValue => !this.HasDefaultValue && this.HasParameterDefault ? this.ParameterDefaultValue : this.DefaultValue;
 
-		/// <summary>Returns the value to assign to this member when it is absent from the document</summary>
+		/// <summary>Returns the value to assign to this member when it is absent from the document or is an explicit <see langword="null"/></summary>
 		internal object? GetMissingValue() => this.DefaultValueFactory is not null ? this.DefaultValueFactory() : this.MissingValue;
 
-		/// <summary>Returns the value to assign to this member when it is an explicit <see langword="null"/> in the document</summary>
-		internal object? GetNullValue()
-			=> this.HasDefaultValue && this.IsNotNull && !IsDefaultWrittenAsNull(this.Type) ? GetMissingValue() : this.TypeDefaultValue;
-
-		/// <summary>Tests if the default value of a type is written as <see langword="null"/></summary>
-		private static bool IsDefaultWrittenAsNull(Type type)
-			=> type == typeof(Guid) || type == typeof(Slice) || type == typeof(char) || type == typeof(Uuid128) || type == typeof(Uuid96) || type == typeof(Uuid80) || type == typeof(Uuid64);
-
-		/// <summary>If <see langword="true"/>, a <see langword="null"/> must be written even when the settings omit them</summary>
-		/// <remarks>A member that is absent from the document is read as another value than <see langword="null"/>.</remarks>
-		internal bool IsNullAlwaysWritten => !this.IsNotNull && this.MissingValue is not null;
-
 		/// <summary>Tests if a value of this member is omitted when the settings discard the default values</summary>
-		/// <remarks>A document without a required member cannot be read.</remarks>
+		/// <remarks>
+		/// <para>A <see langword="null"/> is always omitted, since it reads the same as an absent member.</para>
+		/// <para>Another value is always written for a required member, since a document without this member cannot be read.</para>
+		/// </remarks>
 		internal bool IsOmittedAsDefault(object? value)
-			=> IsDefaultValue(value) && !this.IsRequiredPresence && !(this.IsRequired && this.IsNotNull && value is not null);
+			=> value is null || (IsDefaultValue(value) && !this.IsRequiredPresence && !(this.IsRequired && this.IsNotNull));
 
 		/// <summary>Func that can return the value of this member in an instance of the containing type</summary>
 		public required Func<object, object?> Getter { get; init; }

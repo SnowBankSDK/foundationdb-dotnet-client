@@ -1057,7 +1057,7 @@ namespace SnowBank.Data.Json
 				{ // a per-member [JsonIgnore(Condition = ...)] overrides the settings-level discards
 					if ((member.Flags & CrystalJsonMemberFlags.OmitDefaultValues) != 0)
 					{
-						if (member.IsDefaultValue(v)) continue;
+						if (v == null || member.IsDefaultValue(v)) continue;
 					}
 					else if ((member.Flags & CrystalJsonMemberFlags.OmitNullValues) != 0)
 					{
@@ -1069,11 +1069,11 @@ namespace SnowBank.Data.Json
 				else if (m_discardDefaults)
 				{ // omit 0, false, null, or the declared default of the member
 					if (member.IsOmittedAsDefault(v)) continue;
-					obj[FormatMemberName(member, camelCasedMembers)] = v == null ? JsonNull.Null : PackMemberValue(ref context, member, v);
+					obj[FormatMemberName(member, camelCasedMembers)] = PackMemberValue(ref context, member, v!);
 				}
 				else if (v == null)
 				{
-					if (!m_discardNulls || member.IsNullAlwaysWritten)
+					if (!m_discardNulls)
 					{
 						obj[FormatMemberName(member, camelCasedMembers)] = JsonNull.Null;
 					}

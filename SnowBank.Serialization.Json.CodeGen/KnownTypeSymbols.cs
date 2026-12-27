@@ -81,6 +81,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 		/// <summary>Full name of the C# 15 union interface, matched by name (the type is not referenced).</summary>
 		public const string IUnionInterfaceFullName = "System.Runtime.CompilerServices.IUnion";
 		public const string CrystalJsonMarshallFullName = CrystalJsonNamespace + ".CrystalJsonMarshall";
+		public const string JsonValueExtensionsFullName = CrystalJsonNamespace + ".JsonValueExtensions";
 		public const string JsonSerializerExtensionsFullName = CrystalJsonNamespace + ".JsonSerializerExtensions";
 
 		public const string JsonCollectionConvertersFullName = CrystalJsonNamespace + ".JsonCollectionConverters";

@@ -910,27 +910,16 @@ namespace SnowBank.Data.Json
 				if (member.IsReadOnly || member.IsConstructorBound) continue;
 
 				// do we have a value for this field?
-				if (!data.TryGetValue(member.Name, out var child))
-				{ // absent from the document: same as an explicit null for a C# `required` member, but [DataMember(IsRequired=true)] demands presence
-					if ((member.IsRequired && member.IsNotNull) || member.IsRequiredPresence)
+				bool exists = data.TryGetValue(member.Name, out var child);
+				if (!exists || child!.IsNull)
+				{ // an absent member and an explicit null have the same value; only an absent member is an error for [DataMember(IsRequired=true)] (DCJS semantics)
+					if ((member.IsRequired && member.IsNotNull) || (member.IsRequiredPresence && !exists))
 					{
 						throw CrystalJson.Errors.Parsing_FieldIsNullOrMissing(data, member.Name, null);
 					}
 					if (member.HasDefaultValue)
-					{ // the writers omit the declared default value of the member
+					{ // the declared default value replaces the one set by the initializer of the member
 						member.Setter?.Invoke(instance, member.GetMissingValue());
-					}
-					continue;
-				}
-				if (child.IsNull)
-				{ // explicit null: a value is missing only for a C# `required` member of a non-nullable type; null SATISFIES [DataMember(IsRequired=true)] (DCJS semantics)
-					if (member.IsRequired && member.IsNotNull)
-					{
-						throw CrystalJson.Errors.Parsing_FieldIsNullOrMissing(data, member.Name, null);
-					}
-					if (member.HasDefaultValue)
-					{ // the initializer of the member could have set another value
-						member.Setter?.Invoke(instance, member.GetNullValue());
 					}
 					continue;
 				}

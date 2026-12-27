@@ -2115,7 +2115,6 @@ namespace SnowBank.Data.Json
 					Attributes = jp,
 					DefaultValue = defaultValue,
 					DefaultValueFactory = defaultValueFactory,
-					TypeDefaultValue = fieldType.GetDefaultValue(),
 					Getter = field.CompileGetter(),
 					Setter = field.CompileSetter(),
 					CustomConverter = customConverter,
@@ -2211,7 +2210,6 @@ namespace SnowBank.Data.Json
 					Attributes = jp,
 					DefaultValue = defaultValue,
 					DefaultValueFactory = defaultValueFactory,
-					TypeDefaultValue = propertyType.GetDefaultValue(),
 					Getter = getter,
 					Setter = setter,
 					CustomConverter = customConverter,
@@ -3076,22 +3074,14 @@ namespace SnowBank.Data.Json
 				for (int i = 0; i < fields.Length; i++)
 				{
 					var member = fields[i];
-					if (!obj.TryGetValue(member.Name, out var child))
-					{ // absent from the document
-						if ((member.IsRequired && member.IsNotNull) || member.IsRequiredPresence)
-						{ // a C# `required` member of a non-nullable type, and [DataMember(IsRequired=true)], both need a value here
-							throw CrystalJson.Errors.Parsing_FieldIsNullOrMissing(obj, member.Name, null);
-						}
-						arguments[i] = member.GetMissingValue();
-						continue;
-					}
-					if (child.IsNull)
-					{ // explicit null: a value is missing only for a C# `required` member of a non-nullable type; null satisfies [DataMember(IsRequired=true)] (DCJS semantics)
-						if (member.IsRequired && member.IsNotNull)
+					bool exists = obj.TryGetValue(member.Name, out var child);
+					if (!exists || child!.IsNull)
+					{ // an absent member and an explicit null have the same value; only an absent member is an error for [DataMember(IsRequired=true)] (DCJS semantics)
+						if ((member.IsRequired && member.IsNotNull) || (member.IsRequiredPresence && !exists))
 						{
 							throw CrystalJson.Errors.Parsing_FieldIsNullOrMissing(obj, member.Name, null);
 						}
-						arguments[i] = member.GetNullValue();
+						arguments[i] = member.GetMissingValue();
 						continue;
 					}
 					// a binding failure surfaces as the member binder's own JsonBindingException, which names the member

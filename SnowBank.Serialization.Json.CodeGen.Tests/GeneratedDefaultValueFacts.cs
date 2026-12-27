@@ -224,10 +224,12 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 
 		private static readonly CrystalJsonSettings Hide = CrystalJsonSettings.JsonCompact.WithoutDefaultValues();
 
-		/// <summary>Checks that both serializers have the same output, and that all the readers return the original value</summary>
-		private static void VerifyReadsBack<T>(IJsonConverter<T> converter, T value)
-			where T : notnull
+		/// <summary>Checks that both serializers have the same output, and that all the readers return the same value</summary>
+		/// <param name="readBack">Expected value, if it is not <paramref name="value"/>: a null reads back as the default value of its member</param>
+		private static void VerifyReadsBack<T>(IJsonConverter<T> converter, T value, T? readBack = null)
+			where T : class
 		{
+			readBack ??= value;
 			var resolver = DefaultValueConverters.GetResolver();
 			foreach (var settings in (CrystalJsonSettings[]) [ CrystalJsonSettings.JsonCompact, Hide, CrystalJsonSettings.JsonCompact.WithNullMembers() ])
 			{
@@ -237,9 +239,9 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 
 				var packed = converter.Pack(value, settings);
 				Assert.That(packed.ToJsonText(CrystalJsonSettings.JsonCompact), Is.EqualTo(JsonValue.FromValue(value, settings).ToJsonText(CrystalJsonSettings.JsonCompact)), "DOM");
-				Assert.That(() => CrystalJson.Deserialize<T>(json), Is.EqualTo(value), $"runtime reader: {json}");
-				Assert.That(() => converter.Unpack(JsonValue.Parse(json), null), Is.EqualTo(value), $"generated reader: {json}");
-				Assert.That(() => converter.Unpack(packed, null), Is.EqualTo(value), $"generated reader of the DOM: {packed}");
+				Assert.That(() => CrystalJson.Deserialize<T>(json), Is.EqualTo(readBack), $"runtime reader: {json}");
+				Assert.That(() => converter.Unpack(JsonValue.Parse(json), null), Is.EqualTo(readBack), $"generated reader: {json}");
+				Assert.That(() => converter.Unpack(packed, null), Is.EqualTo(readBack), $"generated reader of the DOM: {packed}");
 			}
 		}
 
@@ -308,8 +310,12 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				Assert.That(DefaultValueConverters.ConvertedParameters.Deserialize("{\"A\":1}"), Is.EqualTo(new ConvertedParameters(1, DefaultShade.Green, TimeSpan.FromSeconds(3))));
 
 				VerifyReadsBack(DefaultValueConverters.ConvertedDefaults.Default, expected);
-				VerifyReadsBack(DefaultValueConverters.ConvertedDefaults.Default, new ConvertedDefaults());
-				VerifyReadsBack(DefaultValueConverters.ConvertedParameters.Default, new ConvertedParameters(0, DefaultShade.Red));
+				VerifyReadsBack(DefaultValueConverters.ConvertedDefaults.Default, new ConvertedDefaults() { Letter = 'a' }, new ConvertedDefaults()
+				{ // the members that are written as null
+					Uid = expected.Uid, MaybeUid = expected.MaybeUid, Token = expected.Token, Stamp = expected.Stamp, Timeout = expected.Timeout, ShadeName = expected.ShadeName, Letter = 'a',
+					Link = expected.Link, Version = expected.Version, Key = expected.Key, Literal = expected.Literal, Any = expected.Any,
+				});
+				VerifyReadsBack(DefaultValueConverters.ConvertedParameters.Default, new ConvertedParameters(0, DefaultShade.Red), new ConvertedParameters(0, DefaultShade.Red, TimeSpan.FromSeconds(3)));
 				VerifyReadsBack(DefaultValueConverters.ConvertedParameters.Default, new ConvertedParameters(0, DefaultShade.Green, TimeSpan.Zero));
 			}
 		}
@@ -362,21 +368,21 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				VerifyReadsBack(DefaultValueConverters.RequiredDefaults.Default, required);
 
 				VerifyReadsBack(DefaultValueConverters.RequiredPresenceDefaults.Default, new RequiredPresenceDefaults() { Label = "" });
-				Assert.That(DefaultValueConverters.RequiredPresenceDefaults.ToJsonText(new(), Hide), Is.EqualTo("""{"Count":0,"Label":null}"""));
-				Assert.That(DefaultValueConverters.RequiredPresenceDefaults.Pack(new(), Hide).ToJsonText(CrystalJsonSettings.JsonCompact), Is.EqualTo("""{"Count":0,"Label":null}"""));
+				Assert.That(DefaultValueConverters.RequiredPresenceDefaults.ToJsonText(new(), Hide), Is.EqualTo("""{"Count":0}"""));
+				Assert.That(DefaultValueConverters.RequiredPresenceDefaults.Pack(new(), Hide).ToJsonText(CrystalJsonSettings.JsonCompact), Is.EqualTo("""{"Count":0}"""));
 
 				Assert.That(DefaultValueConverters.DefaultToy.ToJsonText(new("a"), Hide), Is.EqualTo("""{"Name":"a"}"""));
 				Assert.That(DefaultValueConverters.DefaultToy.ToJsonText(new("a", 0), Hide), Is.EqualTo("""{"Name":"a","Size":0}"""));
-				foreach (var toy in (DefaultToy[]) [
-					new("a"),
-					new("a", 0),
-					new("a", 1, DefaultShade.Red, DefaultShade.Red, "", 0, Guid.NewGuid(), 0, false, '\0', 1),
-					new("a", 1, DefaultShade.Red, null, null, null, Guid.Empty, 1.5m, true, 'x', null),
+				foreach (var (toy, readBack) in ((DefaultToy, DefaultToy?)[]) [
+					(new("a"), null),
+					(new("a", 0), null),
+					(new("a", 1, DefaultShade.Red, DefaultShade.Red, "", 0, Guid.NewGuid(), 0, false, 'a', 1), null),
+					(new("a", 1, DefaultShade.Red, null, null, null, Guid.Empty, 1.5m, true, 'x', null), new("a", 1, DefaultShade.Red)),
 				])
 				{
-					VerifyReadsBack(DefaultValueConverters.DefaultToy.Default, toy);
+					VerifyReadsBack(DefaultValueConverters.DefaultToy.Default, toy, readBack);
 					var json = DefaultValueConverters.DefaultToy.Pack(toy, Hide);
-					VerifyProxies(toy, DefaultValueConverters.DefaultToy.ToReadOnly(json), DefaultValueConverters.DefaultToy.ToMutable(json), json.ToJsonText());
+					VerifyProxies(readBack ?? toy, DefaultValueConverters.DefaultToy.ToReadOnly(json), DefaultValueConverters.DefaultToy.ToMutable(json), json.ToJsonText());
 				}
 			}
 		}

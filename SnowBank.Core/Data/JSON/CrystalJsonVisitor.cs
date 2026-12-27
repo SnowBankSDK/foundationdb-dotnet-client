@@ -1209,7 +1209,16 @@ namespace SnowBank.Data.Json
 			var prmRuntimeType = Expression.Parameter(typeof(Type), "runtimeType");
 			var prmWriter = Expression.Parameter(typeof(CrystalJsonWriter), "writer");
 			var castedValue = prmValue.CastFromObject(type);
-			var body = Expression.Call(castedValue, method, prmWriter);
+			Expression body = Expression.Call(castedValue, method, prmWriter);
+
+			if (!type.IsValueType)
+			{ // a null instance is written as "null"
+				body = Expression.IfThenElse(
+					Expression.ReferenceEqual(prmValue, Expression.Constant(null)),
+					Expression.Call(prmWriter, typeof(CrystalJsonWriter).GetMethod(nameof(CrystalJsonWriter.WriteNull), Type.EmptyTypes)!),
+					body
+				);
+			}
 			return Expression.Lambda<CrystalJsonTypeVisitor>(body, [ prmValue, prmDeclaringType, prmRuntimeType, prmWriter ]).Compile();
 		}
 
@@ -3029,7 +3038,7 @@ namespace SnowBank.Data.Json
 				{ // a per-member [JsonIgnore(Condition = ...)] overrides the settings-level discards
 					if ((member.Flags & CrystalJsonMemberFlags.OmitDefaultValues) != 0)
 					{
-						if (member.IsDefaultValue(child)) continue;
+						if (child == null || member.IsDefaultValue(child)) continue;
 					}
 					else if ((member.Flags & CrystalJsonMemberFlags.OmitNullValues) != 0)
 					{
@@ -3043,7 +3052,7 @@ namespace SnowBank.Data.Json
 				}
 				else if (discardNulls)
 				{ // ignore null (classes, Nullable<T>, ...)
-					if (child == null && !member.IsNullAlwaysWritten) continue;
+					if (child == null) continue;
 				}
 
 				writer.WriteFieldSeparator();

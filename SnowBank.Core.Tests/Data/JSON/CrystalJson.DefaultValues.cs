@@ -116,10 +116,12 @@ namespace SnowBank.Data.Json.Tests
 				Assert.That(CrystalJson.Deserialize<ConvertedParameters>("{\"A\":1}"), Is.EqualTo(new ConvertedParameters(1, DefaultShade.Green, TimeSpan.FromSeconds(3))));
 
 				var zeros = new ConvertedDefaults();
+				// the members that are written as null
+				var readBack = new ConvertedDefaults() { Uid = expected.Uid, MaybeUid = expected.MaybeUid, Token = expected.Token, Timeout = expected.Timeout, Link = expected.Link };
 				foreach (var settings in (CrystalJsonSettings[]) [ CrystalJsonSettings.Json, CrystalJsonSettings.Json.WithoutDefaultValues() ])
 				{
-					Assert.That(CrystalJson.Deserialize<ConvertedDefaults>(CrystalJson.Serialize(zeros, settings)), Is.EqualTo(zeros));
-					Assert.That(JsonValue.FromValue(zeros, settings).Required<ConvertedDefaults>(), Is.EqualTo(zeros));
+					Assert.That(CrystalJson.Deserialize<ConvertedDefaults>(CrystalJson.Serialize(zeros, settings)), Is.EqualTo(readBack));
+					Assert.That(JsonValue.FromValue(zeros, settings).Required<ConvertedDefaults>(), Is.EqualTo(readBack));
 				}
 			}
 		}
@@ -303,16 +305,108 @@ namespace SnowBank.Data.Json.Tests
 				VerifyReadsBack(new Toy("a"));
 				VerifyReadsBack(new Toy("a", 0));
 				VerifyReadsBack(new Toy("a", 1, DefaultShade.Red, DefaultShade.Red, "", 0, Guid.NewGuid(), 0));
-				VerifyReadsBack(new Toy("a", 1, DefaultShade.Red, null, null, null, Guid.Empty, 1.5m));
+				VerifyReadsBack(new Toy("a", 1, DefaultShade.Red, null, null, null, Guid.Empty, 1.5m), new Toy("a", 1, DefaultShade.Red));
 			}
 
-			static void VerifyReadsBack<T>(T value) where T : notnull
+			static void VerifyReadsBack<T>(T value, T? readBack = null) where T : class
 			{
 				foreach (var settings in (CrystalJsonSettings[]) [ CrystalJsonSettings.JsonCompact, CrystalJsonSettings.JsonCompact.WithoutDefaultValues(), CrystalJsonSettings.JsonCompact.WithNullMembers() ])
 				{
 					var json = CrystalJson.Serialize(value, settings);
-					Assert.That(() => CrystalJson.Deserialize<T>(json), Is.EqualTo(value), json);
+					Assert.That(() => CrystalJson.Deserialize<T>(json), Is.EqualTo(readBack ?? value), json);
 					Assert.That(JsonValue.FromValue(value, settings).ToJsonText(CrystalJsonSettings.JsonCompact), Is.EqualTo(json));
+				}
+			}
+		}
+
+		private sealed record NullDeclared
+		{
+			[JsonProperty(DefaultValue = 30)] public int Number { get; set; } = 1;
+			[JsonProperty(DefaultValue = 30)] public int? MaybeNumber { get; set; } = 1;
+			[JsonProperty(DefaultValue = "abc")] public string? Text { get; set; } = "x";
+			[JsonProperty(DefaultValue = "Green")] public DefaultShade? Shade { get; set; }
+			[JsonProperty(DefaultValue = "2024-01-02")] public DateTime Date { get; set; }
+			public int Initialized { get; set; } = 30;
+			public int? MaybeInitialized { get; set; } = 30;
+			public int Plain { get; set; }
+			public string? PlainText { get; set; }
+			public Guid Uid { get; set; }
+			public JsonValue? Json { get; set; }
+			public JsonObject? JsonObject { get; set; }
+		}
+
+		private sealed record NullParameters(int Number = 30, int? MaybeNumber = 30, string? Text = "abc", DefaultShade Shade = DefaultShade.Green, DefaultShade? MaybeShade = DefaultShade.Green, int Plain = 0, string? PlainText = null, [property: JsonProperty(DefaultValue = 7)] int? Declared = 3);
+
+		private sealed record NullRequiredNullable
+		{
+			public required int? Number { get; init; }
+			public required string? Text { get; init; }
+			[JsonProperty(DefaultValue = 30)] public required int? Declared { get; init; }
+		}
+
+		private sealed record NullRequired
+		{
+			public required int Number { get; init; }
+			public required string Text { get; init; }
+			[JsonProperty(DefaultValue = 30)] public required int Declared { get; init; }
+		}
+
+		[Test]
+		public void Test_Missing_And_Null_Have_The_Same_Value()
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				Verify(new NullDeclared() { Number = 30, MaybeNumber = 30, Text = "abc", Shade = DefaultShade.Green, Date = new(2024, 1, 2) });
+				Verify(new NullParameters(Declared: 7));
+				Verify(new NullRequiredNullable() { Number = null, Text = null, Declared = 30 });
+
+				foreach (var json in (string[]) [ """{ "Text": "a", "Declared": 1 }""", """{ "Number": 1, "Declared": 1 }""", """{ "Number": 1, "Text": "a" }""" ])
+				{
+					var missing = JsonObject.Parse(json);
+					var name = typeof(NullRequired).GetProperties().Single(p => !missing.ContainsKey(p.Name)).Name;
+					var nulls = missing.Copy();
+					nulls[name] = JsonNull.Null;
+					foreach (var document in (JsonObject[]) [ missing, nulls ])
+					{
+						Assert.That(() => CrystalJson.Deserialize<NullRequired>(document.ToJsonText()), Throws.InstanceOf<JsonBindingException>().With.Message.Contains(name), document.ToJsonText());
+						Assert.That(() => document.Required<NullRequired>(), Throws.InstanceOf<JsonBindingException>().With.Message.Contains(name), document.ToJsonText());
+					}
+				}
+			}
+
+			static void Verify<T>(T expected) where T : notnull
+			{
+				var nulls = JsonObject.Create(typeof(T).GetProperties().Select(static p => new KeyValuePair<string, JsonValue>(p.Name, JsonNull.Null)));
+				foreach (var document in (JsonObject[]) [ new JsonObject(), nulls ])
+				{
+					Assert.That(CrystalJson.Deserialize<T>(document.ToJsonText()), Is.EqualTo(expected), document.ToJsonText());
+					Assert.That(document.Required<T>(), Is.EqualTo(expected), document.ToJsonText());
+				}
+			}
+		}
+
+		[Test]
+		public void Test_A_Null_Is_Omitted_And_Reads_Back_As_The_Default()
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				Verify(new NullParameters(1, null, null, DefaultShade.Red, null, 1, null, null), """{"Number":1,"Shade":"Red","Plain":1}""", """{"Number":1,"MaybeNumber":null,"Text":null,"Shade":"Red","MaybeShade":null,"Plain":1,"PlainText":null,"Declared":null}""", new NullParameters(1, Shade: DefaultShade.Red, Plain: 1, Declared: 7));
+				Verify(new NullRequiredNullable() { Number = null, Text = null, Declared = null }, "{}", """{"Number":null,"Text":null,"Declared":null}""", new NullRequiredNullable() { Number = null, Text = null, Declared = 30 });
+
+				// a JSON value that is null
+				Assert.That(CrystalJson.Serialize(new NullDeclared(), CrystalJsonSettings.JsonCompact.WithNullMembers()), Does.EndWith("""
+					"Json":null,"JsonObject":null}
+					"""));
+			}
+
+			static void Verify<T>(T value, string expected, string expectedWithNulls, T readBack) where T : notnull
+			{
+				var nulls = CrystalJsonSettings.JsonCompact.WithNullMembers();
+				foreach (var (settings, output) in ((CrystalJsonSettings, string)[]) [ (CrystalJsonSettings.JsonCompact, expected), (CrystalJsonSettings.JsonCompact.WithoutDefaultValues(), expected), (nulls, expectedWithNulls) ])
+				{
+					Assert.That(CrystalJson.Serialize(value, settings), Is.EqualTo(output), $"text, {settings}");
+					Assert.That(JsonValue.FromValue(value, settings).ToJsonText(nulls), Is.EqualTo(output), $"DOM, {settings}");
+					Assert.That(CrystalJson.Deserialize<T>(output), Is.EqualTo(readBack), output);
 				}
 			}
 		}

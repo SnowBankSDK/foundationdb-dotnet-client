@@ -989,8 +989,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			Assert.That(ShapeConverters.ShapeDefaults.Deserialize("""{ "Name": "foo" }"""), Is.EqualTo(expected));
 			Assert.That(CrystalJson.Deserialize<ShapeDefaults>("""{ "Name": "foo" }"""), Is.EqualTo(expected));
 
-			// an explicit null reads as the default value of the parameter in the generated converter, and as the default value of its type through reflection
-			VerifyParity(ShapeConverters.ShapeDefaults.Default, new ShapeDefaults("bar", "t", true, 'z', 1, 2, 3, 4, 5, ShapeColor.Green, 6, ShapeColor.Blue, "some"), withNulls: false);
+			VerifyParity(ShapeConverters.ShapeDefaults.Default, new ShapeDefaults("bar", "t", true, 'z', 1, 2, 3, 4, 5, ShapeColor.Green, 6, ShapeColor.Blue, "some"));
 		}
 
 		[Test]
@@ -1194,12 +1193,12 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			{
 				var hide = CrystalJsonSettings.JsonCompact.WithoutDefaultValues();
 				Verify(defaults, hide, """{"NeverCode":0,"NeverDigits":null}""");
-				Verify(zeros, hide, """{"Level":0,"Big":0,"Maybe":null,"Ratio":0,"Price":null,"Label":null,"Active":false,"Color":"Red","Code":null,"Digits":"0","Condition":null,"NeverCode":0,"NeverDigits":null}""");
+				Verify(zeros, hide, """{"Level":0,"Big":0,"Ratio":0,"Active":false,"Color":"Red","Digits":"0","NeverCode":0,"NeverDigits":null}""");
 				Verify(others, hide, """{"Level":1,"Big":1,"Maybe":0,"Ratio":1,"Price":0,"Label":"","Active":false,"Color":"Blue","Code":0,"Digits":"1","Condition":"","Count":1,"Small":1,"PlainColor":"Blue","PlainCode":2,"PlainDigits":"1","Flag":"1","Spot":{"X":1},"Pair":[1,0],"Delay":1,"Token":"781b6235-f401-41a8-8d18-7a5b51e0465f","Note":"","NeverCode":2,"NeverDigits":"1"}""");
 				Verify(defaults, hide.WithNullMembers(), """{"NeverCode":0,"NeverDigits":null}""");
 
 				Verify(defaults, CrystalJsonSettings.JsonCompact, """{"Level":7,"Big":7,"Maybe":7,"Ratio":-1,"Price":7,"Label":"none","Active":true,"Color":"Green","Code":1,"Digits":"7","Count":0,"Small":0,"PlainColor":"Red","PlainCode":0,"PlainDigits":"0","Flag":"0","Spot":{"X":0},"Pair":[0,0],"Delay":0,"Token":null,"NeverCode":0,"NeverDigits":null}""");
-				Verify(zeros, CrystalJsonSettings.JsonCompact, """{"Level":0,"Big":0,"Maybe":null,"Ratio":0,"Price":null,"Label":null,"Active":false,"Color":"Red","Code":null,"Digits":"0","Condition":null,"Count":0,"Small":0,"PlainColor":"Red","PlainCode":0,"PlainDigits":"0","Flag":"0","Spot":{"X":0},"Pair":[0,0],"Delay":0,"Token":null,"NeverCode":0,"NeverDigits":null}""");
+				Verify(zeros, CrystalJsonSettings.JsonCompact, """{"Level":0,"Big":0,"Ratio":0,"Active":false,"Color":"Red","Digits":"0","Count":0,"Small":0,"PlainColor":"Red","PlainCode":0,"PlainDigits":"0","Flag":"0","Spot":{"X":0},"Pair":[0,0],"Delay":0,"Token":null,"NeverCode":0,"NeverDigits":null}""");
 			}
 
 			static void Verify(ShapeDeclaredDefaults value, CrystalJsonSettings settings, string expected)
@@ -1214,15 +1213,17 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		}
 
 		/// <summary>Checks that a value reads back from its text and its DOM, with the runtime serializer, the generated converter, and the generated definitions</summary>
-		private static void VerifyReadsBack<T>(IJsonConverter<T> converter, T value, CrystalJsonSettings settings)
-			where T : notnull
+		/// <param name="readBack">Expected value, if it is not <paramref name="value"/>: a null reads back as the default value of its member</param>
+		private static void VerifyReadsBack<T>(IJsonConverter<T> converter, T value, CrystalJsonSettings settings, T? readBack = null)
+			where T : class
 		{
+			readBack ??= value;
 			var json = CrystalJson.Serialize(value, settings);
-			Assert.That(CrystalJson.Deserialize<T>(json), Is.EqualTo(value), $"runtime reader: {json}");
-			Assert.That(JsonValue.FromValue(value, settings).Required<T>(), Is.EqualTo(value), $"runtime reader of the DOM: {json}");
-			Assert.That(converter.Unpack(JsonValue.Parse(CrystalJson.Serialize(value, converter, settings)), null), Is.EqualTo(value), $"generated reader: {json}");
-			Assert.That(converter.Unpack(converter.Pack(value, settings), null), Is.EqualTo(value), $"generated reader of the DOM: {json}");
-			Assert.That(CrystalJson.Deserialize<List<T>>("[" + json + "]", CrystalJsonSettings.Json, ShapeConverters.GetResolver()), Is.EqualTo(new[] { value }), $"runtime reader with the generated definitions: {json}");
+			Assert.That(CrystalJson.Deserialize<T>(json), Is.EqualTo(readBack), $"runtime reader: {json}");
+			Assert.That(JsonValue.FromValue(value, settings).Required<T>(), Is.EqualTo(readBack), $"runtime reader of the DOM: {json}");
+			Assert.That(converter.Unpack(JsonValue.Parse(CrystalJson.Serialize(value, converter, settings)), null), Is.EqualTo(readBack), $"generated reader: {json}");
+			Assert.That(converter.Unpack(converter.Pack(value, settings), null), Is.EqualTo(readBack), $"generated reader of the DOM: {json}");
+			Assert.That(CrystalJson.Deserialize<List<T>>("[" + json + "]", CrystalJsonSettings.Json, ShapeConverters.GetResolver()), Is.EqualTo(new[] { readBack }), $"runtime reader with the generated definitions: {json}");
 		}
 
 		[Test]
@@ -1237,22 +1238,21 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 			{
 				Assert.That(CrystalJson.Serialize(defaults, hide), Is.EqualTo("{}"));
 
-				foreach (var value in (ShapeReadDefaults[]) [ defaults, zeros, others ])
+				foreach (var settings in (CrystalJsonSettings[]) [ hide, CrystalJsonSettings.JsonCompact, CrystalJsonSettings.JsonCompact.WithNullMembers() ])
 				{
-					VerifyReadsBack(ShapeConverters.ShapeReadDefaults.Default, value, hide);
-					VerifyReadsBack(ShapeConverters.ShapeReadDefaults.Default, value, CrystalJsonSettings.JsonCompact);
-					VerifyReadsBack(ShapeConverters.ShapeReadDefaults.Default, value, CrystalJsonSettings.JsonCompact.WithNullMembers());
+					VerifyReadsBack(ShapeConverters.ShapeReadDefaults.Default, defaults, settings);
+					VerifyReadsBack(ShapeConverters.ShapeReadDefaults.Default, zeros, settings, zeros with { Maybe = 7, Note = "none", Code = ShapeColor.Green, Flag = true, Condition = 7 });
+					VerifyReadsBack(ShapeConverters.ShapeReadDefaults.Default, others, settings);
+
+					VerifyReadsBack(ShapeConverters.ShapeReadParameters.Default, new(7, 7, "none"), settings);
+					VerifyReadsBack(ShapeConverters.ShapeReadParameters.Default, new(3, 3, "x"), settings);
+					VerifyReadsBack(ShapeConverters.ShapeReadParameters.Default, new(0, null, null), settings, new(0, 7, "none"));
 				}
-				foreach (var value in (ShapeReadParameters[]) [ new(7, 7, "none"), new(3, 3, "x"), new(0, null, null) ])
+				foreach (var settings in (CrystalJsonSettings[]) [ hide, CrystalJsonSettings.JsonCompact ])
 				{
-					VerifyReadsBack(ShapeConverters.ShapeReadParameters.Default, value, hide);
-					VerifyReadsBack(ShapeConverters.ShapeReadParameters.Default, value, CrystalJsonSettings.JsonCompact);
-					VerifyReadsBack(ShapeConverters.ShapeReadParameters.Default, value, CrystalJsonSettings.JsonCompact.WithNullMembers());
-				}
-				foreach (var value in (ShapeDeclaredDefaults[]) [ new(), new() { Level = 0, Big = 0, Maybe = null, Ratio = 0, Price = null, Label = null, Active = false, Color = ShapeColor.Red, Code = null, Digits = 0, Condition = null } ])
-				{
-					VerifyReadsBack(ShapeConverters.ShapeDeclaredDefaults.Default, value, hide);
-					VerifyReadsBack(ShapeConverters.ShapeDeclaredDefaults.Default, value, CrystalJsonSettings.JsonCompact);
+					var declared = new ShapeDeclaredDefaults();
+					VerifyReadsBack(ShapeConverters.ShapeDeclaredDefaults.Default, declared, settings);
+					VerifyReadsBack(ShapeConverters.ShapeDeclaredDefaults.Default, new() { Level = 0, Big = 0, Maybe = null, Ratio = 0, Price = null, Label = null, Active = false, Color = ShapeColor.Red, Code = null, Digits = 0, Condition = null }, settings, declared with { Level = 0, Big = 0, Ratio = 0, Active = false, Color = ShapeColor.Red, Digits = 0 });
 				}
 			}
 		}
@@ -1266,14 +1266,14 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 
 			using (Assert.EnterMultipleScope())
 			{
-				foreach (var value in (ShapeReadDefaults[]) [ defaults, zeros ])
+				foreach (var (value, readBack) in ((ShapeReadDefaults, ShapeReadDefaults)[]) [ (defaults, defaults), (zeros, zeros with { Maybe = 7, Note = "none", Code = ShapeColor.Green, Flag = true, Condition = 7 }) ])
 				{
 					var json = ShapeConverters.ShapeReadDefaults.Pack(value, hide);
 					object readOnly = ShapeConverters.ShapeReadDefaults.ToReadOnly(json);
 					object writable = ShapeConverters.ShapeReadDefaults.ToMutable(json);
 					foreach (var property in typeof(ShapeReadDefaults).GetProperties())
 					{
-						var expected = property.GetValue(value);
+						var expected = property.GetValue(readBack);
 						Assert.That(readOnly.GetType().GetProperty(property.Name)!.GetValue(readOnly), Is.EqualTo(expected), $"read-only {property.Name}: {json}");
 						Assert.That(writable.GetType().GetProperty(property.Name)!.GetValue(writable), Is.EqualTo(expected), $"writable {property.Name}: {json}");
 					}
