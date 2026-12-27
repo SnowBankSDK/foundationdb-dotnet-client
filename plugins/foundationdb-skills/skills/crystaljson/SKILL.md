@@ -679,7 +679,8 @@ type-level converter wins over the duck-typed `JsonSerialize`/`JsonPack` methods
 | `CJSON0026` | error | *(7.4.5+)* a registration resolves to a static class, usually an unqualified `typeof(X)` inside a container whose scope shadows the type name; the message names the qualification fix |
 | `CJSON0027` | error | *(7.4.6+)* the type has no parameterless constructor, and no constructor whose every parameter matches a serialized member; mark the constructor to use with `[JsonConstructor]` (section 9, *Lifecycle*) |
 | `CJSON0031` | warning | *(7.4.8+)* two member types have the same generated name: the second one has no generated converter and is serialized at runtime, without the naming policy of the container. Rename one, or register it in another container |
-| `CJSON0032` | error | *(7.4.8+)* the `DefaultValue` of a `[JsonProperty]` cannot be converted to the type of the member (`"nope"` on a `Guid`). The reflection path throws when the contract is built |
+| `CJSON0032` | error | *(7.4.8+)* the `DefaultValue` of a `[JsonProperty]` cannot be converted to the type of the member (`"nope"` on a `Guid`, `300` on a `byte`). The reflection path throws when the contract is built |
+| `CJSON0033` | warning | *(7.4.8+)* the `DefaultValue` of a `[JsonProperty]` loses its fraction: `2.7` on an `int` reads as 2, like a C# cast |
 
 ---
 
@@ -833,7 +834,7 @@ serializer and for generated converters:
 | Value | Default form | With `WithDataContractValues()` |
 |---|---|---|
 | `byte[]` | `"AQID"` | `[1,2,3]` |
-| `Guid.Empty` | `null` | `"00000000-0000-0000-0000-000000000000"` |
+| `Guid.Empty` | `null` (the text form if the member has another default) | `"00000000-0000-0000-0000-000000000000"` |
 | `DateTimeOffset` | ISO 8601 text | `{"DateTime":"\/Date(ms)\/","OffsetMinutes":120}` |
 | `KeyValuePair<K,V>` | `["a",1]` | `{"key":"a","value":1}` |
 | `Tuple<..>` (1 to 7 items) | `{"Item1":1}` | `{"m_Item1":1}` |
@@ -901,6 +902,9 @@ on a member where null has its own meaning. Setting the member to null through a
 **A missing field and an explicit null always give the same value**, on both paths and through the proxies (the only
 exception is `[DataMember(IsRequired = true)]`, where a missing field throws). The declared value is converted to
 the type of the member (`"Green"` for an enum, an array for a `List<T>`), and each object gets its own copy of a collection.
+A number or a character is converted like a C# cast, and a type with a conversion operator for the value uses this operator.
+A `Guid.Empty`, an empty `Uuid*`, a `Slice.Nil` or a `'\0'` is written as null in a member without a default, and in its text form
+(`"00000000-0000-0000-0000-000000000000"`) in a member with another default, so that it does not read back as this default.
 With `WithoutDefaultValues()`, a `required` member of a non-nullable type is always written, and a member set by a constructor
 parameter with a default (`int? Size = 3`) is omitted when it is null or equals 3. The writers cannot see a member initializer: with
 `public int Size { get; set; } = 3`, a 0 is omitted, and then reads as 3 on the reflection path. A generated converter reads
