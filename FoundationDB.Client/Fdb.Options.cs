@@ -157,6 +157,19 @@ namespace FoundationDB.Client
 
 			#endregion
 
+			#region Timer Resolution...
+
+			/// <summary>Lets Windows 11 ignore the timer resolution that the native client requests (<c>false</c> by default)</summary>
+			/// <remarks>
+			/// <para>The native client requests a timer resolution of 1 ms, and waits on a timer before most read versions. Windows 11 can ignore this request when the process has no visible window: the resolution is then 15.6 ms, and a transaction that runs alone takes about 15 ms longer.</para>
+			/// <para>By default, <see cref="Fdb.Start(int)"/> asks Windows to always respect the request, for the whole process. A policy that the application already set with <c>SetProcessInformation</c> is not changed.</para>
+			/// <para>Set it to <c>true</c> to save power on a host where the latency of transactions does not matter. It has no effect on other operating systems.</para>
+			/// <para>This *must* be set before the start of the network thread, otherwise it won't have any effects.</para>
+			/// </remarks>
+			public static bool AllowTimerThrottling { get; set; }
+
+			#endregion
+
 			#region Network Options...
 
 			/// <summary>Network options that <see cref="Fdb.Start(int)"/> applies after the trace and TLS options, in the order they were added</summary>

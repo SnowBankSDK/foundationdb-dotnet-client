@@ -736,6 +736,11 @@ namespace FoundationDB.Client
 				FdbNative.AddNetworkThreadCompletionHook(OnNetworkThreadCompletion, IntPtr.Zero);
 			}
 
+			if (!Fdb.Options.AllowTimerThrottling && ProcessTimerThrottling.TryDisable())
+			{
+				if (Logging.On) Logging.Verbose(typeof(Fdb), "Start", "Windows respects the timer resolution requested by this process.");
+			}
+
 			if (Logging.On) Logging.Info(typeof(Fdb), "Start", "Network thread has been set up");
 
 			StartEventLoop();
