@@ -129,6 +129,8 @@ services.AddFoundationDb(740, options => options
 
 They apply in the order of the calls, after the trace and TLS options. The network thread starts once per process, so the options of the **first** provider that starts apply to the whole process.
 
+**Timer resolution on Windows 11 (7.4.8 and later):** the native client waits on a timer before most read versions, and Windows 11 can lower the timer resolution of a process without a visible window from 1 ms to 15.6 ms. A small transaction then takes about 16 ms instead of 1.5 ms. The client prevents this by default when it starts, for the whole process. Set `options.AllowTimerThrottling = true` (or `Fdb.Options.AllowTimerThrottling` before `Fdb.Start`) only to save power on a host where the latency does not matter. With an older client, a latency close to 16 ms for every small transaction on Windows is the sign of this problem.
+
 ---
 
 ## 6. Client ⇄ cluster version compatibility (the silent hang)
