@@ -526,8 +526,9 @@ position (member, `List<List<Animal>>`, dictionary value), even when no attribut
   from it throws on write. The declared type itself does not have to be listed: a plain `Animal` is written without
   `$type`, and a document with a missing or unknown `$type` is read as an `Animal`. That read throws
   `JsonBindingException` for an abstract class, an interface, or a type without a parameterless constructor.
-- `Animal` can list itself (`[JsonDerivedType(typeof(Animal), "animal")]`). A plain `Animal` is still written without
-  `$type` (System.Text.Json writes `"$type": "animal"`), and a document with `"$type": "animal"` is read as an `Animal`.
+- With `[JsonPolymorphic]`, `Animal` can list itself (`[JsonDerivedType(typeof(Animal), "animal")]`). A plain `Animal`
+  is then written with `"$type": "animal"`, and a document with this value is read as an `Animal`, even without a
+  parameterless constructor.
 
 ### Overriding a generated converter with a hand-written method *(7.4.5+)*
 
@@ -862,7 +863,8 @@ independent of membership: it serves **plain DTOs** (the DCJS POCO opt-out rules
 types** (the DataContract model) alike, exactly as an unprofiled container does. For the types it serves, **a DataContractCompat
 container produces what DCJS would have produced, with the documented differences** - member order
 (declaration order here; DCJS wrote POCO members alphabetically and honored `Order=`), no `\/` escaping
-outside `\/Date()\/` literals, `-0.0` serialized as `0`, and the dual-output /
+outside `\/Date()\/` literals, `-0.0` serialized as `0`, the `$type` of a type with `[JsonDerivedType]` (DCJS wrote
+`__type` or nothing), and the dual-output /
 double-contract shapes DCJS resolved silently are refused loudly. Combining the profile with a camelCase (or
 other) naming policy is a build error (`CJSON0013`): the DCJS format has no naming policy. `PropertyNameCaseInsensitive`
 next to the profile is NOT refused - it only changes how an incoming member name is matched when reading JSON,

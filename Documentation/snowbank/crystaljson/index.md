@@ -128,6 +128,8 @@ a supported migration path rather than an obstacle:
 - **The compat profile reproduces the legacy output.** `CrystalJsonSettings.DataContractCompat`
   emits what `DataContractJsonSerializer` emitted, byte for byte, with a short documented list of
   differences. A component adopts CrystalJson first, and its consumers see the same bytes.
+  A type with `[JsonDerivedType]` is an exception: its `$type` is also written with this profile, and
+  `DataContractJsonSerializer` writes `__type` or nothing.
 - **The modern format comes second, on your schedule.** A dual-container setup serves both formats
   from the same types, so the switch can be big-bang, one component at a time, or per request
   (selected by a header, a user agent, anything that tells a legacy consumer from a modern one).

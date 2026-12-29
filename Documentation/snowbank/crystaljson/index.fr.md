@@ -139,7 +139,9 @@ en charge, pas comme un obstacle :
 - **Le profil de compatibilité reproduit le format historique.**
   `CrystalJsonSettings.DataContractCompat` émet ce que `DataContractJsonSerializer` émettait,
   octet pour octet, avec une courte liste documentée de différences. Un composant adopte
-  CrystalJson d'abord, et ses consommateurs voient les mêmes octets.
+  CrystalJson d'abord, et ses consommateurs voient les mêmes octets. Un type avec `[JsonDerivedType]`
+  est une exception : son `$type` est aussi écrit avec ce profil, alors que
+  `DataContractJsonSerializer` écrit `__type` ou rien.
 - **Le format moderne vient ensuite, à votre rythme.** Un montage à double *container* sert les deux
   formats depuis les mêmes types, donc la bascule peut être globale, composant par composant, ou
   par requête (choisie par un en-tête, un *user agent*, tout ce qui distingue un consommateur

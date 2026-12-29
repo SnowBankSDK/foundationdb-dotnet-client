@@ -122,9 +122,17 @@ ZooSerializers.Animal.Deserialize("""{ "Name": "Rex" }""");    // Animal
 La lecture lève `JsonBindingException` si `Animal` est une classe abstraite, une interface, ou un type sans
 constructeur sans paramètre.
 
-`Animal` peut aussi figurer dans sa propre liste, avec `[JsonDerivedType(typeof(Animal), "animal")]`. Un simple
-`Animal` est toujours écrit sans `$type`, alors que `System.Text.Json` écrit `"$type": "animal"`. Un document avec
-`"$type": "animal"` est relu comme un `Animal`, même sans constructeur sans paramètre.
+`Animal` peut aussi figurer dans sa propre liste. Un simple `Animal` est alors écrit avec son propre discriminant, et
+un document avec ce discriminant est relu comme un `Animal`, même sans constructeur sans paramètre :
+
+```csharp
+[JsonPolymorphic]
+[JsonDerivedType(typeof(Animal), "animal")]
+[JsonDerivedType(typeof(Dog), "dog")]
+public class Animal { public string? Name { get; set; } }
+
+ZooSerializers.Animal.ToJsonText(new Animal { Name = "Rex" }); // { "$type": "animal", "Name": "Rex" }
+```
 
 Un conteneur généré écrit `Dog` avec le sérialiseur runtime. Dans une application *trimmed* ou publiée
 en Native AOT, inscrivez le type dérivé avec `[CrystalSerializable(typeof(Dog))]`. Sans cela,
