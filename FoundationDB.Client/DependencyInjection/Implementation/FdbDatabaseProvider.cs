@@ -118,6 +118,11 @@ namespace FoundationDB.DependencyInjection
 				Fdb.Options.AddNetworkOption(option, value);
 			}
 
+			if (this.ProviderOptions.AllowTimerThrottling)
+			{
+				Fdb.Options.AllowTimerThrottling = true;
+			}
+
 			// configure the API version
 			Fdb.Start(this.ProviderOptions.ApiVersion);
 		}

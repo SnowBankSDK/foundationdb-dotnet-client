@@ -75,6 +75,13 @@ namespace FoundationDB.DependencyInjection
 			return this;
 		}
 
+		/// <summary>Lets Windows 11 ignore the timer resolution that the native client requests (<c>false</c> by default)</summary>
+		/// <remarks>
+		/// <para>Set it to <c>true</c> to save power on a host where the latency of transactions does not matter. See <see cref="Fdb.Options.AllowTimerThrottling"/> for the details.</para>
+		/// <para>The network thread starts once per process, so the options of the first provider that starts apply to the whole process.</para>
+		/// </remarks>
+		public bool AllowTimerThrottling { get; set; }
+
 		/// <summary>Network options that the provider applies before the network thread starts, in the order they were added</summary>
 		internal List<(FdbNetworkOption Option, object? Value)> NetworkOptions { get; } = [];
 
