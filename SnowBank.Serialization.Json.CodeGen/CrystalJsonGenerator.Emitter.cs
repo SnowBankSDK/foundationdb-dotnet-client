@@ -172,6 +172,8 @@ namespace SnowBank.Serialization.Json.CodeGen
 					if (type.DerivedTypes.Count == 0) continue;
 					foreach (var (_, derivedType, discriminator) in type.DerivedTypes)
 					{
+						// a type can list itself, but the type that it derives from comes first
+						if (derivedType.Ref.Equals(type.Type.Ref) && polymorphicMap.ContainsKey(derivedType.Ref)) continue;
 						polymorphicMap[derivedType.Ref] = (type, discriminator);
 					}
 				}
@@ -2492,10 +2494,10 @@ namespace SnowBank.Serialization.Json.CodeGen
 			/// <para>The runtime serializer compares the discriminators of a short list with <c>JsonValue.Equals</c>: the number <c>1</c> and the string <c>"1"</c> are equal.</para>
 			/// <para>Without the same rule, a type that is readable without a discriminator would lose the members of the derived type.</para>
 			/// </remarks>
-			private static string GetDiscriminatorTest(CrystalJsonTypeMetadata root, object discriminator)
+			private static string GetDiscriminatorTest(CrystalJsonTypeMetadata root, object discriminator, bool compareAsNumber = false)
 			{
 				bool isNumber = discriminator is not string text || double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out _);
-				return root.IsReadableWithoutDiscriminator && isNumber
+				return (compareAsNumber || root.IsReadableWithoutDiscriminator) && isNumber
 					? $"discriminator.Equals({ConvertDiscriminatorValueToJsonLiteral(discriminator)})"
 					: $"discriminator.ValueEquals({(discriminator is string s ? CSharpCodeBuilder.Constant(s) : CSharpCodeBuilder.Constant((int) discriminator))})";
 			}
@@ -2547,8 +2549,14 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 					// get the type discriminator
 					sb.AppendLine("var discriminator = value[PropertyNames._TypeDiscriminatorProperty_];");
+					var ownDiscriminators = new List<object>();
 					foreach (var (_, derivedType, discriminator) in typeDef.DerivedTypes)
 					{
+						if (derivedType.Ref.Equals(typeDef.Type.Ref))
+						{ // the type lists itself: its documents are read below
+							if (discriminator is string or int) ownDiscriminators.Add(discriminator);
+							continue;
+						}
 						if (derivedType.IsAbstract)
 						{ // don't include intermediary abstract types, we will only process the concrete types (the ones that we can actually create a runtime)
 							if (typeDef.IsReadableWithoutDiscriminator && discriminator is string or int)
@@ -2579,13 +2587,21 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 					if (!typeDef.IsReadableWithoutDiscriminator)
 					{
-						sb.AppendLine($"throw {KnownTypeSymbols.JsonBindingExceptionFullName}.CannotDeserializeCustomTypeWithUnknownTypeDiscriminator(value, typeof({typeDef.Type.FullyQualifiedName}), discriminator);");
-						sb.LeaveBlock();
-						sb.NewLine();
-						return;
+						string throwStatement = $"throw {KnownTypeSymbols.JsonBindingExceptionFullName}.CannotDeserializeCustomTypeWithUnknownTypeDiscriminator(value, typeof({typeDef.Type.FullyQualifiedName}), discriminator);";
+						if (typeDef.Type.IsAbstract || ownDiscriminators.Count == 0)
+						{
+							sb.AppendLine(throwStatement);
+							sb.LeaveBlock();
+							sb.NewLine();
+							return;
+						}
+						// only a document with the discriminator of the type itself is read as this type
+						sb.AppendLine($"if (!({string.Join(" || ", ownDiscriminators.Select(x => GetDiscriminatorTest(typeDef, x, compareAsNumber: true)))})) {throwStatement}");
 					}
-
-					sb.Comment("a document with a missing or unknown discriminator is read as the base type");
+					else
+					{
+						sb.Comment("a document with a missing or unknown discriminator is read as the base type");
+					}
 					sb.NewLine();
 				}
 
@@ -3002,6 +3018,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 			/// code, not a wrong format. Registration order cannot be trusted for this, and inheritance depth is the property that fixes it.</para>
 			/// <para>Depth is the only key, and <c>OrderByDescending</c> is stable, so two unrelated subtypes keep their registration
 			/// order and the emission stays deterministic. Abstract types are dropped: they have no instance to match.</para>
+			/// <para>A type that lists itself is dropped as well: a call to its own converter would never end.</para>
 			/// <para>Shared by all four formats (JSON <c>Pack</c> and <c>Serialize</c>, and the two XML profiles), which is the point:
 			/// one ordering rule, spelled once. The same mechanism already orders the compat format's <c>anyType</c> switch.</para>
 			/// </remarks>
@@ -3009,7 +3026,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 			{
 				foreach (var (_, derivedType, _) in typeDef.DerivedTypes.OrderByDescending(static x => x.Type.InheritanceDepth))
 				{
-					if (derivedType.IsAbstract) continue;
+					if (derivedType.IsAbstract || derivedType.Ref.Equals(typeDef.Type.Ref)) continue;
 					yield return derivedType;
 				}
 			}

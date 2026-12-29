@@ -1335,6 +1335,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				// we have to extract all the properties that will be required later during the code generation phase
 
 				bool isPolymorphic = false;
+				bool hasPolymorphicAttribute = false;
 				bool inferClosedTypes = false;
 				string? typeDiscriminatorPropertyName = null;
 				List<(INamedTypeSymbol, TypeMetadata, object?)>? derivedTypes = null;
@@ -1373,6 +1374,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 						}
 						case JsonPolymorphicAttributeFullName:
 						{
+							hasPolymorphicAttribute = true;
 							// it is either the first ctor arg, or a named argument
 							foreach (var arg in attribute.NamedArguments)
 							{
@@ -1388,6 +1390,12 @@ namespace SnowBank.Serialization.Json.CodeGen
 							break;
 						}
 					}
+				}
+
+				if (!hasPolymorphicAttribute && derivedTypes is not null && derivedTypes.All(x => SymbolEqualityComparer.Default.Equals(x.Item1, type)))
+				{ // a type that only lists itself, without [JsonPolymorphic], has no derived type of its own: its base type can still list it
+					derivedTypes = null;
+					isPolymorphic = false;
 				}
 
 				if (inferClosedTypes)
