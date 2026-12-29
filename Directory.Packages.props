@@ -59,6 +59,8 @@
     <PackageVersion Include="System.Memory" Version="4.6.3" />
     <PackageVersion Include="Testcontainers" Version="4.15.0" />
     <PackageVersion Include="ZstdSharp.Port" Version="0.8.8" />
+    <!-- Transitive from Aspire.Hosting, which requests the vulnerable 18.1.0 (GHSA-r5w3-c3gf-w53h). -->
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
   <!-- Packages for .NET 11 -->
   <ItemGroup Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net11.0'))">
