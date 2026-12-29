@@ -103,9 +103,9 @@ Le document ne contient pas le type de la valeur, donc la lecture utilise le typ
 - Une `List<List<Animal>>` relit de simples objets `Animal`, et `BarkLevel` est ignoré.
 - Si `Animal` est une classe abstraite ou une interface, la lecture lève `JsonBindingException`.
 
-Pour relire les types dérivés, ajoutez `[JsonPolymorphic]` et un `[JsonDerivedType]` par type dérivé
-sur `Animal`. La liste doit alors être complète : un type dérivé qui n'y figure pas n'est pas écrit,
-et le sérialiseur lève une exception.
+Pour relire les types dérivés, ajoutez un `[JsonDerivedType]` par type dérivé sur `Animal`.
+`[JsonPolymorphic]` est facultatif, et permet de changer le nom de la propriété `$type`. Avec cet attribut, la
+liste doit être complète : un type dérivé qui n'y figure pas n'est pas écrit, et le sérialiseur lève une exception.
 
 `Animal` lui-même n'a pas besoin de figurer dans la liste. Un simple `Animal` est écrit sans `$type`, et un
 document dont le `$type` est absent ou inconnu est relu comme un `Animal` :
@@ -119,11 +119,13 @@ ZooSerializers.Animal.ToJsonText(new Animal { Name = "Rex" }); // { "Name": "Rex
 ZooSerializers.Animal.Deserialize("""{ "Name": "Rex" }""");    // Animal
 ```
 
-La lecture lève `JsonBindingException` si `Animal` est une classe abstraite, une interface, ou un type sans
-constructeur sans paramètre.
+La lecture lève `JsonBindingException` si `Animal` est une classe abstraite ou une interface.
+
+La même règle s'applique quand le type déclaré est `Dog` : `$type` ne peut désigner qu'un type qui dérive de `Dog`.
+Un document avec un autre `$type`, ou sans `$type`, est relu comme un `Dog`.
 
 `Animal` peut aussi figurer dans sa propre liste. Un simple `Animal` est alors écrit avec son propre discriminant, et
-un document avec ce discriminant est relu comme un `Animal`, même sans constructeur sans paramètre :
+un document avec ce discriminant est relu comme un `Animal` :
 
 ```csharp
 [JsonPolymorphic]

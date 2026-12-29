@@ -101,9 +101,9 @@ The document does not contain the type of the value, so the read uses the declar
 - A `List<List<Animal>>` reads plain `Animal` objects, and `BarkLevel` is ignored.
 - If `Animal` is an abstract class or an interface, the read throws `JsonBindingException`.
 
-To read the derived types back, add `[JsonPolymorphic]` and one `[JsonDerivedType]` per derived type
-to `Animal`. The list must then be complete: a derived type that is missing from it is not written,
-and the serializer throws.
+To read the derived types back, add one `[JsonDerivedType]` per derived type to `Animal`.
+`[JsonPolymorphic]` is optional, and changes the name of the `$type` property. With it, the list must be
+complete: a derived type that is missing from the list is not written, and the serializer throws.
 
 `Animal` itself does not have to be in the list. A plain `Animal` is written without `$type`, and a
 document with a missing or unknown `$type` is read as an `Animal`:
@@ -117,11 +117,13 @@ ZooSerializers.Animal.ToJsonText(new Animal { Name = "Rex" }); // { "Name": "Rex
 ZooSerializers.Animal.Deserialize("""{ "Name": "Rex" }""");    // Animal
 ```
 
-The read throws `JsonBindingException` if `Animal` is an abstract class, an interface, or a type without a
-parameterless constructor.
+The read throws `JsonBindingException` if `Animal` is an abstract class or an interface.
+
+The same rule applies when the declared type is `Dog`: `$type` can only select a type that derives from `Dog`. A
+document with any other `$type`, or without one, is read as a `Dog`.
 
 `Animal` can also be in its own list. A plain `Animal` is then written with its own discriminator, and a document
-with this discriminator is read as an `Animal`, even without a parameterless constructor:
+with this discriminator is read as an `Animal`:
 
 ```csharp
 [JsonPolymorphic]

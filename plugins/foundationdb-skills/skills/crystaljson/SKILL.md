@@ -524,11 +524,15 @@ position (member, `List<List<Animal>>`, dictionary value), even when no attribut
   throws `JsonBindingException`. A member declared as one gets the warning `CJSON0023`.
 - With `[JsonPolymorphic]` on the declared type, the `[JsonDerivedType]` list must be complete: a derived type missing
   from it throws on write. The declared type itself does not have to be listed: a plain `Animal` is written without
-  `$type`, and a document with a missing or unknown `$type` is read as an `Animal`. That read throws
-  `JsonBindingException` for an abstract class, an interface, or a type without a parameterless constructor.
-- With `[JsonPolymorphic]`, `Animal` can list itself (`[JsonDerivedType(typeof(Animal), "animal")]`). A plain `Animal`
-  is then written with `"$type": "animal"`, and a document with this value is read as an `Animal`, even without a
-  parameterless constructor.
+  `$type`.
+- A `[JsonDerivedType]` list also applies without `[JsonPolymorphic]`, for the reflection path and generated code
+  *(8.0+; before, the reflection path ignored it, wrote no `$type`, and read a `Dog` back as an `Animal`)*. When several
+  levels have a list, the highest base class that lists the type gives its `$type`.
+- `$type` only selects a type that derives from the declared type. A document with any other value, or without `$type`,
+  is read as the declared type (`Animal` or `Dog`), records included *(8.0+)*. That read throws `JsonBindingException`
+  for an abstract class or an interface.
+- `Animal` can list itself (`[JsonDerivedType(typeof(Animal), "animal")]`). A plain `Animal` is then written with
+  `"$type": "animal"`, and a document with this value is read as an `Animal`.
 
 ### Overriding a generated converter with a hand-written method *(7.4.5+)*
 
@@ -721,7 +725,7 @@ silently changes the output, so check the matrix before annotating a DTO:
 | STJ `[JsonIgnore]` / `[JsonIgnore(Condition = ...)]` | YES, full STJ semantics *(7.4.3+)* | YES, full STJ semantics *(7.4.3+)* |
 | `[IgnoreDataMember]` | YES *(7.4.3+)* - excludes the member on a non-`[DataContract]` type; on a `[DataContract]` type the `[DataMember]` opt-in still governs (DCJS's own precedence) | counts as an ignore signal *(7.4.3+)* |
 | STJ `[JsonInclude]` (non-public members/accessors) | YES *(7.4.3+)*, a superset of STJ | YES *(7.4.3+)* - reached through accessor thunks (`[UnsafeAccessor]` where the TFM has it, reflection accessors downlevel); `SYSLIB1038` is retired. An `internal` member with NO include/exclude signal still diverges (generated-only inclusion, kept for format compatibility) and gets the suppressible warning `CJSON0012` nudging an explicit `[JsonInclude]` or `[JsonIgnore]` |
-| STJ `[JsonPolymorphic]` + `[JsonDerivedType]` | YES (discriminator name **and** values are free-form) | YES |
+| STJ `[JsonDerivedType]`, with or without `[JsonPolymorphic]` | YES (discriminator name **and** values are free-form; without `[JsonPolymorphic]` since 8.0) | YES |
 | `[JsonConvertWith(typeof(X))]` (SnowBank), members **and** types | YES *(7.4.3+)* | YES *(7.4.3+)* |
 | `[JsonBooleanLiterals]` (SnowBank) | YES *(7.4.3+)* | YES *(7.4.3+)* |
 | STJ / Newtonsoft `[JsonConverter(typeof(X))]`, members **and** types | YES *(7.4.3+)* when `X` implements a converter facet; **silently ignored** otherwise (see section 7) | YES *(7.4.3+)*, same posture, facet checked at compile time |
