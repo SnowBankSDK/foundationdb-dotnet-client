@@ -105,6 +105,21 @@ To read the derived types back, add `[JsonPolymorphic]` and one `[JsonDerivedTyp
 to `Animal`. The list must then be complete: a derived type that is missing from it is not written,
 and the serializer throws.
 
+`Animal` itself does not have to be in the list. A plain `Animal` is written without `$type`, and a
+document with a missing or unknown `$type` is read as an `Animal`:
+
+```csharp
+[JsonPolymorphic]
+[JsonDerivedType(typeof(Dog), "dog")]
+public class Animal { public string? Name { get; set; } }
+
+ZooSerializers.Animal.ToJsonText(new Animal { Name = "Rex" }); // { "Name": "Rex" }
+ZooSerializers.Animal.Deserialize("""{ "Name": "Rex" }""");    // Animal
+```
+
+The read throws `JsonBindingException` if `Animal` is an abstract class, an interface, or a type without a
+parameterless constructor.
+
 A generated container writes `Dog` with the runtime serializer. In an application that is trimmed or
 published with Native AOT, register the derived type with `[CrystalSerializable(typeof(Dog))]`.
 Without it, the write throws `JsonReflectionDisabledException`.

@@ -107,6 +107,21 @@ Pour relire les types dérivés, ajoutez `[JsonPolymorphic]` et un `[JsonDerived
 sur `Animal`. La liste doit alors être complète : un type dérivé qui n'y figure pas n'est pas écrit,
 et le sérialiseur lève une exception.
 
+`Animal` lui-même n'a pas besoin de figurer dans la liste. Un simple `Animal` est écrit sans `$type`, et un
+document dont le `$type` est absent ou inconnu est relu comme un `Animal` :
+
+```csharp
+[JsonPolymorphic]
+[JsonDerivedType(typeof(Dog), "dog")]
+public class Animal { public string? Name { get; set; } }
+
+ZooSerializers.Animal.ToJsonText(new Animal { Name = "Rex" }); // { "Name": "Rex" }
+ZooSerializers.Animal.Deserialize("""{ "Name": "Rex" }""");    // Animal
+```
+
+La lecture lève `JsonBindingException` si `Animal` est une classe abstraite, une interface, ou un type sans
+constructeur sans paramètre.
+
 Un conteneur généré écrit `Dog` avec le sérialiseur runtime. Dans une application *trimmed* ou publiée
 en Native AOT, inscrivez le type dérivé avec `[CrystalSerializable(typeof(Dog))]`. Sans cela,
 l'écriture lève `JsonReflectionDisabledException`.

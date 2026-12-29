@@ -523,7 +523,9 @@ position (member, `List<List<Animal>>`, dictionary value), even when no attribut
 - **Read**: the declared type is created. A concrete `Animal` gives a plain `Animal`; an abstract class or an interface
   throws `JsonBindingException`. A member declared as one gets the warning `CJSON0023`.
 - With `[JsonPolymorphic]` on the declared type, the `[JsonDerivedType]` list must be complete: a derived type missing
-  from it throws on write.
+  from it throws on write. The declared type itself does not have to be listed: a plain `Animal` is written without
+  `$type`, and a document with a missing or unknown `$type` is read as an `Animal`. That read throws
+  `JsonBindingException` for an abstract class, an interface, or a type without a parameterless constructor.
 
 ### Overriding a generated converter with a hand-written method *(7.4.5+)*
 
