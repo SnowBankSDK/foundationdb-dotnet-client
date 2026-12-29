@@ -1499,7 +1499,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				bool isUnion =
 					type.AllInterfaces.Any(static i => i.ToDisplayString() == KnownTypeSymbols.IUnionInterfaceFullName)
 					|| type.GetAttributes().Any(static a => a.AttributeClass?.ToDisplayString() == KnownTypeSymbols.UnionAttributeFullName);
-				List<(TypeMetadata Type, bool HasTryGetValue)>? unionCases = null;
+				List<CrystalJsonUnionCaseMetadata>? unionCases = null;
 				if (isUnion)
 				{
 					// the non-boxing access pattern: one 'bool TryGetValue(out TCase)' per case that a hand-written union may add
@@ -1517,19 +1517,34 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 					// the case types are the public single-parameter constructors' parameter types
 					unionCases = [ ];
+					var caseSymbols = new List<ITypeSymbol>();
 					var seenCases = new HashSet<string>(StringComparer.Ordinal);
 					foreach (var ctor in type.InstanceConstructors)
 					{
 						if (ctor.DeclaredAccessibility != Accessibility.Public || ctor.Parameters.Length != 1) continue;
 						var caseSymbol = ctor.Parameters[0].Type;
+						if (SymbolEqualityComparer.Default.Equals(caseSymbol, type)) continue; // copy constructor
 						var caseName = caseSymbol.ToDisplayString();
 						if (!seenCases.Add(caseName)) continue;
 						var caseMetadata = TypeMetadata.Create(caseSymbol);
-						unionCases.Add((caseMetadata, tryGetValueCases.Contains(caseName)));
+						caseSymbols.Add(GetUnderlyingValueType(caseSymbol));
+						unionCases.Add(new()
+						{
+							Type = caseMetadata,
+							HasTryGetValue = tryGetValueCases.Contains(caseName),
+							ReadsItself = ReadsItself(GetUnderlyingValueType(caseSymbol)),
+							CanHaveDiscriminator = CanHaveDiscriminator(caseSymbol),
+						});
 						if (caseSymbol is INamedTypeSymbol namedCase)
 						{ // enroll the case type so its converter is generated (MaybeAddLinkedType skips primitives and BCL types)
 							MaybeAddLinkedType(caseMetadata, namedCase, references);
 						}
+					}
+
+					// a type is always after the types that derive from it, because fewer cases can be converted to them
+					for (int i = 0; i < unionCases.Count; i++)
+					{
+						unionCases[i] = unionCases[i] with { DerivedCaseCount = caseSymbols.Count(other => !SymbolEqualityComparer.Default.Equals(other, caseSymbols[i]) && IsInstanceOf(other, caseSymbols[i])) };
 					}
 				}
 
@@ -1559,7 +1574,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					HasPackHook = hooks.Pack,
 					HasUnpackHook = hooks.Unpack,
 					IsUnion = isUnion,
-					UnionCases = unionCases is null ? ImmutableEquatableArray<(TypeMetadata, bool)>.Empty : unionCases.ToImmutableEquatableArray(),
+					UnionCases = unionCases is null ? ImmutableEquatableArray<CrystalJsonUnionCaseMetadata>.Empty : unionCases.ToImmutableEquatableArray(),
 					HasDataContract = hasDataContract,
 					DataContractName = dataContract.Name,
 					DataContractNamespace = dataContract.Namespace,
@@ -1573,7 +1588,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 				// asked of the metadata rather than recomputed here, so the warning and the emitter can never disagree
 				// about which types lost their proxies
-				if (this.ContextWritesProxies && metadata.SuppressesProxies)
+				if (this.ContextWritesProxies && metadata.SuppressesProxies && !metadata.IsUnion)
 				{
 					ReportProxySurfaceSuppressed(type);
 				}
@@ -4359,6 +4374,65 @@ namespace SnowBank.Serialization.Json.CodeGen
 				SpecialType.System_Enum => "0",
 				_ => !type.IsValueType() || type.IsNullableOfT() ? "null" : "default"
 			};
+
+			/// <summary>Tests if the values of a type are also instances of another type</summary>
+			private bool IsInstanceOf(ITypeSymbol type, ITypeSymbol other)
+				=> this.KnownSymbols.Compilation.ClassifyCommonConversion(type, other) is { IsImplicit: true, IsUserDefined: false, IsNumeric: false, IsNullable: false };
+
+			/// <summary>Tests if the case of a union has its own read method or converter</summary>
+			/// <remarks>The runtime serializer uses the same rules: both must select the same case.</remarks>
+			private static bool ReadsItself(ITypeSymbol type)
+			{
+				if (type.AllInterfaces.Any(static i => i.ToDisplayString() == KnownTypeSymbols.IUnionInterfaceFullName || (i.Name == "IJsonDeserializable" && i.ContainingNamespace.ToDisplayString() == KnownTypeSymbols.CrystalJsonNamespace)))
+				{
+					return true;
+				}
+				if (type.GetAttributes().Any(static a => a.AttributeClass?.ToDisplayString() == KnownTypeSymbols.UnionAttributeFullName))
+				{
+					return true;
+				}
+				if (type.GetMembers("JsonUnpack").Concat(type.GetMembers("JsonDeserialize")).Any(static m => m is IMethodSymbol { IsStatic: true }))
+				{
+					return true;
+				}
+				if (type is INamedTypeSymbol named && named.InstanceConstructors.Any(IsJsonConstructor))
+				{
+					return true;
+				}
+
+				for (var current = type; current is not null; current = current.BaseType)
+				{
+					foreach (var attribute in current.GetAttributes())
+					{
+						if (attribute.AttributeClass?.ToDisplayString() is JsonConvertWithAttributeFullName or JsonConverterAttributeFullName or NewtonsoftJsonConverterAttributeFullName
+							&& attribute.ConstructorArguments.Length > 0
+							&& attribute.ConstructorArguments[0].Value is INamedTypeSymbol converter
+							&& GetConverterFacets(converter, type) is { Packer: true } or { Deserializer: true })
+						{ // the converters of the other serializers are ignored
+							return true;
+						}
+					}
+				}
+				return false;
+
+				static bool IsJsonConstructor(IMethodSymbol constructor)
+					=> constructor.Parameters.Length is 1 or 2
+					&& constructor.Parameters[0].Type.ToDisplayString() is KnownTypeSymbols.JsonValueFullName or KnownTypeSymbols.JsonObjectFullName or KnownTypeSymbols.JsonArrayFullName
+					&& (constructor.Parameters.Length == 1 || constructor.Parameters[1].Type.ToDisplayString() == KnownTypeSymbols.ICrystalJsonTypeResolverFullName);
+			}
+
+			/// <summary>Tests if the case of a union can have a type discriminator: only a class or an interface can have <c>[JsonDerivedType]</c></summary>
+			private static bool CanHaveDiscriminator(ITypeSymbol type)
+			{
+				if (type is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Interface }) return false;
+				string ns = type.ContainingNamespace?.ToDisplayString() ?? "";
+				if (ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal)) return false;
+				for (var current = type; current is not null; current = current.BaseType)
+				{
+					if (current.ToDisplayString() == KnownTypeSymbols.JsonValueFullName) return false;
+				}
+				return true;
+			}
 
 			/// <summary>Unwraps <c>Nullable&lt;T&gt;</c>: returns <c>T</c> for a <c>T?</c> member, the type itself otherwise</summary>
 			private static ITypeSymbol GetUnderlyingValueType(ITypeSymbol type)

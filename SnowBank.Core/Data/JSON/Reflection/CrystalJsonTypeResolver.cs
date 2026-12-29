@@ -554,6 +554,11 @@ namespace SnowBank.Data.Json
 				return CreateDefaultJsonArrayBinder_Invalid(type); //note: prevents from falling through to the IEnumerable check below
 			}
 
+			if (IsUnionType(type))
+			{ // one of the cases can be a collection
+				return CreateDefaultJsonArrayBinder_Union(type);
+			}
+
 			if (type.IsArray)
 			{ // return type is an array (T[])
 
@@ -914,6 +919,14 @@ namespace SnowBank.Data.Json
 				}
 				throw JsonBindingException.CannotBindJsonArrayToThisType(array, type);
 			};
+		}
+
+		/// <summary>Binds an array with the custom binder of a union</summary>
+		private static Func<CrystalJsonTypeResolver, JsonArray?, object?> CreateDefaultJsonArrayBinder_Union(Type type)
+		{
+			return (resolver, array) => array is null ? null
+				: resolver.TryResolveTypeDefinition(type, out var typeDef) && typeDef.CustomBinder is not null ? typeDef.CustomBinder(array, type, resolver)
+				: throw JsonBindingException.CannotBindJsonArrayToThisType(array, type);
 		}
 
 		private static CrystalJsonTypeBinder CreateStaticJsonDeserializerBinder(Type type)
@@ -2543,6 +2556,73 @@ namespace SnowBank.Data.Json
 			return false;
 		}
 
+		/// <summary>Tests if a type has a method that reads its own document</summary>
+		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
+		private static bool HasOwnReadMethod(Type type)
+			=> type.GetMethod("JsonUnpack", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic) != null
+			|| type.GetMethod("JsonDeserialize", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic) != null
+			|| type.IsGenericInstanceOf(typeof(IJsonDeserializable<>));
+
+		/// <summary>Creates the binder of a union, which reads the case that matches the document</summary>
+		/// <remarks>The cases are the types of the parameter of the public constructors with a single parameter.</remarks>
+		[RequiresUnreferencedCode("This uses reflection over the union's case types; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
+		private static CrystalJsonTypeBinder CreateBinderForUnion(Type type)
+		{
+			var constructors = new List<ConstructorInfo>();
+			var types = new List<Type>();
+			foreach (var constructor in type.GetConstructors(BindingFlags.Public | BindingFlags.Instance))
+			{
+				var parameters = constructor.GetParameters();
+				if (parameters.Length != 1) continue;
+
+				var caseType = parameters[0].ParameterType;
+				if (caseType.IsByRef) caseType = caseType.GetElementType()!; // "in" parameter
+				if (caseType == type || types.Contains(caseType)) continue;
+
+				constructors.Add(constructor);
+				types.Add(caseType);
+			}
+
+			// created on the first read: the type of a case can have a member of the type of the union
+			var selector = new Lazy<JsonUnionCaseSelector>(() => new(type, types.Select(CreateUnionCase).ToArray()));
+
+			return (value, _, resolver) =>
+			{
+				int index = selector.Value.Select(value);
+				if (index < 0) return type.IsValueType ? Activator.CreateInstance(type) : null;
+
+				var item = value!.Bind(types[index], resolver);
+				try
+				{
+					return constructors[index].Invoke([ item ]);
+				}
+				catch (TargetInvocationException e) when (e.InnerException != null)
+				{ // the constructor itself threw: report its own exception, not the reflection wrapper
+					throw JsonBindingException.FailedToConstructTypeInstanceErrorOccurred(value, type, e.InnerException);
+				}
+			};
+		}
+
+		[RequiresUnreferencedCode("This uses reflection over the union's case types; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
+		private static JsonUnionCase CreateUnionCase(Type type)
+		{
+			var concrete = Nullable.GetUnderlyingType(type) ?? type;
+
+			var flags = JsonUnionCaseFlags.None;
+			if (IsUnionType(concrete) || GetAttributeConverter(concrete) != null || HasOwnReadMethod(concrete) || (!concrete.IsAssignableTo(typeof(JsonValue)) && FindJsonConstructor(concrete) != null))
+			{
+				flags |= JsonUnionCaseFlags.ReadsItself;
+			}
+			if (concrete.IsGenericInstanceOf(typeof(IDictionary<,>)) || concrete.IsGenericInstanceOf(typeof(IReadOnlyDictionary<,>)))
+			{
+				flags |= JsonUnionCaseFlags.Dictionary;
+			}
+
+			// only a class or an interface can have [JsonDerivedType]
+			bool hasDefinition = !concrete.IsValueType && !IsFrameworkType(concrete) && !concrete.IsArray && !concrete.IsAssignableTo(typeof(JsonValue));
+			return new JsonUnionCase(type, flags, hasDefinition ? () => CrystalJson.DefaultResolver.ResolveJsonType(concrete) : null);
+		}
+
 		/// <summary>Full name of the C# 15 closed class marker attribute, matched by name so no reference to the type is needed.</summary>
 		internal const string IsClosedTypeAttributeFullName = "System.Runtime.CompilerServices.IsClosedTypeAttribute";
 
@@ -3129,6 +3209,11 @@ namespace SnowBank.Data.Json
 
 				object? TypeConverterBinder(JsonValue? value, Type bindingType, ICrystalJsonTypeResolver resolver)
 					=> value == null ? null : customConverter.UnpackBoxed(value, resolver);
+			}
+
+			if (IsUnionType(type) && !HasOwnReadMethod(type))
+			{ // the document is the value of the active case, without an envelope
+				return new CrystalJsonTypeDefinition(type, CrystalJsonTypeFlags.None, CreateBinderForUnion(type), null, members, null, null, null, null, null);
 			}
 
 			// look for any custom binders

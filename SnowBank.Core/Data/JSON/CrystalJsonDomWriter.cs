@@ -211,11 +211,9 @@ namespace SnowBank.Data.Json
 					return unionConverter.PackBoxed(value, m_settings, m_resolver);
 				}
 
-				var valueProperty = runtimeType.GetProperty("Value");
-				if (valueProperty is not null && valueProperty.CanRead)
+				if (TryPackUnion(ref context, value, runtimeType, out result))
 				{
-					var active = valueProperty.GetValue(value);
-					return active is null ? JsonNull.Null : ParseObjectInternal(ref context, active, typeof(object), null);
+					return result;
 				}
 			}
 
@@ -1009,6 +1007,22 @@ namespace SnowBank.Data.Json
 			return true;
 		}
 
+		/// <summary>Packs the active case of a union, without an envelope</summary>
+		[RequiresUnreferencedCode("This uses reflection over the union type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
+		private bool TryPackUnion(ref VisitingContext context, object value, Type unionType, [MaybeNullWhen(false)] out JsonValue result)
+		{
+			var valueProperty = unionType.GetProperty("Value");
+			if (valueProperty is null || !valueProperty.CanRead)
+			{
+				result = null;
+				return false;
+			}
+
+			var active = valueProperty.GetValue(value);
+			result = active is null ? JsonNull.Null : ParseObjectInternal(ref context, active, typeof(object), null);
+			return true;
+		}
+
 		[ContractAnnotation("=>true,result:notnull; =>false,result:null")]
 		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
 		internal bool TryConvertFromTypeDefinition(ref VisitingContext context, object? value, Type declaredType, Type? runtimeType, [MaybeNullWhen(false)] out JsonValue result)
@@ -1029,6 +1043,10 @@ namespace SnowBank.Data.Json
 
 			if (typeDef.CustomBinder != null && !typeDef.IsAnonymousType && !CrystalJsonDataContract.IsWrittenFromMembers(runtimeType))
 			{
+				if (!runtimeType.IsValueType && CrystalJsonTypeResolver.IsUnionType(runtimeType))
+				{ // a union can also be a class
+					return TryPackUnion(ref context, value, runtimeType, out result);
+				}
 				result = null!;
 				return false;
 			}

@@ -2707,6 +2707,15 @@ namespace SnowBank.Serialization.Json.CodeGen
 					return;
 				}
 
+				if (typeDef.IsUnion)
+				{
+					WriteUnionUnpack(sb, typeDef);
+					sb.LeaveBlock();
+					sb.NewLine();
+					WriteUnionCaseSelector(sb, typeDef);
+					return;
+				}
+
 				if (typeDef.IsPolymorphicRoot || (!typeDef.Type.IsSealed && HasSelectableTypes(typeDef)))
 				{ // this is a polymorphic type, we have to dispatch to the corresponding derived type converter!
 					WriteDiscriminatorDispatch(sb, typeDef);
@@ -3753,7 +3762,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				int i = 0;
 				if (nonBoxing)
 				{
-					foreach (var (caseType, _) in typeDef.UnionCases)
+					foreach (var caseType in typeDef.UnionCases.Select(static c => c.Type))
 					{
 						sb.AppendLine($"if (instance.TryGetValue(out {caseType.FullyQualifiedName} v{i}))");
 						sb.EnterBlock();
@@ -3768,11 +3777,12 @@ namespace SnowBank.Serialization.Json.CodeGen
 				{
 					sb.AppendLine("switch (instance.Value)");
 					sb.EnterBlock();
-					foreach (var (caseType, _) in typeDef.UnionCases)
+					foreach (var caseType in GetBoxedUnionCases(typeDef))
 					{
-						sb.AppendLine($"case {caseType.FullyQualifiedName} v{i}:");
+						var (pattern, valueExpr) = GetUnionCasePattern(caseType, i);
+						sb.AppendLine($"case {pattern}:");
 						sb.EnterBlock();
-						WriteUnionCaseSerialize(sb, caseType, $"v{i}");
+						WriteUnionCaseSerialize(sb, caseType, valueExpr);
 						sb.AppendLine("break;");
 						sb.LeaveBlock();
 						++i;
@@ -3781,6 +3791,24 @@ namespace SnowBank.Serialization.Json.CodeGen
 					sb.AppendLine($"default: throw {KnownTypeSymbols.CrystalJsonFullName}.Errors.Serialization_DoesNotKnowHowToSerializeType(instance.Value?.GetType() ?? typeof(object));");
 					sb.LeaveBlock();
 				}
+			}
+
+			/// <summary>Returns the types that the boxed value of a union can have, derived types before their base types.</summary>
+			private List<TypeMetadata> GetBoxedUnionCases(CrystalJsonTypeMetadata typeDef)
+				=> typeDef.UnionCases
+					.OrderBy(static c => c.DerivedCaseCount)
+					.Select(static c => c.Type.NullableOfType ?? c.Type) // a boxed int? is an int
+					.GroupBy(static t => t.Ref)
+					.Select(static g => g.First())
+					.ToList();
+
+			/// <summary>Returns the pattern that matches a boxed union case, and the expression of its value.</summary>
+			private static (string Pattern, string Value) GetUnionCasePattern(TypeMetadata caseType, int index)
+			{
+				string type = caseType.FullyQualifiedName;
+				return type.StartsWith("(", StringComparison.Ordinal)
+					? ($"{{ }} v{index} when v{index}.GetType() == typeof({type})", $"(({type}) v{index})") // "(int, string) v" would be a positional pattern
+					: ($"{type} v{index}", $"v{index}");
 			}
 
 			/// <summary>Emits a single union case value on the streaming writer, unnamed.</summary>
@@ -3807,7 +3835,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				int i = 0;
 				if (nonBoxing)
 				{
-					foreach (var (caseType, _) in typeDef.UnionCases)
+					foreach (var caseType in typeDef.UnionCases.Select(static c => c.Type))
 					{
 						sb.AppendLine($"if (instance.TryGetValue(out {caseType.FullyQualifiedName} v{i}))");
 						sb.EnterBlock();
@@ -3821,15 +3849,65 @@ namespace SnowBank.Serialization.Json.CodeGen
 				{
 					sb.AppendLine("switch (instance.Value)");
 					sb.EnterBlock();
-					foreach (var (caseType, _) in typeDef.UnionCases)
+					foreach (var caseType in GetBoxedUnionCases(typeDef))
 					{
-						sb.AppendLine($"case {caseType.FullyQualifiedName} v{i}: return {GetUnionCasePackExpression(caseType, $"v{i}")};");
+						var (pattern, valueExpr) = GetUnionCasePattern(caseType, i);
+						sb.AppendLine($"case {pattern}: return {GetUnionCasePackExpression(caseType, valueExpr)};");
 						++i;
 					}
 					sb.AppendLine($"case null: return {KnownTypeSymbols.JsonNullFullName}.Null;");
 					sb.AppendLine($"default: throw {KnownTypeSymbols.CrystalJsonFullName}.Errors.Serialization_DoesNotKnowHowToSerializeType(instance.Value?.GetType() ?? typeof(object));");
 					sb.LeaveBlock();
 				}
+			}
+
+			/// <summary>Emits the Unpack body of a union: reads the case that matches the document.</summary>
+			private void WriteUnionUnpack(CSharpCodeBuilder sb, CrystalJsonTypeMetadata typeDef)
+			{
+				string unionType = typeDef.Type.FullyQualifiedName;
+				sb.AppendLine("switch (GetUnionCases().Select(value))");
+				sb.EnterBlock();
+				int i = 0;
+				foreach (var caseType in typeDef.UnionCases.Select(static c => c.Type))
+				{
+					string expr = TryGetConverterExpr(caseType, out var converter)
+						? $"{converter}.Unpack(value, resolver)"
+						: $"value.Bind<{caseType.FullyQualifiedNameAnnotated}>(default, resolver)";
+					sb.AppendLine($"case {i}: return new {unionType}({expr}!);");
+					++i;
+				}
+				sb.AppendLine("default: return default!;"); // null or missing
+				sb.LeaveBlock();
+			}
+
+			/// <summary>Emits the object that selects the case of a union. The rules are in the runtime library, and are the same for both serializers.</summary>
+			private void WriteUnionCaseSelector(CSharpCodeBuilder sb, CrystalJsonTypeMetadata typeDef)
+			{
+				sb.AppendLine($"private static {KnownTypeSymbols.JsonUnionCaseSelectorFullName}? m_unionCases;");
+				sb.NewLine();
+				sb.AppendLine($"private static {KnownTypeSymbols.JsonUnionCaseSelectorFullName} GetUnionCases() => m_unionCases ??= new {KnownTypeSymbols.JsonUnionCaseSelectorFullName}(");
+				sb.AppendLine($"	typeof({typeDef.Type.FullyQualifiedName}),");
+				sb.AppendLine($"	new {KnownTypeSymbols.JsonUnionCaseFullName}[]");
+				sb.EnterBlock();
+				foreach (var unionCase in typeDef.UnionCases)
+				{
+					var caseType = unionCase.Type;
+					var concrete = caseType.NullableOfType ?? caseType;
+					bool isLocal = IsLocallyGeneratedType(caseType, out var target, out _);
+
+					var flags = new List<string>();
+					if (unionCase.ReadsItself || (isLocal && target!.HasUnpackHook)) flags.Add($"{KnownTypeSymbols.JsonUnionCaseFlagsFullName}.ReadsItself");
+					if (concrete.KeyType is not null || concrete.ReadOnlyKeyType is not null) flags.Add($"{KnownTypeSymbols.JsonUnionCaseFlagsFullName}.Dictionary");
+					if (flags.Count == 0) flags.Add($"{KnownTypeSymbols.JsonUnionCaseFlagsFullName}.None");
+
+					string definition = !unionCase.CanHaveDiscriminator ? "null"
+						: isLocal ? $"static () => {GetLocalSerializerRef(target!)}.GetDefinition()"
+						: $"static () => {KnownTypeSymbols.CrystalJsonFullName}.IsReflectionSupported ? {KnownTypeSymbols.CrystalJsonFullName}.DefaultResolver.ResolveJsonType(typeof({caseType.FullyQualifiedName})) : null";
+					sb.AppendLine($"new {KnownTypeSymbols.JsonUnionCaseFullName}(typeof({caseType.FullyQualifiedName}), {string.Join(" | ", flags)}, {definition}),");
+				}
+				sb.LeaveBlock();
+				sb.AppendLine(");");
+				sb.NewLine();
 			}
 
 			/// <summary>Returns the expression that packs a single union case value into a JsonValue.</summary>
@@ -4340,12 +4418,14 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 				bool hasDedicatedMethods = HasDedicatedCollectionMethods(member.Type);
 				bool hasProxies = this.WritesProxiesFor(typeDef);
-				if (!hasDedicatedMethods || member.IgnoreCondition == "Never" || (hasProxies && member.Type.IsDictionary(out var keyType, out _) && !keyType.IsString()))
-				{ // the writable proxy has no dedicated type for the dictionaries without string keys
+				var itemType = member.Type.ValueType ?? (IsReadOnlyDictionary(member.Type) ? null : member.Type.ElementType);
+				bool itemsWithoutProxy = hasProxies && itemType is not null && !HasLocalItemProxy(itemType, out _);
+
+				if (!hasDedicatedMethods || itemsWithoutProxy || member.IgnoreCondition == "Never" || (hasProxies && member.Type.IsDictionary(out var keyType, out _) && !keyType.IsString()))
+				{ // the writable proxy has no dedicated type for the dictionaries without string keys, or for the items without a proxy
 					EmitCachedConverter(converterRef, member.Type);
 				}
 
-				var itemType = member.Type.ValueType ?? (IsReadOnlyDictionary(member.Type) ? null : member.Type.ElementType);
 				if (hasProxies && itemType is not null && (!IsLocallyGeneratedType(itemType, out _, out var isNullableOfT) || isNullableOfT))
 				{ // the read-only proxies of collections read their items one by one
 					EmitCachedConverter($"__item_{member.MemberName}", itemType);

@@ -144,8 +144,8 @@ namespace SnowBank.Serialization.Json.CodeGen
 		public bool HasUnpackHook { get; init; }
 
 		/// <summary>The generated code does not control this type's format on at least one facet, so no proxy can describe it</summary>
-		/// <remarks>A <c>ReadOnly</c>/<c>Writable</c> proxy is a typed view of a shape the generator knows: it reads and writes the JSON by the member names it chose. Once a type answers a facet itself, or an author hooks one, that shape is decided elsewhere and the generator cannot describe it, so it emits no proxy rather than one that reads the wrong names.</remarks>
-		public bool SuppressesProxies => this.DefersSerialize || this.DefersPack || this.DefersUnpack || this.HasSerializeHook || this.HasPackHook || this.HasUnpackHook;
+		/// <remarks>A <c>ReadOnly</c>/<c>Writable</c> proxy is a typed view of a shape the generator knows: it reads and writes the JSON by the member names it chose. Once a type answers a facet itself, or an author hooks one, that shape is decided elsewhere and the generator cannot describe it, so it emits no proxy rather than one that reads the wrong names. The document of a union is the value of its active case, which has no fixed member names either.</remarks>
+		public bool SuppressesProxies => this.IsUnion || this.DefersSerialize || this.DefersPack || this.DefersUnpack || this.HasSerializeHook || this.HasPackHook || this.HasUnpackHook;
 
 		/// <summary>Parameters of the constructor the generated <c>Unpack</c> calls, in declaration order; empty when the type has a parameterless constructor the generated code can reach</summary>
 		/// <remarks>Each parameter receives the binding of the serialized member of the same name (case-insensitive), and that member leaves the object initializer.</remarks>
@@ -157,9 +157,9 @@ namespace SnowBank.Serialization.Json.CodeGen
 		/// <summary>Indicates if this type is a .NET 11 (C# 15) union, serialized as its bare active case value.</summary>
 		public bool IsUnion { get; init; }
 
-		/// <summary>Case types of this union (the public single-parameter constructor parameter types), with a flag telling whether the union exposes a non-boxing <c>bool TryGetValue(out TCase)</c> for that case.</summary>
+		/// <summary>Cases of this union (the types of the parameter of the public constructors with a single parameter)</summary>
 		/// <remarks>Empty unless <see cref="IsUnion"/> is <see langword="true"/>. When every case carries a <c>TryGetValue</c>, the generated code dispatches without boxing; otherwise it switches on the boxed <c>Value</c>.</remarks>
-		public ImmutableEquatableArray<(TypeMetadata Type, bool HasTryGetValue)> UnionCases { get; init; } = ImmutableEquatableArray<(TypeMetadata, bool)>.Empty;
+		public ImmutableEquatableArray<CrystalJsonUnionCaseMetadata> UnionCases { get; init; } = ImmutableEquatableArray<CrystalJsonUnionCaseMetadata>.Empty;
 
 		/// <summary>The type's serialization lifecycle callbacks, if any</summary>
 		public CrystalJsonCallbackMetadata? OnSerializing { get; init; }
@@ -484,6 +484,27 @@ namespace SnowBank.Serialization.Json.CodeGen
 			sb.Append(indent).AppendLine("Type:");
 			this.Type.Explain(sb, subIndent);
 		}
+
+	}
+
+	/// <summary>Case of a union</summary>
+	public sealed record CrystalJsonUnionCaseMetadata
+	{
+
+		/// <summary>Type of the case, as declared</summary>
+		public required TypeMetadata Type { get; init; }
+
+		/// <summary>The union has a <c>bool TryGetValue(out TCase)</c> method for this case, which does not box the value</summary>
+		public bool HasTryGetValue { get; init; }
+
+		/// <summary>The type has its own read method or converter, so its document can be any kind of JSON value</summary>
+		public bool ReadsItself { get; init; }
+
+		/// <summary>The type is a class or an interface of the application, which can have <c>[JsonDerivedType]</c></summary>
+		public bool CanHaveDiscriminator { get; init; }
+
+		/// <summary>Number of other cases whose values are also instances of this type</summary>
+		public int DerivedCaseCount { get; init; }
 
 	}
 
