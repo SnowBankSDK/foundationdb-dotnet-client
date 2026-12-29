@@ -120,6 +120,10 @@ ZooSerializers.Animal.Deserialize("""{ "Name": "Rex" }""");    // Animal
 The read throws `JsonBindingException` if `Animal` is an abstract class, an interface, or a type without a
 parameterless constructor.
 
+`Animal` can also be in its own list, with `[JsonDerivedType(typeof(Animal), "animal")]`. A plain `Animal` is
+still written without `$type`, where `System.Text.Json` writes `"$type": "animal"`. A document with
+`"$type": "animal"` is read as an `Animal`, even without a parameterless constructor.
+
 A generated container writes `Dog` with the runtime serializer. In an application that is trimmed or
 published with Native AOT, register the derived type with `[CrystalSerializable(typeof(Dog))]`.
 Without it, the write throws `JsonReflectionDisabledException`.

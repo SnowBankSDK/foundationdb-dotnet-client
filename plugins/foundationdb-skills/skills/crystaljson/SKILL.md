@@ -526,6 +526,8 @@ position (member, `List<List<Animal>>`, dictionary value), even when no attribut
   from it throws on write. The declared type itself does not have to be listed: a plain `Animal` is written without
   `$type`, and a document with a missing or unknown `$type` is read as an `Animal`. That read throws
   `JsonBindingException` for an abstract class, an interface, or a type without a parameterless constructor.
+- `Animal` can list itself (`[JsonDerivedType(typeof(Animal), "animal")]`). A plain `Animal` is still written without
+  `$type` (System.Text.Json writes `"$type": "animal"`), and a document with `"$type": "animal"` is read as an `Animal`.
 
 ### Overriding a generated converter with a hand-written method *(7.4.5+)*
 
