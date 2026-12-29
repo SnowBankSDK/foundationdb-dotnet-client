@@ -140,6 +140,52 @@ Un conteneur généré écrit `Dog` avec le sérialiseur runtime. Dans une appli
 en Native AOT, inscrivez le type dérivé avec `[CrystalSerializable(typeof(Dog))]`. Sans cela,
 l'écriture lève `JsonReflectionDisabledException`.
 
+## Sérialiser une union
+
+Une union C# (.NET 11) s'écrit comme la valeur de son cas actif, sans enveloppe. Une union vide s'écrit `null`. Le
+sérialiseur runtime et les convertisseurs générés la relisent avec les mêmes règles :
+
+```csharp
+[JsonDerivedType(typeof(Cat), "cat")]
+public sealed record Cat { public string? Name { get; init; } }
+
+[JsonDerivedType(typeof(Dog), "dog")]
+public sealed record Dog { public int Legs { get; init; } }
+
+public union Pet(Cat, Dog, string);
+
+CrystalJson.Serialize(new Pet(new Dog { Legs = 4 })); // { "$type": "dog", "Legs": 4 }
+CrystalJson.Serialize(new Pet("Rex"));                // "Rex"
+
+Pet pet = CrystalJson.Deserialize<Pet>("""{ "$type": "dog", "Legs": 4 }"""); // pet.Value est un Dog
+```
+
+- `null` ou un champ absent donne l'union vide (`pet.Value` vaut `null`).
+- Le genre de la valeur JSON sélectionne le cas : chaîne, nombre, booléen, objet ou tableau.
+- `$type` sélectionne la classe d'un objet. Chaque classe s'inscrit elle-même avec `[JsonDerivedType]`, ou est la
+  classe de base d'une liste.
+- Une union avec une seule classe n'a pas besoin de `$type` : tout objet est relu comme cette classe.
+
+La lecture lève `JsonBindingException` quand le document correspond à plusieurs cas, ou à aucun. Exemples :
+
+| Union | Document | Raison |
+|---|---|---|
+| `(int, double)` | `1` | les deux cas sont des nombres |
+| `(Guid, string)` | `"abc"` | les deux cas sont des chaînes |
+| `(DayOfWeek, string)` | `"Monday"` | une enum peut être une chaîne ou un nombre |
+| `(Cat, Dog)` | `{ "Legs": 4 }` | il n'y a pas de `$type` |
+| `(int, string)` | `[ 1 ]` | aucun cas n'est un tableau |
+
+Un cas qui est lui-même une union, ou dont le type a son propre convertisseur ou sa propre méthode de lecture, peut
+être de n'importe quel genre. Il n'est sélectionné que si aucun autre cas n'a le même genre.
+
+Deux valeurs ne sont pas relues comme elles ont été écrites :
+
+- `Guid.Empty` s'écrit `null`, et donne l'union vide.
+- Certains réglages changent le JSON d'une valeur, et donc le cas sélectionné. Par exemple,
+  `CrystalJsonSettings.DataContractCompat` écrit un `byte[]` comme un tableau de nombres : une union `(byte[], int[])`
+  le relit comme un `int[]`.
+
 ## Parser et naviguer du JSON inconnu
 
 Quand la forme est dynamique ou partiellement connue, parsez vers le DOM et naviguez. Le point

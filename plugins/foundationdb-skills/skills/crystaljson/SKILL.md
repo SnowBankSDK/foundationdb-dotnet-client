@@ -534,6 +534,21 @@ position (member, `List<List<Animal>>`, dictionary value), even when no attribut
 - `Animal` can list itself (`[JsonDerivedType(typeof(Animal), "animal")]`). A plain `Animal` is then written with
   `"$type": "animal"`, and a document with this value is read as an `Animal`.
 
+### Unions *(.NET 11; written since 7.4.6, read since 8.0)*
+
+`public union Pet(Cat, Dog, string);` is written as the bare value of the active case, and read back with the same
+rules by the reflection path and generated code (a `[CrystalSerializable(typeof(Pet))]` container works too):
+
+- `null` or a missing field gives the empty union.
+- For an object, `$type` selects the class first: put `[JsonDerivedType(typeof(Cat), "cat")]` on `Cat` itself, or use
+  the base class of a `[JsonDerivedType]` list as the case. With a single class in the union, `$type` is optional.
+- Otherwise the kind of JSON value selects the case (string, number, boolean, object, array). An enum, a `TimeSpan`
+  or a `TimeOnly` can be a string or a number. A nested union, or a type with its own converter or read method, can be
+  any kind.
+- Several matching cases, or none, throw `JsonBindingException`: `(int, double)`, `(Guid, string)`, or `(Cat, Dog)`
+  without `$type`. The names of the properties never select a class.
+- `Guid.Empty` is written as `null`, so it reads back as the empty union.
+
 ### Overriding a generated converter with a hand-written method *(7.4.5+)*
 
 The per-type scope a container generates is `partial`. An author can declare a `Serialize`, `Pack`, or

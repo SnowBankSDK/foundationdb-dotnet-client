@@ -138,6 +138,51 @@ A generated container writes `Dog` with the runtime serializer. In an applicatio
 published with Native AOT, register the derived type with `[CrystalSerializable(typeof(Dog))]`.
 Without it, the write throws `JsonReflectionDisabledException`.
 
+## Serialize a union
+
+A C# union (.NET 11) is written as the value of its active case, without an envelope. An empty union is written as
+`null`. The runtime serializer and the generated converters read it back with the same rules:
+
+```csharp
+[JsonDerivedType(typeof(Cat), "cat")]
+public sealed record Cat { public string? Name { get; init; } }
+
+[JsonDerivedType(typeof(Dog), "dog")]
+public sealed record Dog { public int Legs { get; init; } }
+
+public union Pet(Cat, Dog, string);
+
+CrystalJson.Serialize(new Pet(new Dog { Legs = 4 })); // { "$type": "dog", "Legs": 4 }
+CrystalJson.Serialize(new Pet("Rex"));                // "Rex"
+
+Pet pet = CrystalJson.Deserialize<Pet>("""{ "$type": "dog", "Legs": 4 }"""); // pet.Value is a Dog
+```
+
+- `null` or a missing field gives the empty union (`pet.Value` is `null`).
+- The kind of JSON value selects the case: string, number, boolean, object or array.
+- `$type` selects the class of an object. Each class lists itself with `[JsonDerivedType]`, or is the base class of a
+  list.
+- A union with one class does not need `$type`: any object is read as this class.
+
+The read throws `JsonBindingException` when the document matches several cases, or none. Examples:
+
+| Union | Document | Reason |
+|---|---|---|
+| `(int, double)` | `1` | both cases are numbers |
+| `(Guid, string)` | `"abc"` | both cases are strings |
+| `(DayOfWeek, string)` | `"Monday"` | an enum can be a string or a number |
+| `(Cat, Dog)` | `{ "Legs": 4 }` | there is no `$type` |
+| `(int, string)` | `[ 1 ]` | no case is an array |
+
+A case that is itself a union, or whose type has its own converter or read method, can be any kind of value. It is
+selected only when no other case has the same kind.
+
+Two values do not come back as written:
+
+- `Guid.Empty` is written as `null`, and gives the empty union.
+- Some settings change the JSON of a value, and so the selected case. For example, `CrystalJsonSettings.DataContractCompat`
+  writes a `byte[]` as an array of numbers: a union `(byte[], int[])` reads it as an `int[]`.
+
 ## Parse and navigate unknown JSON
 
 When the shape is dynamic or partially known, parse into the DOM and navigate. The parse entry
