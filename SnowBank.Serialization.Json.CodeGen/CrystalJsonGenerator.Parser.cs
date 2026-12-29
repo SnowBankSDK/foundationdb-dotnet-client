@@ -1547,6 +1547,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					ConstructorParameters = constructorParameters,
 					CannotConstruct = cannotConstruct,
 					IsPolymorphicRoot = isPolymorphic,
+					HasPolymorphicAttribute = hasPolymorphicAttribute,
 					IsReadableWithoutDiscriminator = isPolymorphic && !type.IsAbstract && type.InstanceConstructors.Any(static x => x.Parameters.IsEmpty),
 					BaseTypes = GetBaseTypes(type),
 					DefersSerialize = !ignoreCustom && typeMetadata.IsJsonSerializable(),

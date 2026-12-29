@@ -120,6 +120,17 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 					Assert.That(code, Does.Not.Contain("case global::Probe.Animal x:"));
 					Assert.That(code, Does.Not.Contain("case global::Probe.Only x:"));
 					Assert.That(code, Does.Not.Contain("case global::Probe.Alone x:"));
+
+					if (output.StartsWith("[CrystalJson", StringComparison.Ordinal))
+					{
+						foreach (var (name, expected) in new[] { ("Animal", "\"animal\""), ("Dog", "\"dog\""), ("Only", "1"), ("Message", "\"message\""), ("Alone", null), ("Item", null), ("IOwner", null) })
+						{
+							var file = compilation.SyntaxTrees.Single(tree => tree.FilePath.EndsWith($"Converters.{name}.g.cs", StringComparison.Ordinal)).ToString();
+							Assert.That(file, expected is null ? Does.Not.Contain(" _TypeDiscriminatorValue_ = \"") : Does.Contain($" _TypeDiscriminatorValue_ = {expected};"), name);
+							Assert.That(file.Contains("writer.WriteField(PropertyEncodedNames._TypeDiscriminatorProperty_, "), Is.EqualTo(expected is not null), name);
+							Assert.That(file.Contains("obj[PropertyNames._TypeDiscriminatorProperty_] = "), Is.EqualTo(expected is not null), name);
+						}
+					}
 				}
 			}
 		}

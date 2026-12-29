@@ -2956,7 +2956,15 @@ namespace SnowBank.Data.Json
 					foreach (var t in derivedTypes)
 					{
 						if (t.Value == null) continue;
-						derivedTypeMap[JsonValue.FromValue(t.Value)] = t.Key;
+						var value = JsonValue.FromValue(t.Value);
+						derivedTypeMap[value] = t.Key;
+						if (t.Key == type && !type.IsAbstract) typeDiscriminatorValue ??= value; // a type can list itself
+					}
+
+					// the discriminator of another type of the list selects that type on read, so it is not written for this one
+					if (typeDiscriminatorValue is not null && derivedTypes.Any(t => t.Key != type && t.Value is not null && JsonValueComparer.Default.Equals(JsonValue.FromValue(t.Value), typeDiscriminatorValue)))
+					{
+						typeDiscriminatorValue = null;
 					}
 				}
 				else

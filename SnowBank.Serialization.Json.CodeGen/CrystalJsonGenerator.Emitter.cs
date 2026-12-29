@@ -740,18 +740,19 @@ namespace SnowBank.Serialization.Json.CodeGen
 					sb.AppendLine($"[{EditorBrowsableAttributeFullName}({EditorBrowsableStateFullName}.Never)]");
 					sb.AppendLine($"public const string _TypeDiscriminatorProperty_ = {CSharpCodeBuilder.Constant(polymorphicMetadata.Parent.TypeDiscriminatorPropertyName ?? "$type")};");
 					sb.NewLine();
-					if (polymorphicMetadata.Discriminator is not null)
+				}
+				var ownDiscriminator = GetOwnDiscriminator(typeDef);
+				if ((typeDef.IsPolymorphicRoot ? ownDiscriminator : polymorphicMetadata.Discriminator) is { } discriminator)
+				{
+					sb.XmlComment($"<summary>Cached JSON literal of the type discriminator value for type <see cref=\"{typeCref}\"/></summary>");
+					sb.AppendLine($"[{EditorBrowsableAttributeFullName}({EditorBrowsableStateFullName}.Never)]");
+					switch (discriminator)
 					{
-						sb.XmlComment($"<summary>Cached JSON literal of the type discriminator value for type <see cref=\"{typeCref}\"/></summary>");
-						sb.AppendLine($"[{EditorBrowsableAttributeFullName}({EditorBrowsableStateFullName}.Never)]");
-						switch (polymorphicMetadata.Discriminator)
-						{
-							case string s: sb.AppendLine($"public const string _TypeDiscriminatorValue_ = {CSharpCodeBuilder.Constant(s)};"); break;
-							case int n: sb.AppendLine($"public const int _TypeDiscriminatorValue_ = {CSharpCodeBuilder.Constant(n)};"); break;
-							default: sb.AppendLine($"#error Invalid discriminator value type for derived type {typeDef.Name} of parent type {polymorphicMetadata.Parent.Name}"); break;
-						}
-						sb.NewLine();
+						case string s: sb.AppendLine($"public const string _TypeDiscriminatorValue_ = {CSharpCodeBuilder.Constant(s)};"); break;
+						case int n: sb.AppendLine($"public const int _TypeDiscriminatorValue_ = {CSharpCodeBuilder.Constant(n)};"); break;
+						default: sb.AppendLine($"#error Invalid discriminator value type for derived type {typeDef.Name} of parent type {polymorphicMetadata.Parent.Name}"); break;
 					}
+					sb.NewLine();
 				}
 				foreach (var member in typeDef.Members)
 				{
@@ -791,11 +792,11 @@ namespace SnowBank.Serialization.Json.CodeGen
 						sb.AppendLine($"public static readonly {KnownTypeSymbols.JsonEncodedPropertyNameFullName} _TypeDiscriminatorProperty_ = new(PropertyNames._TypeDiscriminatorProperty_);");
 						sb.NewLine();
 					}
-					if (polymorphicMetadata.Discriminator is not null)
+					if ((ownDiscriminator ?? polymorphicMetadata.Discriminator) is { } encodedDiscriminator)
 					{
 						sb.XmlComment($"<summary>Cached JSON literal of the type discriminator value for type <see cref=\"{typeCref}\"/></summary>");
 						sb.AppendLine($"[{EditorBrowsableAttributeFullName}({EditorBrowsableStateFullName}.Never)]");
-						sb.AppendLine($"public static readonly {KnownTypeSymbols.JsonValueFullName} _TypeDiscriminatorValue_ = {ConvertDiscriminatorValueToJsonLiteral(polymorphicMetadata.Discriminator)};");
+						sb.AppendLine($"public static readonly {KnownTypeSymbols.JsonValueFullName} _TypeDiscriminatorValue_ = {ConvertDiscriminatorValueToJsonLiteral(encodedDiscriminator)};");
 						sb.NewLine();
 					}
 					foreach (var member in typeDef.Members)
@@ -2415,7 +2416,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 							sb.AppendLine($"map[{ConvertDiscriminatorValueToJsonLiteral(x.Discriminator)}] = typeof({x.Type.FullyQualifiedName});");
 						}
 					}
-					sb.AppendLine($"return new(typeof({typeDef.Type.FullyQualifiedName}), {KnownTypeSymbols.CrystalJsonTypeFlagsFullName}.SourceGenerated, binder, null, members, visitor, null, PropertyEncodedNames._TypeDiscriminatorProperty_, null, map);");
+					sb.AppendLine($"return new(typeof({typeDef.Type.FullyQualifiedName}), {KnownTypeSymbols.CrystalJsonTypeFlagsFullName}.SourceGenerated, binder, null, members, visitor, null, PropertyEncodedNames._TypeDiscriminatorProperty_, {(GetOwnDiscriminator(typeDef) is null ? "null" : "PropertyEncodedNames._TypeDiscriminatorValue_")}, map);");
 				}
 				else if (this.PolymorphicMap.TryGetValue(typeDef.Type.Ref, out var polymorphicMetadata))
 				{
@@ -2501,6 +2502,29 @@ namespace SnowBank.Serialization.Json.CodeGen
 					? $"discriminator.Equals({ConvertDiscriminatorValueToJsonLiteral(discriminator)})"
 					: $"discriminator.ValueEquals({(discriminator is string s ? CSharpCodeBuilder.Constant(s) : CSharpCodeBuilder.Constant((int) discriminator))})";
 			}
+
+			/// <summary>Returns the discriminator that is written for a concrete type that lists itself, or <see langword="null"/></summary>
+			/// <remarks>Same rules as the runtime serializer.</remarks>
+			private object? GetOwnDiscriminator(CrystalJsonTypeMetadata typeDef)
+			{
+				if (!typeDef.IsPolymorphicRoot || typeDef.Type.IsAbstract) return null;
+
+				var own = typeDef.DerivedTypes.FirstOrDefault(x => x.Type.Ref.Equals(typeDef.Type.Ref) && x.Discriminator is not null).Discriminator;
+				if (own is null) return null;
+
+				if (!typeDef.HasPolymorphicAttribute)
+				{ // without [JsonPolymorphic], the list of the base type applies, if the base type has the attribute
+					return this.PolymorphicMap.TryGetValue(typeDef.Type.Ref, out var listed) && listed.Parent.HasPolymorphicAttribute ? listed.Discriminator : null;
+				}
+
+				// the discriminator of another type of the list selects that type on read, so it is not written for this one
+				string literal = Convert.ToString(own, CultureInfo.InvariantCulture)!;
+				return typeDef.DerivedTypes.Any(x => !x.Type.Ref.Equals(typeDef.Type.Ref) && x.Discriminator is not null && Convert.ToString(x.Discriminator, CultureInfo.InvariantCulture) == literal) ? null : own;
+			}
+
+			/// <summary>Returns the scope with the property name of the discriminator from <see cref="GetOwnDiscriminator"/>: the type itself, or the base type if its list applies</summary>
+			private string GetOwnDiscriminatorScope(CrystalJsonTypeMetadata typeDef)
+				=> typeDef.HasPolymorphicAttribute ? "" : $"{this.Metadata.Name}.{GetSerializerScope(this.PolymorphicMap[typeDef.Type.Ref].Parent.Type)}";
 
 			/// <summary>Writes the statements that read a derived type with the converter of its polymorphic parent</summary>
 			private void WriteUnpackWithParent(CSharpCodeBuilder sb, CrystalJsonTypeMetadata typeDef, CrystalJsonTypeMetadata parent)
@@ -3317,7 +3341,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 						return;
 					}
 
-					// an instance of the base type is packed below, without a discriminator
+					// an instance of the base type is packed below
 					sb.AppendLine($"if (instance.GetType() != typeof({typeDef.Type.FullyQualifiedName})) throw {KnownTypeSymbols.JsonSerializationExceptionFullName}.CannotPackDerivedTypeWithUnknownTypeDiscriminator(instance.GetType(), typeof({typeDef.Type.FullyQualifiedName}));");
 					sb.NewLine();
 				}
@@ -3389,6 +3413,12 @@ namespace SnowBank.Serialization.Json.CodeGen
 					{
 						sb.AppendLine($"#error Invalid discriminator value type for derived type {typeDef.Name} of parent type {polymorphicMetadata.Parent.Name}");
 					}
+					sb.NewLine();
+				}
+				else if (GetOwnDiscriminator(typeDef) is not null)
+				{
+					sb.Comment("Add the discriminator property for this type, which lists itself");
+					sb.AppendLine($"obj[{GetOwnDiscriminatorScope(typeDef)}PropertyNames._TypeDiscriminatorProperty_] = PropertyEncodedNames._TypeDiscriminatorValue_;");
 					sb.NewLine();
 				}
 
@@ -3551,7 +3581,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 						return;
 					}
 
-					// an instance of the base type is written below, without a discriminator
+					// an instance of the base type is written below
 					sb.AppendLine($"if (instance.GetType() != typeof({typeDef.Type.FullyQualifiedName})) throw {KnownTypeSymbols.JsonSerializationExceptionFullName}.CannotSerializeDerivedTypeWithoutTypeDiscriminator(instance.GetType(), typeof({typeDef.Type.FullyQualifiedName}));");
 					sb.NewLine();
 				}
@@ -3626,6 +3656,11 @@ namespace SnowBank.Serialization.Json.CodeGen
 					{
 						sb.AppendLine("#error Invalid discriminator value type");
 					}
+				}
+				else if (GetOwnDiscriminator(typeDef) is not null)
+				{
+					sb.Comment("Add the discriminator property for this type, which lists itself");
+					sb.AppendLine($"writer.WriteField({GetOwnDiscriminatorScope(typeDef)}PropertyEncodedNames._TypeDiscriminatorProperty_, PropertyNames._TypeDiscriminatorValue_);");
 				}
 
 				EmitCallbackInvocation(sb, typeDef, typeDef.OnSerializing, "instance", null);

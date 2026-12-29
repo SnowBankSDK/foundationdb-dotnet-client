@@ -112,6 +112,9 @@ namespace SnowBank.Serialization.Json.CodeGen
 		/// <summary>Indicates if this is the top-most base type for a tree of derived types</summary>
 		public required bool IsPolymorphicRoot { get; init; }
 
+		/// <summary>The type carries a <c>[JsonPolymorphic]</c> attribute</summary>
+		public bool HasPolymorphicAttribute { get; init; }
+
 		/// <summary>Indicates if a document with a missing or unknown discriminator is read as an instance of this polymorphic type</summary>
 		/// <remarks>Same rule as the runtime serializer: the type is not abstract, and it has a constructor without parameters.</remarks>
 		public bool IsReadableWithoutDiscriminator { get; init; }
