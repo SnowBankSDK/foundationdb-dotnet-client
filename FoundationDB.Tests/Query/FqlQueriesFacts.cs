@@ -126,7 +126,8 @@ namespace FoundationDB.Client.Tests
 
 				var albums = CreateAlbums(user, count);
 
-				var set = new List<(int, Album)>(count);
+				// the row ids are assigned here, because the handler below runs again when the transaction is retried
+				var set = albums.Select(album => (RowId: ++idCounter, Album: album)).ToList();
 				
 				dataset[user] = set;
 				
@@ -137,11 +138,8 @@ namespace FoundationDB.Client.Tests
 					tr.Set(subspace.Key("name"), FdbValue.ToTextUtf8("Albums"));
 					tr.Set(subspace.Key("count"), FdbValue.ToFixed32LittleEndian(count));
 					
-					for (int i = 0; i < albums.Count; i++)
+					foreach (var (rid, album) in set)
 					{
-						var album = albums[i];
-						var rid = ++idCounter;
-						set.Add((rid, album));
 						var json = CrystalJson.ToSlice(album, ArrayPool<byte>.Shared);
 						tr.Set(subspace.Key(0, rid), json.Data);
 						tr.Set(subspace.Key(1, album.Id), FdbValue.ToFixed32LittleEndian(rid));
