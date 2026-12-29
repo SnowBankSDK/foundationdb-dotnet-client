@@ -30,6 +30,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 {
 	using System;
 	using System.Collections.Generic;
+	using System.Globalization;
 	using System.Text;
 	using Microsoft.CodeAnalysis;
 	
@@ -2486,6 +2487,34 @@ namespace SnowBank.Serialization.Json.CodeGen
 			/// <summary>Last argument of the calls to the runtime serializer for a derived type, when this container has a naming policy</summary>
 			private string DerivedValueNamingArgument => this.Metadata.PropertyNamingPolicy is null ? "" : ", camelCasedMembers: true";
 
+			/// <summary>Returns the expression that tests if the <c>discriminator</c> of a document is the one of a derived type</summary>
+			/// <remarks>
+			/// <para>The runtime serializer compares the discriminators of a short list with <c>JsonValue.Equals</c>: the number <c>1</c> and the string <c>"1"</c> are equal.</para>
+			/// <para>Without the same rule, a type that is readable without a discriminator would lose the members of the derived type.</para>
+			/// </remarks>
+			private static string GetDiscriminatorTest(CrystalJsonTypeMetadata root, object discriminator)
+			{
+				bool isNumber = discriminator is not string text || double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out _);
+				return root.IsReadableWithoutDiscriminator && isNumber
+					? $"discriminator.Equals({ConvertDiscriminatorValueToJsonLiteral(discriminator)})"
+					: $"discriminator.ValueEquals({(discriminator is string s ? CSharpCodeBuilder.Constant(s) : CSharpCodeBuilder.Constant((int) discriminator))})";
+			}
+
+			/// <summary>Writes the statements that read a derived type with the converter of its polymorphic parent</summary>
+			private void WriteUnpackWithParent(CSharpCodeBuilder sb, CrystalJsonTypeMetadata typeDef, CrystalJsonTypeMetadata parent)
+			{
+				if (!parent.IsReadableWithoutDiscriminator)
+				{
+					sb.AppendLine($"return ({typeDef.Type.FullyQualifiedName}) {GetLocalSerializerRef(parent)}.Unpack(value, resolver);");
+					return;
+				}
+
+				// an instance of the parent type means that the discriminator is missing or unknown
+				sb.AppendLine($"var other = {GetLocalSerializerRef(parent)}.Unpack(value, resolver);");
+				sb.AppendLine($"if (other.GetType() == typeof({parent.Type.FullyQualifiedName})) throw {KnownTypeSymbols.JsonBindingExceptionFullName}.CannotDeserializeCustomTypeWithUnknownTypeDiscriminator(value, typeof({typeDef.Type.FullyQualifiedName}), value[PropertyNames._TypeDiscriminatorProperty_]);");
+				sb.AppendLine($"return ({typeDef.Type.FullyQualifiedName}) other;");
+			}
+
 			private void WriteUnpackMethod(CSharpCodeBuilder sb, CrystalJsonTypeMetadata typeDef, string typeCref)
 			{
 				sb.InheritDoc();
@@ -2522,6 +2551,10 @@ namespace SnowBank.Serialization.Json.CodeGen
 					{
 						if (derivedType.IsAbstract)
 						{ // don't include intermediary abstract types, we will only process the concrete types (the ones that we can actually create a runtime)
+							if (typeDef.IsReadableWithoutDiscriminator && discriminator is string or int)
+							{ // the document is not one of the base type
+								sb.AppendLine($"if ({GetDiscriminatorTest(typeDef, discriminator)}) throw {KnownTypeSymbols.JsonBindingExceptionFullName}.CannotDeserializeCustomTypeNoBinderOrGenerator(value, typeof({derivedType.FullyQualifiedName}));");
+							}
 							continue;
 						}
 						switch (discriminator)
@@ -2531,14 +2564,9 @@ namespace SnowBank.Serialization.Json.CodeGen
 								//REVIEW: how do we handle this case?
 								break;
 							}
-							case string s:
+							case string or int:
 							{
-								sb.AppendLine($"if (discriminator.ValueEquals({CSharpCodeBuilder.Constant(s)})) return {GetLocalSerializerRef(derivedType)}.Unpack(value, resolver);");
-								break;
-							}
-							case int n:
-							{
-								sb.AppendLine($"if (discriminator.ValueEquals({CSharpCodeBuilder.Constant(n)})) return {GetLocalSerializerRef(derivedType)}.Unpack(value, resolver);");
+								sb.AppendLine($"if ({GetDiscriminatorTest(typeDef, discriminator)}) return {GetLocalSerializerRef(derivedType)}.Unpack(value, resolver);");
 								break;
 							}
 							default:
@@ -2549,28 +2577,37 @@ namespace SnowBank.Serialization.Json.CodeGen
 						}
 					}
 
-					sb.AppendLine($"throw {KnownTypeSymbols.JsonBindingExceptionFullName}.CannotDeserializeCustomTypeWithUnknownTypeDiscriminator(value, typeof({typeDef.Type.FullyQualifiedName}), discriminator);");
-					sb.LeaveBlock();
+					if (!typeDef.IsReadableWithoutDiscriminator)
+					{
+						sb.AppendLine($"throw {KnownTypeSymbols.JsonBindingExceptionFullName}.CannotDeserializeCustomTypeWithUnknownTypeDiscriminator(value, typeof({typeDef.Type.FullyQualifiedName}), discriminator);");
+						sb.LeaveBlock();
+						sb.NewLine();
+						return;
+					}
+
+					sb.Comment("a document with a missing or unknown discriminator is read as the base type");
 					sb.NewLine();
-					return;
 				}
 
-				bool hasPolymorphicDefinition = this.PolymorphicMap.TryGetValue(typeDef.Type.Ref, out var polymorphicMetadata);
+				bool hasPolymorphicDefinition = this.PolymorphicMap.TryGetValue(typeDef.Type.Ref, out var polymorphicMetadata) & !typeDef.IsPolymorphicRoot;
 				if (!typeDef.Type.IsSealed)
 				{ // do we have a parent ?
 					if (hasPolymorphicDefinition)
 					{ // defer to the parent type which should have all the derived types under this one
 						//PERF: we _could_ optimize by having a smaller switch with only de types under us?
-						string parentExpr = $"return ({typeDef.Type.FullyQualifiedName}) {GetLocalSerializerRef(polymorphicMetadata.Parent)}.Unpack(value, resolver);";
 						if (typeDef.Type.IsAbstract || polymorphicMetadata.Discriminator is not (string or int))
 						{
-							sb.AppendLine(parentExpr);
+							WriteUnpackWithParent(sb, typeDef, polymorphicMetadata.Parent);
 							sb.LeaveBlock();
 							sb.NewLine();
 							return;
 						}
 						// the parent calls this method for the documents of this type
-						sb.AppendLine($"if (!value[PropertyNames._TypeDiscriminatorProperty_].ValueEquals({(polymorphicMetadata.Discriminator is string s ? CSharpCodeBuilder.Constant(s) : CSharpCodeBuilder.Constant((int) polymorphicMetadata.Discriminator))})) {parentExpr}");
+						sb.AppendLine("var discriminator = value[PropertyNames._TypeDiscriminatorProperty_];");
+						sb.AppendLine($"if (!{GetDiscriminatorTest(polymorphicMetadata.Parent, polymorphicMetadata.Discriminator)})");
+						sb.EnterBlock();
+						WriteUnpackWithParent(sb, typeDef, polymorphicMetadata.Parent);
+						sb.LeaveBlock();
 						sb.NewLine();
 					}
 				}
@@ -3243,21 +3280,32 @@ namespace SnowBank.Serialization.Json.CodeGen
 				// (dispatch BEFORE Enter: the delegate packs THIS object, and its own Pack is what enters it)
 				if (typeDef.IsPolymorphicRoot)
 				{
-					sb.AppendLine("switch(instance)");
-					sb.EnterBlock();
-					foreach (var derivedType in GetPolymorphicDispatchOrder(typeDef))
-					{
-						sb.AppendLine($"case {derivedType.FullyQualifiedName} x: return {GetLocalSerializerRef(derivedType)}.Pack(ref context, x);");
+					var derivedTypes = GetPolymorphicDispatchOrder(typeDef).ToList();
+					if (derivedTypes.Count > 0 || typeDef.Type.IsAbstract)
+					{ // an empty switch is a compiler warning
+						sb.AppendLine("switch(instance)");
+						sb.EnterBlock();
+						foreach (var derivedType in derivedTypes)
+						{
+							sb.AppendLine($"case {derivedType.FullyQualifiedName} x: return {GetLocalSerializerRef(derivedType)}.Pack(ref context, x);");
+						}
+						if (typeDef.Type.IsAbstract) sb.AppendLine($"default: throw {KnownTypeSymbols.JsonSerializationExceptionFullName}.CannotPackDerivedTypeWithUnknownTypeDiscriminator(instance.GetType(), typeof({typeDef.Type.FullyQualifiedName}));");
+						sb.LeaveBlock();
+						sb.NewLine();
 					}
-					sb.AppendLine($"default: throw {KnownTypeSymbols.JsonSerializationExceptionFullName}.CannotPackDerivedTypeWithUnknownTypeDiscriminator(instance.GetType(), typeof({typeDef.Type.FullyQualifiedName}));");
-					sb.LeaveBlock();
+					if (typeDef.Type.IsAbstract)
+					{
+						sb.LeaveBlock("Pack");
+						sb.NewLine();
+						return;
+					}
 
-					sb.LeaveBlock("Pack");
+					// an instance of the base type is packed below, without a discriminator
+					sb.AppendLine($"if (instance.GetType() != typeof({typeDef.Type.FullyQualifiedName})) throw {KnownTypeSymbols.JsonSerializationExceptionFullName}.CannotPackDerivedTypeWithUnknownTypeDiscriminator(instance.GetType(), typeof({typeDef.Type.FullyQualifiedName}));");
 					sb.NewLine();
-					return;
 				}
 
-				bool hasPolymorphicDefinition = this.PolymorphicMap.TryGetValue(typeDef.Type.Ref, out var polymorphicMetadata);
+				bool hasPolymorphicDefinition = this.PolymorphicMap.TryGetValue(typeDef.Type.Ref, out var polymorphicMetadata) & !typeDef.IsPolymorphicRoot;
 
 				if (typeDef.Type.IsAbstract)
 				{ // do we have a parent ?
@@ -3280,7 +3328,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				{ // before Enter, since the converter of the derived type also enters this instance
 					WriteDerivedTypeDispatch(sb, typeDef, polymorphicMetadata.Parent, static (converter) => $"return {converter}.Pack(ref context, x);");
 				}
-				else if (!typeDef.Type.IsSealed)
+				else if (!typeDef.Type.IsSealed && !typeDef.IsPolymorphicRoot)
 				{ // same as above: the instance is entered by the code that packs its runtime type
 					sb.AppendLine($"if (instance.GetType() != typeof({typeDef.Type.FullyQualifiedName}))");
 					sb.EnterBlock();
@@ -3466,21 +3514,32 @@ namespace SnowBank.Serialization.Json.CodeGen
 				// if the type is polymorphic, we have to dispatch to the corresponding serializer
 				if (typeDef.IsPolymorphicRoot)
 				{
-					sb.AppendLine("switch(instance)");
-					sb.EnterBlock();
-					foreach (var derivedType in GetPolymorphicDispatchOrder(typeDef))
-					{
-						sb.AppendLine($"case {derivedType.FullyQualifiedName} x: {GetLocalSerializerRef(derivedType)}.Serialize(writer, x); break;");
+					var derivedTypes = GetPolymorphicDispatchOrder(typeDef).ToList();
+					if (derivedTypes.Count > 0 || typeDef.Type.IsAbstract)
+					{ // an empty switch is a compiler warning
+						sb.AppendLine("switch(instance)");
+						sb.EnterBlock();
+						foreach (var derivedType in derivedTypes)
+						{
+							sb.AppendLine($"case {derivedType.FullyQualifiedName} x: {GetLocalSerializerRef(derivedType)}.Serialize(writer, x); return;");
+						}
+						if (typeDef.Type.IsAbstract) sb.AppendLine($"default: throw {KnownTypeSymbols.JsonSerializationExceptionFullName}.CannotSerializeDerivedTypeWithoutTypeDiscriminator(instance.GetType(), typeof({typeDef.Type.FullyQualifiedName}));");
+						sb.LeaveBlock();
+						sb.NewLine();
 					}
-					sb.AppendLine($"default: throw {KnownTypeSymbols.JsonSerializationExceptionFullName}.CannotSerializeDerivedTypeWithoutTypeDiscriminator(instance.GetType(), typeof({typeDef.Type.FullyQualifiedName}));");
-					sb.LeaveBlock();
+					if (typeDef.Type.IsAbstract)
+					{
+						sb.LeaveBlock("Serialize()");
+						sb.NewLine();
+						return;
+					}
 
-					sb.LeaveBlock("Serialize()");
+					// an instance of the base type is written below, without a discriminator
+					sb.AppendLine($"if (instance.GetType() != typeof({typeDef.Type.FullyQualifiedName})) throw {KnownTypeSymbols.JsonSerializationExceptionFullName}.CannotSerializeDerivedTypeWithoutTypeDiscriminator(instance.GetType(), typeof({typeDef.Type.FullyQualifiedName}));");
 					sb.NewLine();
-					return;
 				}
 
-				bool hasPolymorphicDefinition = this.PolymorphicMap.TryGetValue(typeDef.Type.Ref, out var polymorphicMetadata);
+				bool hasPolymorphicDefinition = this.PolymorphicMap.TryGetValue(typeDef.Type.Ref, out var polymorphicMetadata) & !typeDef.IsPolymorphicRoot;
 
 				if (typeDef.Type.IsAbstract)
 				{ // do we have a parent ?
@@ -3505,7 +3564,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				}
 
 				// if the type is not sealed, we may have a derived type, we must defer serialization to this type!
-				if (!typeDef.Type.IsSealed)
+				if (!typeDef.Type.IsSealed && !typeDef.IsPolymorphicRoot)
 				{
 					sb.AppendLine($"if (instance.GetType() != typeof({typeDef.Type.FullyQualifiedName}))");
 					sb.EnterBlock();

@@ -112,6 +112,10 @@ namespace SnowBank.Serialization.Json.CodeGen
 		/// <summary>Indicates if this is the top-most base type for a tree of derived types</summary>
 		public required bool IsPolymorphicRoot { get; init; }
 
+		/// <summary>Indicates if a document with a missing or unknown discriminator is read as an instance of this polymorphic type</summary>
+		/// <remarks>Same rule as the runtime serializer: the type is not abstract, and it has a constructor without parameters.</remarks>
+		public bool IsReadableWithoutDiscriminator { get; init; }
+
 		/// <summary>The generated converter writes this type by calling its own <c>IJsonSerializable.JsonSerialize</c>, instead of walking its members</summary>
 		/// <remarks>The three facets are resolved independently: a type implementing only one of the interfaces keeps a generated body for the other two.</remarks>
 		public bool DefersSerialize { get; init; }
@@ -205,6 +209,10 @@ namespace SnowBank.Serialization.Json.CodeGen
 			if (this.IsPolymorphicRoot)
 			{
 				sb.Append(indent).AppendLine("IsPolymorphicRoot = true");
+			}
+			if (this.IsReadableWithoutDiscriminator)
+			{
+				sb.Append(indent).AppendLine("IsReadableWithoutDiscriminator = true");
 			}
 
 			if (!string.IsNullOrEmpty(this.TypeDiscriminatorPropertyName))
