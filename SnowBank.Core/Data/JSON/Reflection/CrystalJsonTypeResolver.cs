@@ -2887,7 +2887,7 @@ namespace SnowBank.Data.Json
 			return false;
 		}
 
-		private static List<KeyValuePair<Type, object?>> GetJsonDerivedTypesByName(Type parent)
+		private static List<KeyValuePair<Type, object?>> GetJsonDerivedTypes(Type parent)
 		{
 			var res = new List<KeyValuePair<Type, object?>>();
 			foreach (var attr in parent.GetCustomAttributes(inherit: false))
@@ -2907,6 +2907,104 @@ namespace SnowBank.Data.Json
 
 		/// <summary>Tests if a type is under the <c>System</c> namespace</summary>
 		private static bool IsSystemNamespace(Type type) => type.Namespace is { } ns && (ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal));
+
+		/// <summary>Returns the types whose <c>[JsonDerivedType]</c> list can have a type: its base classes (the highest first), its interfaces (sorted by name), then the type itself</summary>
+		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
+		private static List<Type> GetListingTypes(Type type)
+		{
+			var res = new List<Type>();
+			for (var current = type.BaseType; current is not null && current != typeof(object); current = current.BaseType)
+			{
+				res.Insert(0, current);
+			}
+			// note: the order of GetInterfaces() is not specified, and the generated code must select the same interface
+			res.AddRange(type.GetInterfaces().Where(static t => !IsSystemNamespace(t)).OrderBy(static t => GetSortName(t), StringComparer.Ordinal));
+			res.Add(type);
+			return res;
+
+			static string GetSortName(Type t) => t.DeclaringType is { } parent ? $"{GetSortName(parent)}+{t.Name}" : $"{t.Namespace}.{t.Name}";
+		}
+
+		/// <summary>Returns the discriminator to write for a type, when no type of the hierarchy has <c>[JsonPolymorphic]</c></summary>
+		/// <param name="type">Type to write</param>
+		/// <param name="parent">Receives the base type or interface that lists <paramref name="type"/>, or <see langword="null"/></param>
+		/// <returns>Discriminator from the first list that has the type, or <see langword="null"/> if the type is abstract or missing from all the lists</returns>
+		/// <remarks>System.Text.Json uses the list of the declared type, which is not known here.</remarks>
+		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
+		private static JsonValue? GetListedDiscriminator(Type type, out Type? parent)
+		{
+			parent = null;
+			if (type.IsAbstract) return null;
+
+			foreach (var candidate in GetListingTypes(type))
+			{
+				var list = GetJsonDerivedTypes(candidate);
+				foreach (var (derived, value) in list)
+				{
+					if (derived != type || value is null) continue;
+
+					var literal = JsonValue.FromValue(value);
+					if (candidate != type)
+					{
+						parent = candidate;
+						return literal;
+					}
+					// a type can list itself, unless this discriminator selects another type on read
+					return list.Any(t => t.Key != type && t.Value is not null && JsonValueComparer.Default.Equals(JsonValue.FromValue(t.Value), literal)) ? null : literal;
+				}
+			}
+			return null;
+		}
+
+		/// <summary>Returns the discriminators that select a type, or a type that derives from it, when no type of the hierarchy has <c>[JsonPolymorphic]</c></summary>
+		/// <returns>Map of the discriminators, or <see langword="null"/> if no list applies.</returns>
+		/// <remarks>
+		/// <para>The list of the type itself comes first, then the lists of its interfaces and base classes.</para>
+		/// <para>A derived type can be written with the discriminator from another list than the one of the declared type, so this discriminator selects it too.</para>
+		/// </remarks>
+		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
+		private static Dictionary<JsonValue, Type>? GetListedDerivedTypes(Type type)
+		{
+			Dictionary<JsonValue, Type>? map = null;
+			var pending = new Queue<Type>();
+
+			var candidates = GetListingTypes(type);
+			for (int i = candidates.Count - 1; i >= 0; i--)
+			{
+				AddList(candidates[i]);
+			}
+
+			var visited = new HashSet<Type> { type };
+			while (pending.Count > 0)
+			{
+				var derived = pending.Dequeue();
+				if (!visited.Add(derived)) continue;
+#if !NETSTANDARD2_0
+				if (TryFindJsonPolymorphicAttribute(derived, out _, out _)) continue;
+#else
+				if (TryFindJsonPolymorphicAttributeByName(derived, out _, out _)) continue;
+#endif
+				if (GetListedDiscriminator(derived, out _) is { } discriminator) Add(discriminator, derived);
+				AddList(derived);
+			}
+			return map;
+
+			void AddList(Type candidate)
+			{
+				foreach (var (derived, value) in GetJsonDerivedTypes(candidate))
+				{
+					if (value is null || !type.IsAssignableFrom(derived)) continue;
+					Add(JsonValue.FromValue(value), derived);
+					pending.Enqueue(derived);
+				}
+			}
+
+			void Add(JsonValue discriminator, Type derived)
+			{
+				map ??= new(JsonValueComparer.Default);
+				if (!map.ContainsKey(discriminator)) map[discriminator] = derived;
+			}
+		}
 
 		/// <summary>Extracts the type definition via reflection, and generate a list of compiled binders</summary>
 		/// <param name="type">Class, struct, interface. Primitive type are not supported</param>
@@ -2937,11 +3035,7 @@ namespace SnowBank.Data.Json
 			HashSet<Type>? intermediates = null;
 			var derivedTypes = !isPolymorphic ? null : GetPolymorphicDerivedTypes(
 				parent!,
-#if !NETSTANDARD2_0
 				GetJsonDerivedTypes(parent!),
-#else
-				GetJsonDerivedTypesByName(parent!),
-#endif
 				GetInferClosedTypePolymorphism(parent!),
 				out intermediates
 			);
@@ -2997,18 +3091,27 @@ namespace SnowBank.Data.Json
 						}
 
 						// a nested closed class of an inferred hierarchy has no discriminator of its own, because it is abstract.
-						// A document read with this type as the declared type carries the discriminator of one of its derived types:
-						// the map holds those only, so that the discriminator of a sibling type is rejected like an unknown one.
-						derivedTypeMap = new(JsonValueComparer.Default);
-						foreach (var t in derivedTypes)
+					}
+
+					// the discriminator of a derived type selects it when this type is the declared type, and the one of a sibling type is ignored
+					derivedTypeMap = new(JsonValueComparer.Default);
+					foreach (var t in derivedTypes)
+					{
+						if (t.Value != null && type.IsAssignableFrom(t.Key))
 						{
-							if (t.Value != null && type.IsAssignableFrom(t.Key))
-							{
-								derivedTypeMap[JsonValue.FromValue(t.Value)] = t.Key;
-							}
+							derivedTypeMap[JsonValue.FromValue(t.Value)] = t.Key;
 						}
 					}
 					baseType = parent;
+				}
+			}
+			else if (!isPolymorphic)
+			{ // [JsonDerivedType] also applies without [JsonPolymorphic]
+				derivedTypeMap = GetListedDerivedTypes(type);
+				if (derivedTypeMap is not null)
+				{
+					typeDiscriminatorProperty = new("$type");
+					typeDiscriminatorValue = GetListedDiscriminator(type, out baseType);
 				}
 			}
 
@@ -3019,7 +3122,7 @@ namespace SnowBank.Data.Json
 			var customConverter = FindCustomJsonConverter(type, type);
 			if (customConverter != null)
 			{
-				return new CrystalJsonTypeDefinition(type, CrystalJsonTypeFlags.None, TypeConverterBinder, null, members, null, baseType, typeDiscriminatorProperty, typeDiscriminatorValue, derivedTypeMap)
+				return new CrystalJsonTypeDefinition(type, CrystalJsonTypeFlags.None, TypeConverterBinder, null, members, null, baseType, typeDiscriminatorProperty, typeDiscriminatorValue, isPolymorphic ? derivedTypeMap : null)
 				{
 					CustomConverter = customConverter,
 				};
@@ -3030,6 +3133,7 @@ namespace SnowBank.Data.Json
 
 			// look for any custom binders
 			var binder = FindCustomBinder(type, out var generator, members);
+			if (binder != null && !isPolymorphic) derivedTypeMap = null; // without [JsonPolymorphic], the method that reads the type also selects the derived type
 			Func<JsonObject, ICrystalJsonTypeResolver, object>? constructorBinder = null;
 
 			// classified once, here, so that the binder pays a single flag test per value instead of this scan

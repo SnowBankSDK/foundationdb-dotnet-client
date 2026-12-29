@@ -115,9 +115,9 @@ namespace SnowBank.Serialization.Json.CodeGen
 		/// <summary>The type carries a <c>[JsonPolymorphic]</c> attribute</summary>
 		public bool HasPolymorphicAttribute { get; init; }
 
-		/// <summary>Indicates if a document with a missing or unknown discriminator is read as an instance of this polymorphic type</summary>
-		/// <remarks>Same rule as the runtime serializer: the type is not abstract, and it has a constructor without parameters.</remarks>
-		public bool IsReadableWithoutDiscriminator { get; init; }
+		/// <summary>Discriminator of a type whose list has no other type than itself, without <c>[JsonPolymorphic]</c></summary>
+		/// <remarks>It applies if no base type lists this type. Such a type is not a polymorphic root.</remarks>
+		public object? SelfDiscriminator { get; init; }
 
 		/// <summary>The generated converter writes this type by calling its own <c>IJsonSerializable.JsonSerialize</c>, instead of walking its members</summary>
 		/// <remarks>The three facets are resolved independently: a type implementing only one of the interfaces keeps a generated body for the other two.</remarks>
@@ -213,9 +213,9 @@ namespace SnowBank.Serialization.Json.CodeGen
 			{
 				sb.Append(indent).AppendLine("IsPolymorphicRoot = true");
 			}
-			if (this.IsReadableWithoutDiscriminator)
+			if (this.SelfDiscriminator is not null)
 			{
-				sb.Append(indent).AppendLine("IsReadableWithoutDiscriminator = true");
+				sb.Append(indent).AppendLine($"SelfDiscriminator = {this.SelfDiscriminator}");
 			}
 
 			if (!string.IsNullOrEmpty(this.TypeDiscriminatorPropertyName))

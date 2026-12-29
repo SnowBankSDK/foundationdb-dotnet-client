@@ -231,6 +231,193 @@ namespace SnowBank.Data.Json.Tests
 
 	public sealed class SelfLastChild : SelfLast;
 
+	public sealed class SelfDogHolder
+	{
+		public SelfDog? Dog { get; set; }
+	}
+
+	/// <summary>Type that lists its derived types, without <c>[JsonPolymorphic]</c></summary>
+	[STJ.JsonDerivedType(typeof(ListedDog), "dog")]
+	[STJ.JsonDerivedType(typeof(ListedPuppy), "puppy")]
+	public class ListedAnimal
+	{
+		public string? Name { get; set; }
+	}
+
+	public class ListedDog : ListedAnimal
+	{
+		public int BarkLevel { get; set; }
+	}
+
+	public sealed class ListedPuppy : ListedDog
+	{
+		public int Weeks { get; set; }
+	}
+
+	/// <summary>Derived type that is missing from the list</summary>
+	public sealed class ListedBird : ListedAnimal
+	{
+		public int Wings { get; set; }
+	}
+
+	[STJ.JsonDerivedType(typeof(ListedCircle), 1)]
+	public abstract class ListedShape
+	{
+		public string? Name { get; set; }
+	}
+
+	public sealed class ListedCircle : ListedShape
+	{
+		public int Radius { get; set; }
+	}
+
+	[STJ.JsonDerivedType(typeof(ListedUser), "user")]
+	public interface IListedOwner
+	{
+		string? Name { get; }
+	}
+
+	public sealed class ListedUser : IListedOwner
+	{
+		public string? Name { get; set; }
+	}
+
+	/// <summary>Types with one list per level, where the first list has all the derived types</summary>
+	[STJ.JsonDerivedType(typeof(ListedMid), "mid")]
+	[STJ.JsonDerivedType(typeof(ListedLeaf), "leaf")]
+	public class ListedTop
+	{
+		public int A { get; set; }
+	}
+
+	[STJ.JsonDerivedType(typeof(ListedLeaf), "leaf")]
+	public class ListedMid : ListedTop;
+
+	public sealed class ListedLeaf : ListedMid;
+
+	/// <summary>Type that lists its derived type, and that is created with the parameters of its constructor</summary>
+	[STJ.JsonDerivedType(typeof(ListedNote), "note")]
+	public record ListedMessage(string Text);
+
+	public sealed record ListedNote(string Text, string Author) : ListedMessage(Text);
+
+	/// <summary>Type that is listed by its base class and by its interfaces, with other values</summary>
+	[STJ.JsonDerivedType(typeof(PathDog), "dog-base")]
+	public class PathAnimal
+	{
+		public string? Name { get; set; }
+	}
+
+	[STJ.JsonDerivedType(typeof(PathDog), "dog-pet")]
+	[STJ.JsonDerivedType(typeof(PathToy), "toy-pet")]
+	public interface IPathPet
+	{
+		string? Name { get; }
+	}
+
+	[STJ.JsonDerivedType(typeof(PathToy), "toy-item")]
+	public interface IPathItem
+	{
+		string? Name { get; }
+	}
+
+	public sealed class PathDog : PathAnimal, IPathPet
+	{
+		public int BarkLevel { get; set; }
+	}
+
+	public sealed class PathToy : IPathPet, IPathItem
+	{
+		public string? Name { get; set; }
+
+		public int Price { get; set; }
+	}
+
+	/// <summary>The type at the top does not list the type at the bottom</summary>
+	[STJ.JsonDerivedType(typeof(PathMid), "mid")]
+	public class PathTop
+	{
+		public int Top { get; set; }
+	}
+
+	[STJ.JsonDerivedType(typeof(PathLow), "low")]
+	public class PathMid : PathTop;
+
+	public sealed class PathLow : PathMid
+	{
+		public int Low { get; set; }
+	}
+
+	/// <summary>Two levels list the same type, which also lists itself</summary>
+	[STJ.JsonDerivedType(typeof(TwiceMid), "mid")]
+	[STJ.JsonDerivedType(typeof(TwiceLeaf), "leaf-top")]
+	public class TwiceTop
+	{
+		public int Top { get; set; }
+	}
+
+	[STJ.JsonDerivedType(typeof(TwiceLeaf), "leaf-mid")]
+	public class TwiceMid : TwiceTop;
+
+	[STJ.JsonDerivedType(typeof(TwiceLeaf), "leaf-own")]
+	public sealed class TwiceLeaf : TwiceMid
+	{
+		public int Leaf { get; set; }
+	}
+
+	/// <summary>The type in the middle is missing from the list, and is the declared type</summary>
+	[STJ.JsonDerivedType(typeof(SkipLeaf), "leaf")]
+	public class SkipTop
+	{
+		public int Top { get; set; }
+	}
+
+	public class SkipMid : SkipTop;
+
+	public sealed class SkipLeaf : SkipMid
+	{
+		public int Leaf { get; set; }
+	}
+
+	/// <summary>Type that reads its own documents, and selects the derived type</summary>
+	[STJ.JsonDerivedType(typeof(HookDog), "dog")]
+#pragma warning disable CJSON0025 // the type only customizes the read
+	public class HookAnimal : IJsonDeserializable<HookAnimal>
+#pragma warning restore CJSON0025
+	{
+		public string? Name { get; set; }
+
+		public string? Via { get; set; }
+
+		public static HookAnimal JsonDeserialize(JsonValue value, ICrystalJsonTypeResolver? resolver = null)
+		{
+			var animal = value["$type"].ToStringOrDefault() == "dog" ? new HookDog { BarkLevel = value.Get<int>("BarkLevel", 0) } : new HookAnimal();
+			animal.Name = value.Get<string?>("Name", null);
+			animal.Via = "hook";
+			return animal;
+		}
+	}
+
+	public sealed class HookDog : HookAnimal
+	{
+		public int BarkLevel { get; set; }
+	}
+
+	public sealed class ListedHolder
+	{
+		public ListedAnimal? One { get; set; }
+
+		public List<ListedAnimal>? Many { get; set; }
+
+		public Dictionary<string, ListedAnimal>? ByName { get; set; }
+
+		public List<List<ListedAnimal>>? Nested { get; set; }
+
+		public ListedShape? Shape { get; set; }
+
+		public IListedOwner? Owner { get; set; }
+	}
+
 #if NET11_0_OR_GREATER
 
 	[STJ.JsonPolymorphic]
@@ -291,6 +478,19 @@ namespace SnowBank.Data.Json.Tests
 	[CrystalSerializable(typeof(SelfFirst))]
 	[CrystalSerializable(typeof(SelfLast))]
 	[CrystalSerializable(typeof(SelfTwice))]
+	[CrystalSerializable(typeof(ListedHolder))]
+	[CrystalSerializable(typeof(ListedTop))]
+	[CrystalSerializable(typeof(ListedMessage))]
+	[CrystalSerializable(typeof(PathAnimal))]
+	[CrystalSerializable(typeof(IPathItem))]
+	[CrystalSerializable(typeof(IPathPet))]
+	[CrystalSerializable(typeof(PathTop))]
+	[CrystalSerializable(typeof(TwiceMid))]
+	[CrystalSerializable(typeof(TwiceTop))]
+	[CrystalSerializable(typeof(SkipTop))]
+	[CrystalSerializable(typeof(SkipMid))]
+	[CrystalSerializable(typeof(HookAnimal))]
+	[CrystalSerializable(typeof(SelfDogHolder))]
 #if NET11_0_OR_GREATER
 	[CrystalSerializable(typeof(SelfUnion))]
 	[CrystalSerializable(typeof(SelfUnionHolder))]
@@ -414,8 +614,8 @@ namespace SnowBank.Data.Json.Tests
 				VerifySameAsSystemTextJson(new SelfAbsent { Name = "Foo" }, SelfListedConverters.SelfAbsent.Default, """{ "Name": "Foo" }""");
 				VerifySameAsSystemTextJson<SelfAbsent>(new SelfPresent { Name = "Foo" }, SelfListedConverters.SelfAbsent.Default, """{ "$type": "present", "Name": "Foo" }""");
 
-				// the list only applies with [JsonPolymorphic]
-				VerifyWrite(new SelfAlone { Name = "Foo" }, SelfListedConverters.SelfAlone.Default, """{ "Name": "Foo" }""");
+				// the list also applies without [JsonPolymorphic]
+				VerifySameAsSystemTextJson(new SelfAlone { Name = "Foo" }, SelfListedConverters.SelfAlone.Default, """{ "$type": "alone", "Name": "Foo" }""");
 			}
 		}
 
@@ -527,7 +727,7 @@ namespace SnowBank.Data.Json.Tests
 				{
 					var json = $$"""{ {{discriminator}}"Name": "Foo" }""";
 					VerifyRead(SelfListedConverters.SelfOnly.Default, json, """SelfOnly { "$type": "only", "Name": "Foo" }""");
-					VerifyRead(SelfListedConverters.SelfAlone.Default, json, """SelfAlone { "Name": "Foo" }""");
+					VerifyRead(SelfListedConverters.SelfAlone.Default, json, """SelfAlone { "$type": "alone", "Name": "Foo" }""");
 				}
 			}
 		}
@@ -607,9 +807,235 @@ namespace SnowBank.Data.Json.Tests
 				Assert.That(CrystalJson.Deserialize<SelfTop>(MID), Is.TypeOf<SelfMid>().With.Property("T").EqualTo(1).And.Property("M").EqualTo(2));
 				Assert.That(SelfListedConverters.SelfTop.Deserialize(MID), Is.TypeOf<SelfMid>().With.Property("T").EqualTo(1).And.Property("M").EqualTo(2));
 
-				// no list applies without [JsonPolymorphic]
-				VerifyWrite<SelfPlainTop>(new SelfPlainMid { A = 1 }, SelfListedConverters.SelfPlainTop.Default, """{ "A": 1 }""");
-				VerifyWrite(new SelfPlainMid { A = 1 }, SelfListedConverters.SelfPlainMid.Default, """{ "A": 1 }""");
+				// same rule without [JsonPolymorphic] on the base type
+				VerifySameAsSystemTextJson<SelfPlainTop>(new SelfPlainMid { A = 1 }, SelfListedConverters.SelfPlainTop.Default, """{ "$type": "mid", "A": 1 }""");
+				VerifyWrite(new SelfPlainMid { A = 1 }, SelfListedConverters.SelfPlainMid.Default, """{ "$type": "mid", "A": 1 }""");
+			}
+		}
+
+		[TestCase("")]
+		[TestCase("\"$type\": null, ")]
+		[TestCase("\"$type\": \"nope\", ")]
+		[TestCase("\"$type\": \"animal\", ")]
+		[TestCase("\"$type\": \"hound\", ")]
+		[TestCase("\"$type\": \"dog\", ")]
+		public void Test_A_Derived_Type_Is_Read_When_It_Is_The_Declared_Type(string discriminator)
+		{
+			// the discriminator of the document cannot select a base type or a sibling type
+			var json = $$"""{ {{discriminator}}"BarkLevel": 3 }""";
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(System.Text.Json.JsonSerializer.Deserialize<SelfDog>(json)!.BarkLevel, Is.EqualTo(3));
+				VerifyRead(SelfListedConverters.SelfDog.Default, json, """SelfDog { "$type": "dog", "BarkLevel": 3 }""");
+				VerifyRead(SelfListedConverters.SelfDogHolder.Default, $$"""{ "Dog": {{json}} }""", """SelfDogHolder { "Dog": { "$type": "dog", "BarkLevel": 3 } }""");
+				VerifyRead(SelfListedConverters.ListedDog.Default, json, """ListedDog { "$type": "dog", "BarkLevel": 3 }""");
+			}
+		}
+
+		[Test]
+		public void Test_A_List_Of_Derived_Types_Applies_Without_JsonPolymorphic()
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				var rex = new ListedDog { Name = "Rex", BarkLevel = 7 };
+				var max = new ListedPuppy { Name = "Max", BarkLevel = 1, Weeks = 9 };
+				var foo = new ListedAnimal { Name = "Foo" };
+				const string REX = """{ "$type": "dog", "Name": "Rex", "BarkLevel": 7 }""";
+				const string MAX = """{ "$type": "puppy", "Name": "Max", "BarkLevel": 1, "Weeks": 9 }""";
+				const string FOO = """{ "Name": "Foo" }""";
+				VerifySameAsSystemTextJson<ListedAnimal>(rex, SelfListedConverters.ListedAnimal.Default, REX);
+				VerifySameAsSystemTextJson<ListedAnimal>(max, SelfListedConverters.ListedAnimal.Default, MAX);
+				VerifySameAsSystemTextJson(foo, SelfListedConverters.ListedAnimal.Default, FOO);
+				VerifySameAsSystemTextJson<ListedShape>(new ListedCircle { Name = "Foo", Radius = 3 }, SelfListedConverters.ListedShape.Default, """{ "$type": 1, "Name": "Foo", "Radius": 3 }""");
+				VerifySameAsSystemTextJson<IListedOwner>(new ListedUser { Name = "Foo" }, SelfListedConverters.IListedOwner.Default, """{ "$type": "user", "Name": "Foo" }""");
+
+				// a derived type can also be the declared type
+				VerifyWrite(rex, SelfListedConverters.ListedDog.Default, REX);
+				VerifyWrite<ListedDog>(max, SelfListedConverters.ListedDog.Default, MAX);
+
+				var holder = new ListedHolder { One = rex, Many = [ foo, rex, max ], ByName = new() { ["a"] = max }, Nested = [ [ rex ] ], Shape = new ListedCircle { Radius = 3 }, Owner = new ListedUser { Name = "Foo" } };
+				VerifySameAsSystemTextJson(holder, SelfListedConverters.ListedHolder.Default, $$"""{ "One": {{REX}}, "Many": [ {{FOO}}, {{REX}}, {{MAX}} ], "ByName": { "a": {{MAX}} }, "Nested": [ [ {{REX}} ] ], "Shape": { "$type": 1, "Radius": 3 }, "Owner": { "$type": "user", "Name": "Foo" } }""");
+			}
+		}
+
+		[Test]
+		public void Test_A_List_Of_Derived_Types_Is_Read_Without_JsonPolymorphic()
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				const string REX = """{ "$type": "dog", "BarkLevel": 7, "Name": "Rex" }""";
+				const string MAX = """{ "$type": "puppy", "Weeks": 9, "BarkLevel": 1, "Name": "Max" }""";
+				VerifyRead(SelfListedConverters.ListedAnimal.Default, REX, $"ListedDog {REX}");
+				VerifyRead(SelfListedConverters.ListedAnimal.Default, MAX, $"ListedPuppy {MAX}");
+				VerifyRead(SelfListedConverters.ListedDog.Default, REX, $"ListedDog {REX}");
+				VerifyRead(SelfListedConverters.ListedDog.Default, MAX, $"ListedPuppy {MAX}");
+				VerifyRead(SelfListedConverters.ListedPuppy.Default, MAX, $"ListedPuppy {MAX}");
+
+				// documents that were written before the list was applied
+				VerifyRead(SelfListedConverters.ListedAnimal.Default, """{ "Name": "Rex", "BarkLevel": 7 }""", """ListedAnimal { "Name": "Rex" }""");
+				VerifyRead(SelfListedConverters.ListedAnimal.Default, """{ "$type": "nope", "Name": "Rex" }""", """ListedAnimal { "Name": "Rex" }""");
+				VerifyRead(SelfListedConverters.ListedDog.Default, """{ "Name": "Rex", "BarkLevel": 7 }""", $"ListedDog {REX}");
+
+				VerifyRead(SelfListedConverters.ListedShape.Default, """{ "$type": 1, "Radius": 3 }""", """ListedCircle { "$type": 1, "Radius": 3 }""");
+				VerifyRead(SelfListedConverters.IListedOwner.Default, """{ "$type": "user", "Name": "Foo" }""", """ListedUser { "$type": "user", "Name": "Foo" }""");
+				foreach (var discriminator in new[] { "", "\"$type\": \"nope\", " })
+				{
+					VerifyRead(SelfListedConverters.ListedShape.Default, $$"""{ {{discriminator}}"Name": "Foo" }""", "throws JsonBindingException");
+					VerifyRead(SelfListedConverters.IListedOwner.Default, $$"""{ {{discriminator}}"Name": "Foo" }""", "throws JsonBindingException");
+				}
+
+				const string HOLDER = """{ "One": { "$type": "dog" }, "Many": [ { }, { "$type": "puppy" } ], "ByName": { "a": { "$type": "dog" } }, "Nested": [ [ { "$type": "dog" } ] ], "Shape": { "$type": 1 }, "Owner": { "$type": "user" } }""";
+				foreach (var holder in new[] { CrystalJson.Deserialize<ListedHolder>(HOLDER), SelfListedConverters.ListedHolder.Deserialize(HOLDER), SelfListedConverters.ListedHolder.Unpack(JsonValue.Parse(HOLDER)) })
+				{
+					Assert.That(holder.One, Is.TypeOf<ListedDog>());
+					Assert.That(holder.Many![0], Is.TypeOf<ListedAnimal>());
+					Assert.That(holder.Many![1], Is.TypeOf<ListedPuppy>());
+					Assert.That(holder.ByName!["a"], Is.TypeOf<ListedDog>());
+					Assert.That(holder.Nested![0][0], Is.TypeOf<ListedDog>());
+					Assert.That(holder.Shape, Is.TypeOf<ListedCircle>());
+					Assert.That(holder.Owner, Is.TypeOf<ListedUser>());
+				}
+			}
+		}
+
+		[Test]
+		public void Test_Each_Level_Can_Have_Its_List_Without_JsonPolymorphic()
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				const string MID = """{ "$type": "mid", "A": 1 }""";
+				const string LEAF = """{ "$type": "leaf", "A": 1 }""";
+				VerifySameAsSystemTextJson<ListedTop>(new ListedMid { A = 1 }, SelfListedConverters.ListedTop.Default, MID);
+				VerifySameAsSystemTextJson<ListedTop>(new ListedLeaf { A = 1 }, SelfListedConverters.ListedTop.Default, LEAF);
+				VerifySameAsSystemTextJson<ListedMid>(new ListedLeaf { A = 1 }, SelfListedConverters.ListedMid.Default, LEAF);
+				VerifyWrite(new ListedMid { A = 1 }, SelfListedConverters.ListedMid.Default, MID);
+				VerifyRead(SelfListedConverters.ListedTop.Default, MID, $"ListedMid {MID}");
+				VerifyRead(SelfListedConverters.ListedTop.Default, LEAF, $"ListedLeaf {LEAF}");
+				VerifyRead(SelfListedConverters.ListedMid.Default, MID, $"ListedMid {MID}");
+				VerifyRead(SelfListedConverters.ListedMid.Default, LEAF, $"ListedLeaf {LEAF}");
+
+				// the last level is only in the list of the second one
+				const string LAST = """{ "$type": "l2", "A": 1 }""";
+				VerifySameAsSystemTextJson<SelfPlainMid>(new SelfPlainLeaf { A = 1 }, SelfListedConverters.SelfPlainMid.Default, LAST);
+				VerifyRead(SelfListedConverters.SelfPlainMid.Default, LAST, $"SelfPlainLeaf {LAST}");
+				VerifyRead(SelfListedConverters.SelfPlainMid.Default, """{ "$type": "m2", "A": 1 }""", """SelfPlainMid { "$type": "mid", "A": 1 }""");
+			}
+		}
+
+		[Test]
+		public void Test_A_Type_That_Is_Listed_By_Several_Types_Is_Read_From_Each_Of_Them()
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				// the base class comes first, then the interfaces in alphabetical order
+				const string DOG = """{ "$type": "dog-base", "BarkLevel": 3, "Name": "Rex" }""";
+				var dog = new PathDog { Name = "Rex", BarkLevel = 3 };
+				VerifyWrite<PathAnimal>(dog, SelfListedConverters.PathAnimal.Default, DOG);
+				VerifyWrite<IPathPet>(dog, SelfListedConverters.IPathPet.Default, DOG);
+
+				const string TOY = """{ "$type": "toy-item", "Name": "Ball", "Price": 7 }""";
+				var toy = new PathToy { Name = "Ball", Price = 7 };
+				VerifyWrite<IPathPet>(toy, SelfListedConverters.IPathPet.Default, TOY);
+				VerifyWrite<IPathItem>(toy, SelfListedConverters.IPathItem.Default, TOY);
+
+				// each declared type reads its own discriminators, and the one that is written
+				VerifyRead(SelfListedConverters.PathAnimal.Default, DOG, "PathDog " + DOG);
+				VerifyRead(SelfListedConverters.IPathPet.Default, DOG, "PathDog " + DOG);
+				VerifyRead(SelfListedConverters.IPathPet.Default, DOG.Replace("dog-base", "dog-pet"), "PathDog " + DOG);
+				VerifyRead(SelfListedConverters.IPathItem.Default, TOY, "PathToy " + TOY);
+				VerifyRead(SelfListedConverters.IPathPet.Default, TOY, "PathToy " + TOY);
+				VerifyRead(SelfListedConverters.IPathPet.Default, TOY.Replace("toy-item", "toy-pet"), "PathToy " + TOY);
+			}
+		}
+
+		[Test]
+		public void Test_The_Highest_Base_Class_That_Lists_A_Type_Gives_Its_Discriminator()
+		{
+			const string LEAF = """{ "$type": "leaf-top", "Leaf": 1, "Top": 2 }""";
+			var leaf = new TwiceLeaf { Leaf = 1, Top = 2 };
+			using (Assert.EnterMultipleScope())
+			{
+				VerifyWrite<TwiceTop>(leaf, SelfListedConverters.TwiceTop.Default, LEAF);
+				VerifyWrite<TwiceMid>(leaf, SelfListedConverters.TwiceMid.Default, LEAF);
+				VerifyWrite(leaf, SelfListedConverters.TwiceLeaf.Default, LEAF);
+				foreach (var value in new[] { "leaf-top", "leaf-mid", "leaf-own" })
+				{
+					VerifyRead(SelfListedConverters.TwiceTop.Default, LEAF.Replace("leaf-top", value), "TwiceLeaf " + LEAF);
+					VerifyRead(SelfListedConverters.TwiceMid.Default, LEAF.Replace("leaf-top", value), "TwiceLeaf " + LEAF);
+					VerifyRead(SelfListedConverters.TwiceLeaf.Default, LEAF.Replace("leaf-top", value), "TwiceLeaf " + LEAF);
+				}
+			}
+		}
+
+		[Test]
+		public void Test_A_Derived_Type_Is_Read_When_The_Declared_Type_Does_Not_List_It()
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				const string LOW = """{ "$type": "low", "Low": 1, "Top": 2 }""";
+				VerifyWrite<PathTop>(new PathLow { Low = 1, Top = 2 }, SelfListedConverters.PathTop.Default, LOW);
+				VerifyRead(SelfListedConverters.PathTop.Default, LOW, "PathLow " + LOW);
+				VerifyRead(SelfListedConverters.PathMid.Default, LOW, "PathLow " + LOW);
+
+				const string LEAF = """{ "$type": "leaf", "Leaf": 1, "Top": 2 }""";
+				VerifyWrite<SkipMid>(new SkipLeaf { Leaf = 1, Top = 2 }, SelfListedConverters.SkipMid.Default, LEAF);
+				VerifyRead(SelfListedConverters.SkipTop.Default, LEAF, "SkipLeaf " + LEAF);
+				VerifyRead(SelfListedConverters.SkipMid.Default, LEAF, "SkipLeaf " + LEAF);
+			}
+		}
+
+		[Test]
+		public void Test_A_Type_That_Reads_Its_Own_Documents_Selects_The_Derived_Type()
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var json in new[] { """{ "$type": "dog", "Name": "Rex", "BarkLevel": 3 }""", """{ "Name": "Rex" }""" })
+				{
+					bool isDog = json.Contains("dog");
+					foreach (var animal in new[] { CrystalJson.Deserialize<HookAnimal>(json), SelfListedConverters.HookAnimal.Default.Unpack(JsonValue.Parse(json), null), CrystalJson.Deserialize<HookAnimal>(json, null, SelfListedConverters.GetResolver()) })
+					{
+						Assert.That(animal.GetType(), Is.EqualTo(isDog ? typeof(HookDog) : typeof(HookAnimal)), json);
+						Assert.That(animal.Name, Is.EqualTo("Rex"));
+						Assert.That(animal.Via, Is.EqualTo("hook"));
+						if (animal is HookDog dog) Assert.That(dog.BarkLevel, Is.EqualTo(3));
+					}
+				}
+			}
+		}
+
+		[Test]
+		public void Test_The_Definitions_Of_Listed_Types_Are_The_Same_In_Both_Serializers()
+		{
+			var resolver = SelfListedConverters.GetResolver();
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var type in new[] { typeof(SelfAnimal), typeof(SelfDog), typeof(SelfAlone), typeof(SelfPlainTop), typeof(SelfPlainMid), typeof(SelfPlainLeaf), typeof(ListedAnimal), typeof(ListedDog), typeof(ListedPuppy), typeof(ListedShape), typeof(ListedCircle), typeof(IListedOwner), typeof(ListedUser), typeof(ListedTop), typeof(ListedMid), typeof(ListedLeaf), typeof(ListedMessage), typeof(ListedNote), typeof(PathAnimal), typeof(PathDog), typeof(PathToy), typeof(IPathPet), typeof(IPathItem), typeof(PathTop), typeof(PathMid), typeof(PathLow), typeof(TwiceTop), typeof(TwiceMid), typeof(TwiceLeaf), typeof(SkipTop), typeof(SkipMid), typeof(SkipLeaf), typeof(HookAnimal), typeof(ListedHolder) })
+				{
+					Assert.That(resolver.TryResolveTypeDefinition(type, out var generated), Is.True, type.Name);
+					Assert.That(CrystalJson.DefaultResolver.TryResolveTypeDefinition(type, out var reflected), Is.True, type.Name);
+					Assert.That(generated!.TypeDiscriminatorProperty?.Value, Is.EqualTo(reflected!.TypeDiscriminatorProperty?.Value), type.Name);
+					Assert.That(generated.TypeDiscriminatorValue, Is.EqualTo(reflected.TypeDiscriminatorValue), type.Name);
+					Assert.That(DescribeMap(generated), Is.EqualTo(DescribeMap(reflected)), type.Name);
+				}
+			}
+
+			static string DescribeMap(CrystalJsonTypeDefinition definition)
+				=> definition.DerivedTypeMap is null ? "none" : string.Join(", ", definition.DerivedTypeMap.Select(static kv => $"{kv.Key}:{kv.Value.Name}").OrderBy(static x => x, StringComparer.Ordinal));
+		}
+
+		[Test]
+		public void Test_A_Derived_Type_That_Is_Missing_From_The_List_Is_Written_Without_A_Discriminator()
+		{
+			// System.Text.Json throws, and generated code has no converter for this type
+			var bird = new ListedBird { Name = "Foo", Wings = 2 };
+			var expected = JsonValue.Parse("""{ "Name": "Foo", "Wings": 2 }""");
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(JsonValue.Parse(CrystalJson.Serialize<ListedAnimal>(bird)), IsJson.EqualTo(expected));
+				Assert.That(JsonValue.FromValue<ListedAnimal>(bird), IsJson.EqualTo(expected));
+				Assert.That(JsonValue.FromValue(bird), IsJson.EqualTo(expected));
+				Assert.That(CrystalJson.Deserialize<ListedBird>("""{ "$type": "dog", "Wings": 2 }""").Wings, Is.EqualTo(2));
+				Assert.That(CrystalJson.Deserialize<ListedAnimal>("""{ "Name": "Foo", "Wings": 2 }"""), Is.TypeOf<ListedAnimal>());
 			}
 		}
 
@@ -623,8 +1049,15 @@ namespace SnowBank.Data.Json.Tests
 				Assert.That(SelfListedConverters.SelfMessage.Deserialize(SelfListedConverters.SelfMessage.ToJsonText(new SelfMessage("Foo"))), Is.EqualTo(new SelfMessage("Foo")));
 				Assert.That(SelfListedConverters.SelfMessage.Unpack(SelfListedConverters.SelfMessage.Pack(new SelfMessage("Foo"))), Is.EqualTo(new SelfMessage("Foo")));
 				VerifyRead(SelfListedConverters.SelfMessage.Default, """{ "$type": "note", "Text": "Foo", "Author": "Bar" }""", """SelfNote { "$type": "note", "Author": "Bar", "Text": "Foo" }""");
-				VerifyRead(SelfListedConverters.SelfMessage.Default, """{ "Text": "Foo" }""", "throws JsonBindingException");
-				VerifyRead(SelfListedConverters.SelfMessage.Default, """{ "$type": "nope", "Text": "Foo" }""", "throws JsonBindingException");
+				VerifyRead(SelfListedConverters.SelfMessage.Default, """{ "Text": "Foo" }""", """SelfMessage { "$type": "message", "Text": "Foo" }""");
+				VerifyRead(SelfListedConverters.SelfMessage.Default, """{ "$type": "nope", "Text": "Foo" }""", """SelfMessage { "$type": "message", "Text": "Foo" }""");
+
+				// same rules without [JsonPolymorphic]
+				VerifySameAsSystemTextJson(new ListedMessage("Foo"), SelfListedConverters.ListedMessage.Default, """{ "Text": "Foo" }""");
+				VerifySameAsSystemTextJson<ListedMessage>(new ListedNote("Foo", "Bar"), SelfListedConverters.ListedMessage.Default, """{ "$type": "note", "Author": "Bar", "Text": "Foo" }""");
+				VerifyRead(SelfListedConverters.ListedMessage.Default, """{ "Text": "Foo" }""", """ListedMessage { "Text": "Foo" }""");
+				VerifyRead(SelfListedConverters.ListedMessage.Default, """{ "$type": "nope", "Text": "Foo" }""", """ListedMessage { "Text": "Foo" }""");
+				VerifyRead(SelfListedConverters.ListedMessage.Default, """{ "$type": "note", "Text": "Foo", "Author": "Bar" }""", """ListedNote { "$type": "note", "Author": "Bar", "Text": "Foo" }""");
 			}
 		}
 

@@ -662,7 +662,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				WriteXmlDepthGuard(sb, type);
 				sb.NewLine();
 
-				bool hasPolymorphicDefinition = this.PolymorphicMap.TryGetValue(type.Ref, out var polymorphicMetadata);
+				bool hasPolymorphicDefinition = this.XmlPolymorphicMap.TryGetValue(type.Ref, out var polymorphicMetadata);
 
 				if (!type.IsValueType())
 				{

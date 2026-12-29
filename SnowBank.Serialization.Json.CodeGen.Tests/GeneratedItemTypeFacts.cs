@@ -967,7 +967,7 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 				Assert.That(ItemShapeConverters.ItemCircle.Deserialize(ItemShapeConverters.ItemCircle.ToJsonText(circle)), Is.EqualTo(circle));
 				Assert.That(ItemShapeConverters.ItemCircle.Deserialize(ItemShapeConverters.ItemCircle.ToJsonText(ring)), Is.EqualTo(ring));
 				Assert.That(ItemShapeConverters.ItemShape.Deserialize(ItemShapeConverters.ItemShape.ToJsonText(circle)), Is.EqualTo(circle));
-				Assert.That(() => ItemShapeConverters.ItemCircle.Deserialize("{ \"$type\": \"square\" }"), Throws.InstanceOf<JsonBindingException>());
+				Assert.That(ItemShapeConverters.ItemCircle.Deserialize("{ \"$type\": \"square\" }"), Is.TypeOf<ItemCircle>(), "the discriminator of a sibling type is ignored");
 
 				var circles = new ItemCircles { Items = [ circle, ring ], Groups = [ [ ring, circle ] ] };
 				var expected = JsonValue.Parse(CrystalJson.Serialize(circles));

@@ -814,12 +814,6 @@ namespace SnowBank.Data.Json
 		/// <summary>Deserializes a custom class or struct</summary>
 		[RequiresUnreferencedCode(AotMessages.TypeMightBeRemoved)]
 		public static object? DeserializeCustomClassOrStruct(JsonObject data, Type type, ICrystalJsonTypeResolver resolver)
-			=> DeserializeCustomClassOrStruct(data, type, resolver, selectedByDiscriminator: false);
-
-		/// <summary>Deserializes a custom class or struct</summary>
-		/// <param name="selectedByDiscriminator">If <c>true</c>, the type is the one that another type lists for the discriminator of the document</param>
-		[RequiresUnreferencedCode(AotMessages.TypeMightBeRemoved)]
-		private static object? DeserializeCustomClassOrStruct(JsonObject data, Type type, ICrystalJsonTypeResolver resolver, bool selectedByDiscriminator)
 		{
 			if (type == typeof(object) || type.IsInterface || type.IsClass)
 			{
@@ -841,41 +835,16 @@ namespace SnowBank.Data.Json
 			{
 				var discriminator = data[typeDef.TypeDiscriminatorProperty?.Value ?? "$type"];
 
-				// we have to decide if we are the correct "concrete" type that matches the data, or if we have to defer to another type
-				if (typeDef.TypeDiscriminatorValue is null || !typeDef.TypeDiscriminatorValue.Equals(discriminator))
-				{ // this is not "us"!
+				// note: a discriminator only selects a type that derives from this one. Any other value is ignored.
+				// Two types that list each other, or a type that is listed twice, would call this method without end otherwise.
+				if (discriminator is JsonString or JsonNumber && typeDef.DerivedTypeMap is not null && typeDef.DerivedTypeMap.TryGetValue(discriminator, out var derivedType) && derivedType != type && type.IsAssignableFrom(derivedType))
+				{
+					return DeserializeCustomClassOrStruct(data, derivedType, resolver);
+				}
 
-					// note: once a discriminator has selected a type, only the types that derive from it can replace it.
-					// Without this rule, two types that list each other, or a type that is listed twice, would call this method without end.
-
-					bool isListed = false;
-					if (typeDef.DerivedTypeMap is not null)
-					{
-						if (typeDef.DerivedTypeMap.TryGetValue(discriminator, out var derivedType))
-						{
-							isListed = derivedType == type; // a type can list itself
-							if (!isListed && (!selectedByDiscriminator || type.IsAssignableFrom(derivedType)))
-							{ // we found the correct type
-								return DeserializeCustomClassOrStruct(data, derivedType, resolver, selectedByDiscriminator: true);
-							}
-						}
-					}
-					else if (selectedByDiscriminator)
-					{ // the top type lists this type more than once, and this is one of its other discriminators
-						isListed = true;
-					}
-					else if (typeDef.BaseType is not null)
-					{ // try our luck with the top type
-						if (!discriminator.IsNullOrMissing())
-						{ // we can't try our luck by going through the top of the chain!
-							return DeserializeCustomClassOrStruct(data, typeDef.BaseType, resolver);
-						}
-					}
-
-					if ((!isListed || type.IsAbstract) && typeDef.CustomBinder == null && typeDef.Generator == null)
-					{ // we don't know its $type, and we have no way to generate an instance => error !
-						throw JsonBindingException.CannotDeserializeCustomTypeWithUnknownTypeDiscriminator(data, type, discriminator);
-					}
+				if (typeDef.CustomBinder == null && typeDef.Generator == null && typeDef.ConstructorBinder == null && typeDef.TypeDiscriminatorValue?.Equals(discriminator) != true)
+				{ // we don't know its $type, and we have no way to generate an instance => error !
+					throw JsonBindingException.CannotDeserializeCustomTypeWithUnknownTypeDiscriminator(data, type, discriminator);
 				}
 
 				// we are the correct candidate!

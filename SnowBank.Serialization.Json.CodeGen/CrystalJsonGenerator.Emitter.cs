@@ -96,6 +96,9 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 			private Dictionary<TypeRef, (CrystalJsonTypeMetadata Parent, object? Discriminator)> PolymorphicMap { get; }
 
+			/// <summary>Same as <see cref="PolymorphicMap"/>, for the XML output: when several types list the same type, the last one that is registered applies</summary>
+			private Dictionary<TypeRef, (CrystalJsonTypeMetadata Parent, object? Discriminator)> XmlPolymorphicMap { get; }
+
 			/// <summary>The container produces the JSON format</summary>
 			/// <remarks>False for an XML-only container: the holders keep their <c>Default</c> singleton and the XML output built on it, and lose the JSON entry points, the <c>IJsonConverter</c> facet, the type definition, the property-name tables and the container's <c>TypeMapper</c>.</remarks>
 			private bool WritesJson => this.Metadata.GeneratesJson;
@@ -167,18 +170,40 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 				// build the set of derived types to their "base" type
 				var polymorphicMap = new Dictionary<TypeRef, (CrystalJsonTypeMetadata Parent, object? Discriminator)>();
+				var xmlPolymorphicMap = new Dictionary<TypeRef, (CrystalJsonTypeMetadata Parent, object? Discriminator)>();
 				foreach (var type in map.Values)
 				{
-					if (type.DerivedTypes.Count == 0) continue;
-					foreach (var (_, derivedType, discriminator) in type.DerivedTypes)
+					foreach (var (derived, derivedType, discriminator) in type.DerivedTypes)
 					{
 						// a type can list itself, but the type that it derives from comes first
 						if (derivedType.Ref.Equals(type.Type.Ref) && polymorphicMap.ContainsKey(derivedType.Ref)) continue;
+						xmlPolymorphicMap[derivedType.Ref] = (type, discriminator);
+
+						// without [JsonPolymorphic], the first list that has the type applies, in the same order as the runtime serializer
+						if (polymorphicMap.TryGetValue(derivedType.Ref, out var other) && !other.Parent.Type.Ref.Equals(derivedType.Ref)
+						 && !other.Parent.HasPolymorphicAttribute && !type.HasPolymorphicAttribute)
+						{
+							var baseTypes = Parser.GetBaseTypes(derived);
+							if (GetListRank(baseTypes, type) >= GetListRank(baseTypes, other.Parent)) continue;
+						}
 						polymorphicMap[derivedType.Ref] = (type, discriminator);
 					}
 				}
 
 				this.PolymorphicMap = polymorphicMap;
+				this.XmlPolymorphicMap = xmlPolymorphicMap;
+			}
+
+			/// <summary>Returns the rank of the list of a base type: the highest base class comes first, and the interfaces come last</summary>
+			private static int GetListRank(ImmutableEquatableArray<TypeRef> baseTypes, CrystalJsonTypeMetadata parent)
+			{
+				int index = 0;
+				foreach (var baseType in baseTypes)
+				{
+					if (baseType.Equals(parent.Type.Ref)) return parent.Type.TypeKind == TypeKind.Interface ? index : -1 - index;
+					++index;
+				}
+				return int.MaxValue;
 			}
 
 			#region Sample member (documentation only)...
@@ -669,6 +694,8 @@ namespace SnowBank.Serialization.Json.CodeGen
 				var writableProxyTypeName = GetWritableProxyName(typeDef.Type);
 
 				bool hasPolymorphicDefinition = this.PolymorphicMap.TryGetValue(typeDef.Type.Ref, out var polymorphicMetadata);
+				var discriminatorToWrite = GetWrittenDiscriminator(typeDef);
+				bool hasSelectableTypes = HasSelectableTypes(typeDef);
 #if FULL_DEBUG
 				sb.Comment($"Generating for type {typeDef.Type.FullyQualifiedName}");
 				foreach (var member in typeDef.Members)
@@ -734,15 +761,14 @@ namespace SnowBank.Serialization.Json.CodeGen
 					sb.AppendLine($"public const string _TypeDiscriminatorProperty_ = {CSharpCodeBuilder.Constant(typeDef.TypeDiscriminatorPropertyName ?? "$type")};");
 					sb.NewLine();
 				}
-				else if (hasPolymorphicDefinition)
+				else if (hasSelectableTypes)
 				{
 					sb.XmlComment($"<summary>Serialized name of the type discriminator property for type <see cref=\"{typeCref}\"/></summary>");
 					sb.AppendLine($"[{EditorBrowsableAttributeFullName}({EditorBrowsableStateFullName}.Never)]");
-					sb.AppendLine($"public const string _TypeDiscriminatorProperty_ = {CSharpCodeBuilder.Constant(polymorphicMetadata.Parent.TypeDiscriminatorPropertyName ?? "$type")};");
+					sb.AppendLine($"public const string _TypeDiscriminatorProperty_ = {CSharpCodeBuilder.Constant(polymorphicMetadata.Parent?.TypeDiscriminatorPropertyName ?? "$type")};");
 					sb.NewLine();
 				}
-				var ownDiscriminator = GetOwnDiscriminator(typeDef);
-				if ((typeDef.IsPolymorphicRoot ? ownDiscriminator : polymorphicMetadata.Discriminator) is { } discriminator)
+				if (discriminatorToWrite is { } discriminator)
 				{
 					sb.XmlComment($"<summary>Cached JSON literal of the type discriminator value for type <see cref=\"{typeCref}\"/></summary>");
 					sb.AppendLine($"[{EditorBrowsableAttributeFullName}({EditorBrowsableStateFullName}.Never)]");
@@ -750,7 +776,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					{
 						case string s: sb.AppendLine($"public const string _TypeDiscriminatorValue_ = {CSharpCodeBuilder.Constant(s)};"); break;
 						case int n: sb.AppendLine($"public const int _TypeDiscriminatorValue_ = {CSharpCodeBuilder.Constant(n)};"); break;
-						default: sb.AppendLine($"#error Invalid discriminator value type for derived type {typeDef.Name} of parent type {polymorphicMetadata.Parent.Name}"); break;
+						default: sb.AppendLine($"#error Invalid discriminator value type for derived type {typeDef.Name} of parent type {polymorphicMetadata.Parent!.Name}"); break;
 					}
 					sb.NewLine();
 				}
@@ -785,14 +811,14 @@ namespace SnowBank.Serialization.Json.CodeGen
 						sb.AppendLine($"public static readonly {KnownTypeSymbols.JsonEncodedPropertyNameFullName} _TypeDiscriminatorProperty_ = new(PropertyNames._TypeDiscriminatorProperty_);");
 						sb.NewLine();
 					}
-					else if (hasPolymorphicDefinition)
+					else if (hasSelectableTypes)
 					{
 						sb.XmlComment($"<summary>Encoded name of the type discriminator property for type <see cref=\"{typeCref}\"/></summary>");
 						sb.AppendLine($"[{EditorBrowsableAttributeFullName}({EditorBrowsableStateFullName}.Never)]");
 						sb.AppendLine($"public static readonly {KnownTypeSymbols.JsonEncodedPropertyNameFullName} _TypeDiscriminatorProperty_ = new(PropertyNames._TypeDiscriminatorProperty_);");
 						sb.NewLine();
 					}
-					if ((ownDiscriminator ?? polymorphicMetadata.Discriminator) is { } encodedDiscriminator)
+					if (discriminatorToWrite is { } encodedDiscriminator)
 					{
 						sb.XmlComment($"<summary>Cached JSON literal of the type discriminator value for type <see cref=\"{typeCref}\"/></summary>");
 						sb.AppendLine($"[{EditorBrowsableAttributeFullName}({EditorBrowsableStateFullName}.Never)]");
@@ -2406,28 +2432,20 @@ namespace SnowBank.Serialization.Json.CodeGen
 				sb.AppendLine($"{KnownTypeSymbols.CrystalJsonTypeVisitorFullName} visitor = (({KnownTypeSymbols.IJsonConverterInterfaceFullName}) {GetLocalSerializerRef(typeDef)}).Serialize;");
 
 				sb.AppendLine($"{KnownTypeSymbols.CrystalJsonTypeBinderFullName} binder = (instance, type, resolver) => instance is not null ? Default.Unpack(instance, resolver) : {KnownTypeSymbols.JsonNullFullName}.Null;");
-				if (typeDef.IsPolymorphicRoot)
+				if (HasSelectableTypes(typeDef))
 				{
-					sb.AppendLine($"var map = new {DictionaryFullName}<{KnownTypeSymbols.JsonValueFullName}, {SystemTypeFullName}>({KnownTypeSymbols.JsonValueComparerFullName}.Default);");
-					foreach (var x in typeDef.DerivedTypes)
+					// without [JsonPolymorphic], the method that reads the type also selects the derived type
+					bool hasMap = !(typeDef.HasUnpackHook || typeDef.DefersUnpack) || typeDef.HasPolymorphicAttribute || (this.PolymorphicMap.TryGetValue(typeDef.Type.Ref, out var listed) && listed.Parent.HasPolymorphicAttribute);
+					if (hasMap) sb.AppendLine($"var map = new {DictionaryFullName}<{KnownTypeSymbols.JsonValueFullName}, {SystemTypeFullName}>({KnownTypeSymbols.JsonValueComparerFullName}.Default);");
+					foreach (var (type, value) in GetSelectableTypes(typeDef))
 					{
-						if (x.Discriminator is not null)
+						if (hasMap && value is not null)
 						{
-							sb.AppendLine($"map[{ConvertDiscriminatorValueToJsonLiteral(x.Discriminator)}] = typeof({x.Type.FullyQualifiedName});");
+							sb.AppendLine($"map[{ConvertDiscriminatorValueToJsonLiteral(value)}] = typeof({type.FullyQualifiedName});");
 						}
 					}
-					sb.AppendLine($"return new(typeof({typeDef.Type.FullyQualifiedName}), {KnownTypeSymbols.CrystalJsonTypeFlagsFullName}.SourceGenerated, binder, null, members, visitor, null, PropertyEncodedNames._TypeDiscriminatorProperty_, {(GetOwnDiscriminator(typeDef) is null ? "null" : "PropertyEncodedNames._TypeDiscriminatorValue_")}, map);");
-				}
-				else if (this.PolymorphicMap.TryGetValue(typeDef.Type.Ref, out var polymorphicMetadata))
-				{
-					if (polymorphicMetadata.Discriminator is null)
-					{ // derive type is also abstract
-						sb.AppendLine($"return new(typeof({typeDef.Type.FullyQualifiedName}), {KnownTypeSymbols.CrystalJsonTypeFlagsFullName}.SourceGenerated, binder, null, members, visitor, null, PropertyEncodedNames._TypeDiscriminatorProperty_, null, null);");
-					}
-					else
-					{
-						sb.AppendLine($"return new(typeof({typeDef.Type.FullyQualifiedName}), {KnownTypeSymbols.CrystalJsonTypeFlagsFullName}.SourceGenerated, binder, null, members, visitor, null, PropertyEncodedNames._TypeDiscriminatorProperty_, PropertyEncodedNames._TypeDiscriminatorValue_, null);");
-					}
+					bool hasValue = GetWrittenDiscriminator(typeDef) is not null;
+					sb.AppendLine($"return new(typeof({typeDef.Type.FullyQualifiedName}), {KnownTypeSymbols.CrystalJsonTypeFlagsFullName}.SourceGenerated, binder, null, members, visitor, null, PropertyEncodedNames._TypeDiscriminatorProperty_, {(hasValue ? "PropertyEncodedNames._TypeDiscriminatorValue_" : "null")}, {(hasMap ? "map" : "null")});");
 				}
 				else
 				{
@@ -2495,50 +2513,171 @@ namespace SnowBank.Serialization.Json.CodeGen
 			/// <para>The runtime serializer compares the discriminators of a short list with <c>JsonValue.Equals</c>: the number <c>1</c> and the string <c>"1"</c> are equal.</para>
 			/// <para>Without the same rule, a type that is readable without a discriminator would lose the members of the derived type.</para>
 			/// </remarks>
-			private static string GetDiscriminatorTest(CrystalJsonTypeMetadata root, object discriminator, bool compareAsNumber = false)
+			private static string GetDiscriminatorTest(CrystalJsonTypeMetadata declared, object discriminator)
 			{
 				bool isNumber = discriminator is not string text || double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out _);
-				return (compareAsNumber || root.IsReadableWithoutDiscriminator) && isNumber
+				return !declared.Type.IsAbstract && isNumber
 					? $"discriminator.Equals({ConvertDiscriminatorValueToJsonLiteral(discriminator)})"
 					: $"discriminator.ValueEquals({(discriminator is string s ? CSharpCodeBuilder.Constant(s) : CSharpCodeBuilder.Constant((int) discriminator))})";
 			}
 
-			/// <summary>Returns the discriminator that is written for a concrete type that lists itself, or <see langword="null"/></summary>
+			/// <summary>Returns the discriminator that is written for a concrete type that has its own list, or <see langword="null"/></summary>
 			/// <remarks>Same rules as the runtime serializer.</remarks>
 			private object? GetOwnDiscriminator(CrystalJsonTypeMetadata typeDef)
 			{
-				if (!typeDef.IsPolymorphicRoot || typeDef.Type.IsAbstract) return null;
+				if (typeDef.Type.IsAbstract) return null;
+				bool isListedByParent = IsListedByParent(typeDef, out var discriminator);
+				if (!typeDef.IsPolymorphicRoot) return isListedByParent ? null : typeDef.SelfDiscriminator;
+
+				// without [JsonPolymorphic], the list of the base type applies first
+				if (!typeDef.HasPolymorphicAttribute && isListedByParent) return discriminator;
 
 				var own = typeDef.DerivedTypes.FirstOrDefault(x => x.Type.Ref.Equals(typeDef.Type.Ref) && x.Discriminator is not null).Discriminator;
 				if (own is null) return null;
-
-				if (!typeDef.HasPolymorphicAttribute)
-				{ // without [JsonPolymorphic], the list of the base type applies, if the base type has the attribute
-					return this.PolymorphicMap.TryGetValue(typeDef.Type.Ref, out var listed) && listed.Parent.HasPolymorphicAttribute ? listed.Discriminator : null;
-				}
 
 				// the discriminator of another type of the list selects that type on read, so it is not written for this one
 				string literal = Convert.ToString(own, CultureInfo.InvariantCulture)!;
 				return typeDef.DerivedTypes.Any(x => !x.Type.Ref.Equals(typeDef.Type.Ref) && x.Discriminator is not null && Convert.ToString(x.Discriminator, CultureInfo.InvariantCulture) == literal) ? null : own;
 			}
 
+			/// <summary>Returns the discriminator of a type, from its own list or from the one of a base type, or <see langword="null"/></summary>
+			private object? GetWrittenDiscriminator(CrystalJsonTypeMetadata typeDef)
+				=> GetOwnDiscriminator(typeDef) ?? (!typeDef.IsPolymorphicRoot && IsListedByParent(typeDef, out var discriminator) ? discriminator : null);
+
+			/// <summary>Tests if a base type or an interface lists a type</summary>
+			private bool IsListedByParent(CrystalJsonTypeMetadata typeDef, out object? discriminator)
+			{
+				bool found = this.PolymorphicMap.TryGetValue(typeDef.Type.Ref, out var listed) && !listed.Parent.Type.Ref.Equals(typeDef.Type.Ref);
+				discriminator = found ? listed.Discriminator : null;
+				return found;
+			}
+
 			/// <summary>Returns the scope with the property name of the discriminator from <see cref="GetOwnDiscriminator"/>: the type itself, or the base type if its list applies</summary>
 			private string GetOwnDiscriminatorScope(CrystalJsonTypeMetadata typeDef)
-				=> typeDef.HasPolymorphicAttribute ? "" : $"{this.Metadata.Name}.{GetSerializerScope(this.PolymorphicMap[typeDef.Type.Ref].Parent.Type)}";
+				=> typeDef.HasPolymorphicAttribute || !IsListedByParent(typeDef, out _) ? "" : $"{this.Metadata.Name}.{GetSerializerScope(this.PolymorphicMap[typeDef.Type.Ref].Parent.Type)}";
 
-			/// <summary>Writes the statements that read a derived type with the converter of its polymorphic parent</summary>
-			private void WriteUnpackWithParent(CSharpCodeBuilder sb, CrystalJsonTypeMetadata typeDef, CrystalJsonTypeMetadata parent)
+			/// <summary>Returns the type itself and the types that derive from it, with the discriminators that select them when it is the declared type</summary>
+			/// <remarks>Same rules as the runtime serializer.</remarks>
+			private List<(TypeMetadata Type, object? Discriminator)> GetSelectableTypes(CrystalJsonTypeMetadata typeDef)
 			{
-				if (!parent.IsReadableWithoutDiscriminator)
+				var res = new List<(TypeMetadata Type, object? Discriminator)>();
+
+				this.PolymorphicMap.TryGetValue(typeDef.Type.Ref, out var listed);
+				if (typeDef.HasPolymorphicAttribute || listed.Parent is { HasPolymorphicAttribute: true })
 				{
-					sb.AppendLine($"return ({typeDef.Type.FullyQualifiedName}) {GetLocalSerializerRef(parent)}.Unpack(value, resolver);");
-					return;
+					var source = typeDef.IsPolymorphicRoot ? typeDef : listed.Parent;
+					var symbol = source.DerivedTypes.FirstOrDefault(x => x.Type.Ref.Equals(typeDef.Type.Ref)).Symbol;
+					foreach (var (derivedSymbol, derivedType, discriminator) in source.DerivedTypes)
+					{
+						if (typeDef.IsPolymorphicRoot || IsSameOrDerived(derivedSymbol, symbol)) res.Add((derivedType, discriminator));
+					}
+					return res;
 				}
 
-				// an instance of the parent type means that the discriminator is missing or unknown
-				sb.AppendLine($"var other = {GetLocalSerializerRef(parent)}.Unpack(value, resolver);");
-				sb.AppendLine($"if (other.GetType() == typeof({parent.Type.FullyQualifiedName})) throw {KnownTypeSymbols.JsonBindingExceptionFullName}.CannotDeserializeCustomTypeWithUnknownTypeDiscriminator(value, typeof({typeDef.Type.FullyQualifiedName}), value[PropertyNames._TypeDiscriminatorProperty_]);");
-				sb.AppendLine($"return ({typeDef.Type.FullyQualifiedName}) other;");
+				// without [JsonPolymorphic], the list of the type comes first, then the lists of its base types
+				var pending = new Queue<TypeRef>();
+				AddList(typeDef);
+				foreach (var parent in this.TypeMap.Values
+					.Where(x => !x.HasPolymorphicAttribute && typeDef.BaseTypes.Contains(x.Type.Ref))
+					.OrderByDescending(x => GetListRank(typeDef.BaseTypes, x)))
+				{
+					AddList(parent);
+				}
+
+				// a derived type can be written with the discriminator from another list, so this discriminator selects it too
+				var visited = new HashSet<TypeRef> { typeDef.Type.Ref };
+				while (pending.Count > 0)
+				{
+					var next = pending.Dequeue();
+					if (!visited.Add(next) || !this.TypeMap.TryGetValue(next, out var derived)) continue;
+					if (derived.HasPolymorphicAttribute || (this.PolymorphicMap.TryGetValue(next, out var other) && other.Parent.HasPolymorphicAttribute)) continue;
+					if (GetWrittenDiscriminator(derived) is { } written) Add(derived.Type, written);
+					AddList(derived);
+				}
+				return res;
+
+				void AddList(CrystalJsonTypeMetadata source)
+				{
+					if (source.SelfDiscriminator is not null && (source == typeDef || source.BaseTypes.Contains(typeDef.Type.Ref))) Add(source.Type, source.SelfDiscriminator);
+					foreach (var (_, derivedType, discriminator) in source.DerivedTypes)
+					{
+						if (source != typeDef && !derivedType.Ref.Equals(typeDef.Type.Ref) && !(this.TypeMap.TryGetValue(derivedType.Ref, out var derived) && derived.BaseTypes.Contains(typeDef.Type.Ref))) continue;
+						Add(derivedType, discriminator);
+						pending.Enqueue(derivedType.Ref);
+					}
+				}
+
+				void Add(TypeMetadata type, object? discriminator)
+				{
+					string? literal = Convert.ToString(discriminator, CultureInfo.InvariantCulture);
+					if (discriminator is null || !res.Any(x => x.Discriminator is not null && Convert.ToString(x.Discriminator, CultureInfo.InvariantCulture) == literal)) res.Add((type, discriminator));
+				}
+
+				static bool IsSameOrDerived(INamedTypeSymbol type, INamedTypeSymbol? symbol)
+				{
+					if (symbol is null) return false;
+					for (var current = type; current is not null; current = current.BaseType)
+					{
+						if (SymbolEqualityComparer.Default.Equals(current, symbol)) return true;
+					}
+					return type.AllInterfaces.Contains(symbol, SymbolEqualityComparer.Default);
+				}
+			}
+
+			/// <summary>Tests if the discriminator of a document can select a type, or a type that derives from it</summary>
+			private bool HasSelectableTypes(CrystalJsonTypeMetadata typeDef)
+				=> typeDef.IsPolymorphicRoot || this.PolymorphicMap.ContainsKey(typeDef.Type.Ref) || GetSelectableTypes(typeDef).Count > 0;
+
+			/// <summary>Writes the statements that read the types that derive from the declared type, selected by the discriminator of the document</summary>
+			/// <remarks>The statements that follow read the declared type itself: a missing or unknown discriminator does not select another type.</remarks>
+			private void WriteDiscriminatorDispatch(CSharpCodeBuilder sb, CrystalJsonTypeMetadata typeDef)
+			{
+				var derivedTypes = GetSelectableTypes(typeDef);
+				derivedTypes.RemoveAll(x => x.Type.Ref.Equals(typeDef.Type.Ref));
+
+				if (derivedTypes.Count > 0 || typeDef.Type.IsAbstract)
+				{
+					sb.AppendLine("var discriminator = value[PropertyNames._TypeDiscriminatorProperty_];");
+				}
+				foreach (var (derivedType, discriminator) in derivedTypes)
+				{
+					if (derivedType.IsAbstract)
+					{ // don't include intermediary abstract types, we will only process the concrete types (the ones that we can actually create a runtime)
+						if (!typeDef.Type.IsAbstract && discriminator is string or int)
+						{ // the document is not one of the base type
+							sb.AppendLine($"if ({GetDiscriminatorTest(typeDef, discriminator)}) throw {KnownTypeSymbols.JsonBindingExceptionFullName}.CannotDeserializeCustomTypeNoBinderOrGenerator(value, typeof({derivedType.FullyQualifiedName}));");
+						}
+						continue;
+					}
+					switch (discriminator)
+					{
+						case null:
+						{
+							//REVIEW: how do we handle this case?
+							break;
+						}
+						case string or int:
+						{
+							sb.AppendLine($"if ({GetDiscriminatorTest(typeDef, discriminator)}) return {GetLocalSerializerRef(derivedType)}.Unpack(value, resolver);");
+							break;
+						}
+						default:
+						{
+							sb.AppendLine($"#error Invalid discriminator value type for derived type {derivedType.Name} of declared type {typeDef.Name}");
+							break;
+						}
+					}
+				}
+
+				if (typeDef.Type.IsAbstract)
+				{
+					sb.AppendLine($"throw {KnownTypeSymbols.JsonBindingExceptionFullName}.CannotDeserializeCustomTypeWithUnknownTypeDiscriminator(value, typeof({typeDef.Type.FullyQualifiedName}), discriminator);");
+				}
+				else
+				{
+					sb.Comment("a document with a missing or unknown discriminator is read as the declared type");
+					sb.NewLine();
+				}
 			}
 
 			private void WriteUnpackMethod(CSharpCodeBuilder sb, CrystalJsonTypeMetadata typeDef, string typeCref)
@@ -2568,87 +2707,14 @@ namespace SnowBank.Serialization.Json.CodeGen
 					return;
 				}
 
-				if (typeDef.IsPolymorphicRoot)
+				if (typeDef.IsPolymorphicRoot || (!typeDef.Type.IsSealed && HasSelectableTypes(typeDef)))
 				{ // this is a polymorphic type, we have to dispatch to the corresponding derived type converter!
-
-					// get the type discriminator
-					sb.AppendLine("var discriminator = value[PropertyNames._TypeDiscriminatorProperty_];");
-					var ownDiscriminators = new List<object>();
-					foreach (var (_, derivedType, discriminator) in typeDef.DerivedTypes)
-					{
-						if (derivedType.Ref.Equals(typeDef.Type.Ref))
-						{ // the type lists itself: its documents are read below
-							if (discriminator is string or int) ownDiscriminators.Add(discriminator);
-							continue;
-						}
-						if (derivedType.IsAbstract)
-						{ // don't include intermediary abstract types, we will only process the concrete types (the ones that we can actually create a runtime)
-							if (typeDef.IsReadableWithoutDiscriminator && discriminator is string or int)
-							{ // the document is not one of the base type
-								sb.AppendLine($"if ({GetDiscriminatorTest(typeDef, discriminator)}) throw {KnownTypeSymbols.JsonBindingExceptionFullName}.CannotDeserializeCustomTypeNoBinderOrGenerator(value, typeof({derivedType.FullyQualifiedName}));");
-							}
-							continue;
-						}
-						switch (discriminator)
-						{
-							case null:
-							{
-								//REVIEW: how do we handle this case?
-								break;
-							}
-							case string or int:
-							{
-								sb.AppendLine($"if ({GetDiscriminatorTest(typeDef, discriminator)}) return {GetLocalSerializerRef(derivedType)}.Unpack(value, resolver);");
-								break;
-							}
-							default:
-							{
-								sb.AppendLine($"#error Invalid discriminator value type for derived type {derivedType.Name} of parent type {typeDef.Name}");
-								break;
-							}
-						}
-					}
-
-					if (!typeDef.IsReadableWithoutDiscriminator)
-					{
-						string throwStatement = $"throw {KnownTypeSymbols.JsonBindingExceptionFullName}.CannotDeserializeCustomTypeWithUnknownTypeDiscriminator(value, typeof({typeDef.Type.FullyQualifiedName}), discriminator);";
-						if (typeDef.Type.IsAbstract || ownDiscriminators.Count == 0)
-						{
-							sb.AppendLine(throwStatement);
-							sb.LeaveBlock();
-							sb.NewLine();
-							return;
-						}
-						// only a document with the discriminator of the type itself is read as this type
-						sb.AppendLine($"if (!({string.Join(" || ", ownDiscriminators.Select(x => GetDiscriminatorTest(typeDef, x, compareAsNumber: true)))})) {throwStatement}");
-					}
-					else
-					{
-						sb.Comment("a document with a missing or unknown discriminator is read as the base type");
-					}
-					sb.NewLine();
-				}
-
-				bool hasPolymorphicDefinition = this.PolymorphicMap.TryGetValue(typeDef.Type.Ref, out var polymorphicMetadata) & !typeDef.IsPolymorphicRoot;
-				if (!typeDef.Type.IsSealed)
-				{ // do we have a parent ?
-					if (hasPolymorphicDefinition)
-					{ // defer to the parent type which should have all the derived types under this one
-						//PERF: we _could_ optimize by having a smaller switch with only de types under us?
-						if (typeDef.Type.IsAbstract || polymorphicMetadata.Discriminator is not (string or int))
-						{
-							WriteUnpackWithParent(sb, typeDef, polymorphicMetadata.Parent);
-							sb.LeaveBlock();
-							sb.NewLine();
-							return;
-						}
-						// the parent calls this method for the documents of this type
-						sb.AppendLine("var discriminator = value[PropertyNames._TypeDiscriminatorProperty_];");
-						sb.AppendLine($"if (!{GetDiscriminatorTest(polymorphicMetadata.Parent, polymorphicMetadata.Discriminator)})");
-						sb.EnterBlock();
-						WriteUnpackWithParent(sb, typeDef, polymorphicMetadata.Parent);
+					WriteDiscriminatorDispatch(sb, typeDef);
+					if (typeDef.Type.IsAbstract)
+					{ // always one of the derived types
 						sb.LeaveBlock();
 						sb.NewLine();
+						return;
 					}
 				}
 

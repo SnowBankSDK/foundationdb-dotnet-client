@@ -721,7 +721,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				sb.NewLine();
 				WriteXmlDepthGuard(sb, type);
 
-				bool hasPolymorphicDefinition = this.PolymorphicMap.TryGetValue(type.Ref, out var polymorphicMetadata);
+				bool hasPolymorphicDefinition = this.XmlPolymorphicMap.TryGetValue(type.Ref, out var polymorphicMetadata);
 
 				if (!type.IsValueType())
 				{
@@ -1234,7 +1234,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				foreach (var included in this.Metadata.IncludedTypes.OrderByDescending(static t => t.Type.InheritanceDepth))
 				{
 					if (included.Type.IsAbstract) continue;
-					if (this.PolymorphicMap.TryGetValue(included.Type.Ref, out var listed) && !listed.Parent.Type.Ref.Equals(included.Type.Ref)) continue;
+					if (this.XmlPolymorphicMap.TryGetValue(included.Type.Ref, out var listed) && !listed.Parent.Type.Ref.Equals(included.Type.Ref)) continue;
 					string? contract = GetXmlDcsContractName(included.Type);
 					if (contract is null) continue;
 

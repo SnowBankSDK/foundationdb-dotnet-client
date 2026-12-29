@@ -397,14 +397,14 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		}
 
 		[Test]
-		public void Test_A_Type_Without_A_Default_Constructor_Is_Only_Written()
+		public void Test_A_Type_Without_A_Default_Constructor_Is_Read_Back()
 		{
 			using (Assert.EnterMultipleScope())
 			{
 				Verify(new PlainMessage("Foo"), PlainRootConverters.PlainMessage.Default);
 				Verify(new PlainNote("Foo", "Bar"), PlainRootConverters.PlainMessage.Default);
-				Assert.That(VerifyRead(PlainRootConverters.PlainMessage.Default, """{ "Text": "Foo" }"""), Is.EqualTo("throws JsonBindingException"));
-				Assert.That(VerifyRead(PlainRootConverters.PlainMessage.Default, """{ "$type": "nope", "Text": "Foo" }"""), Is.EqualTo("throws JsonBindingException"));
+				Assert.That(VerifyRead(PlainRootConverters.PlainMessage.Default, """{ "Text": "Foo" }"""), Is.EqualTo("PlainMessage( Text: Foo )"));
+				Assert.That(VerifyRead(PlainRootConverters.PlainMessage.Default, """{ "$type": "nope", "Text": "Foo" }"""), Is.EqualTo("PlainMessage( Text: Foo )"));
 				Assert.That(VerifyRead(PlainRootConverters.PlainMessage.Default, """{ "$type": "note", "Text": "Foo", "Author": "Bar" }"""), Is.EqualTo("PlainNote( Author: Bar, Text: Foo )"));
 			}
 		}
@@ -425,13 +425,15 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		}
 
 		[Test]
-		public void Test_A_Plain_Value_Is_Not_An_Instance_Of_A_Derived_Type()
+		public void Test_A_Derived_Type_Is_Read_When_It_Is_The_Declared_Type()
 		{
 			using (Assert.EnterMultipleScope())
 			{
 				foreach (var json in new[] { """{ "Name": "Foo" }""", """{ "$type": "nope", "Name": "Foo" }""" })
 				{
-					Assert.That(() => PlainRootConverters.PlainDog.Deserialize(json), Throws.InstanceOf<JsonBindingException>().With.Message.Contains("PlainDog"));
+					Assert.That(CrystalJson.Deserialize<PlainDog>(json), Is.TypeOf<PlainDog>().With.Property("Name").EqualTo("Foo"));
+					Assert.That(PlainRootConverters.PlainDog.Deserialize(json), Is.TypeOf<PlainDog>().With.Property("Name").EqualTo("Foo"));
+					Assert.That(VerifyRead(PlainRootConverters.PlainBird.Default, json), Is.EqualTo("throws JsonBindingException"));
 					Assert.That(() => PlainRootConverters.PlainBird.Deserialize(json), Throws.InstanceOf<JsonBindingException>().With.Message.Contains("PlainBird"));
 				}
 				Assert.That(PlainRootConverters.PlainDog.Deserialize("""{ "$type": "dog" }"""), Is.TypeOf<PlainDog>());

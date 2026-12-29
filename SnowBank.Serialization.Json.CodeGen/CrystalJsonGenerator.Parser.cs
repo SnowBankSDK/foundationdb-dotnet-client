@@ -1392,8 +1392,10 @@ namespace SnowBank.Serialization.Json.CodeGen
 					}
 				}
 
+				object? selfDiscriminator = null;
 				if (!hasPolymorphicAttribute && derivedTypes is not null && derivedTypes.All(x => SymbolEqualityComparer.Default.Equals(x.Item1, type)))
 				{ // a type that only lists itself, without [JsonPolymorphic], has no derived type of its own: its base type can still list it
+					selfDiscriminator = derivedTypes.Select(static x => x.Item3).FirstOrDefault(static x => x is not null);
 					derivedTypes = null;
 					isPolymorphic = false;
 				}
@@ -1548,7 +1550,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					CannotConstruct = cannotConstruct,
 					IsPolymorphicRoot = isPolymorphic,
 					HasPolymorphicAttribute = hasPolymorphicAttribute,
-					IsReadableWithoutDiscriminator = isPolymorphic && !type.IsAbstract && type.InstanceConstructors.Any(static x => x.Parameters.IsEmpty),
+					SelfDiscriminator = type.IsAbstract ? null : selfDiscriminator,
 					BaseTypes = GetBaseTypes(type),
 					DefersSerialize = !ignoreCustom && typeMetadata.IsJsonSerializable(),
 					DefersPack = !ignoreCustom && typeMetadata.IsJsonPackable(),
@@ -1580,15 +1582,20 @@ namespace SnowBank.Serialization.Json.CodeGen
 			}
 
 			/// <summary>Returns the base classes of a type, and all the interfaces that it implements</summary>
-			private static ImmutableEquatableArray<TypeRef> GetBaseTypes(INamedTypeSymbol type)
+			/// <remarks>The nearest base class comes first. The interfaces come last, sorted by name, because the runtime serializer must select the same interface.</remarks>
+			internal static ImmutableEquatableArray<TypeRef> GetBaseTypes(INamedTypeSymbol type)
 			{
 				var baseTypes = new List<TypeRef>();
 				for (var parent = type.BaseType; parent is not null; parent = parent.BaseType)
 				{
 					baseTypes.Add(TypeRef.Create(parent));
 				}
-				baseTypes.AddRange(type.AllInterfaces.Select(TypeRef.Create));
+				baseTypes.AddRange(type.AllInterfaces.OrderBy(static t => GetSortName(t), StringComparer.Ordinal).Select(TypeRef.Create));
 				return baseTypes.ToImmutableEquatableArray();
+
+				static string GetSortName(INamedTypeSymbol t)
+					=> t.ContainingType is { } parent ? $"{GetSortName(parent)}+{t.MetadataName}"
+					: $"{(t.ContainingNamespace.IsGlobalNamespace ? "" : t.ContainingNamespace.ToDisplayString())}.{t.MetadataName}";
 			}
 
 			/// <summary>Selects the constructor the generated <c>Unpack</c> calls, when the type has no parameterless constructor the generated code can reach</summary>
