@@ -2234,7 +2234,7 @@ namespace SnowBank.Data.Json
 			foreach(var iface in type.GetInterfaces())
 			{
 				// there is zero chances that it is under the System namespace
-				if (iface.Namespace is "System" || iface.Namespace!.StartsWith("System.")) continue;
+				if (IsSystemNamespace(iface)) continue;
 
 				if (TryFindJsonPolymorphicAttribute(iface, out attr, out parent))
 				{
@@ -2274,7 +2274,7 @@ namespace SnowBank.Data.Json
 			// is it on one of our interfaces?
 			foreach (var iface in type.GetInterfaces())
 			{
-				if (iface.Namespace is "System" || iface.Namespace!.StartsWith("System.")) continue;
+				if (IsSystemNamespace(iface)) continue;
 				if (TryFindJsonPolymorphicAttributeByName(iface, out discriminatorPropertyName, out parent))
 				{
 					return true;
@@ -2303,6 +2303,9 @@ namespace SnowBank.Data.Json
 			return res;
 		}
 #endif
+
+		/// <summary>Tests if a type is under the <c>System</c> namespace</summary>
+		private static bool IsSystemNamespace(Type type) => type.Namespace is { } ns && (ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal));
 
 		/// <summary>Extracts the type definition via reflection, and generate a list of compiled binders</summary>
 		/// <param name="type">Class, struct, interface. Primitive type are not supported</param>
