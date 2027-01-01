@@ -70,7 +70,7 @@ namespace FoundationDB.FdbLite
 			this.BlockCount = (uint) (RandomAccess.GetLength(handle) >> geometry.BlockSizeLog2);
 		}
 
-		/// <summary>Opens (or creates a zero-length file for) a store file. The file is held with shared-READ access: a second writer cannot open it, read-only inspectors can.</summary>
+		/// <summary>Opens (or creates a zero-length file for) a store file. Only one pager can open a file at a time: the next one throws <see cref="IOException"/>.</summary>
 		/// <param name="path">The path to the store file.</param>
 		/// <param name="geometry">The geometry of the store.</param>
 		/// <param name="regionSizeInBytes">The size of each region in bytes.</param>
@@ -86,7 +86,10 @@ namespace FoundationDB.FdbLite
 			Contract.NotNullOrEmpty(path);
 			Contract.Requires(regionSizeInBytes >= geometry.PageSize && BitOperations.IsPow2(regionSizeInBytes));
 			Contract.GreaterOrEqual(initialSizeInBytes, 0);
-			var handle = File.OpenHandle(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, FileOptions.None);
+			// On Windows, FileShare.Read blocks a second writer and still lets other programs read the file.
+			// On Linux and macOS it is a shared lock, which two writers can hold: only FileShare.None is exclusive.
+			var share = OperatingSystem.IsWindows() ? FileShare.Read : FileShare.None;
+			var handle = File.OpenHandle(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, share, FileOptions.None);
 			var pager = new FdbLiteMemoryMappedPager(handle, geometry, regionSizeInBytes);
 			if (initialSizeInBytes > 0)
 			{

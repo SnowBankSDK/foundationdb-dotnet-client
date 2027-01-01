@@ -103,6 +103,26 @@ namespace FoundationDB.FdbLite.Tests
 		}
 
 		[Test]
+		public void Test_A_Second_Writer_Cannot_Open_The_Same_File()
+		{
+			string path = NewStorePath();
+			try
+			{
+				using (FdbLiteMemoryMappedPager.Open(path, FdbLiteGeometry.Default))
+				{
+					Assert.That(() => FdbLiteMemoryMappedPager.Open(path, FdbLiteGeometry.Default).Dispose(), Throws.InstanceOf<IOException>());
+				}
+
+				// the file can be opened again once the first writer is closed
+				Assert.That(() => FdbLiteMemoryMappedPager.Open(path, FdbLiteGeometry.Default).Dispose(), Throws.Nothing);
+			}
+			finally
+			{
+				DeleteQuietly(path);
+			}
+		}
+
+		[Test]
 		public void Test_A_Rotten_Page_Fails_Its_First_Read()
 		{
 			// first-touch read verification: a page that rotted on disk while the store was closed must fail
