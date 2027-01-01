@@ -76,7 +76,7 @@ namespace SnowBank.Networking.Http
 				}
 				default:
 				{
-					if (BetterHttpClientOptions.IsTestClient(handler.GetType()))
+					if (BetterHttpClientOptions.IsTestClient(handler))
 					{ // this is in-memory, there will be no TLS negotiation, so we can simply skip all of this
 						return handler;
 					}
@@ -122,7 +122,7 @@ namespace SnowBank.Networking.Http
 				}
 				default:
 				{
-					if (BetterHttpClientOptions.IsTestClient(handler.GetType()))
+					if (BetterHttpClientOptions.IsTestClient(handler))
 					{
 						// BUGBUG: REVIEW: this is not "possible" using TestServer. Should we throw here in this case? (the test will not work as expected)
 						return handler;

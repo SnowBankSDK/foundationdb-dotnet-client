@@ -67,6 +67,10 @@ namespace SnowBank.Networking.PacketCapture
 			     || mediaType.Equals("text/event-stream", StringComparison.OrdinalIgnoreCase));
 		}
 
+		/// <summary>Tests whether the server accepted to turn the connection into a WebSocket: <c>101 Switching Protocols</c> over HTTP/1.1, or a successful extended <c>CONNECT</c> over HTTP/2</summary>
+		private static bool IsUpgrade(HttpRequestMessage request, HttpResponseMessage response)
+			=> response.StatusCode == HttpStatusCode.SwitchingProtocols || (request.Method == HttpMethod.Connect && response.IsSuccessStatusCode);
+
 		protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
 		{
 			var manager = this.Manager;
@@ -133,7 +137,8 @@ namespace SnowBank.Networking.PacketCapture
 			// mirroring its body would never complete (so the packet would never emit), grow without bound, and couple this
 			// wrapper's disposal to the transport's live stream. Such a response is captured at headers only and its body is
 			// passed through UNTOUCHED (no wrap, no disposal interference).
-			var streaming = response.Content is not null && IsStreamingContent(response.Content);
+			// The same goes for an upgraded connection (WebSocket), which has no media type: its content is the live duplex stream.
+			var streaming = response.Content is not null && (IsUpgrade(request, response) || IsStreamingContent(response.Content));
 
 			// A finite response body is mirrored and the packet emitted once the caller has consumed it (see
 			// CapturingResponseContent). A streaming body - or no capturable body at all - emits the metadata right away, at headers.

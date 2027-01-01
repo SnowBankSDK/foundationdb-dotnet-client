@@ -233,10 +233,17 @@ namespace SnowBank.Networking.Http
 			}
 		}
 
-		/// <summary>Checks if a type implementing <see cref="HttpMessageHandler"/> is considered a "test" client that is emulating requests "in-process"</summary>
-		internal static bool IsTestClient(Type type)
+		/// <summary>Checks if a <see cref="HttpMessageHandler"/> is considered a "test" client that is emulating requests "in-process"</summary>
+		/// <remarks>A test host can wrap its handler (for example to support WebSocket connections), so the innermost handler decides.</remarks>
+		internal static bool IsTestClient(HttpMessageHandler handler)
 		{
+			while (handler is DelegatingHandler { InnerHandler: { } inner })
+			{
+				handler = inner;
+			}
+
 			// Microsoft.AspNetCore.TestHost.ClientHandler
+			var type = handler.GetType();
 			if (type.Name == "ClientHandler" && type.Namespace == "Microsoft.AspNetCore.TestHost")
 			{
 				return true;
@@ -459,7 +466,7 @@ namespace SnowBank.Networking.Http
 					}
 					default:
 					{
-						if (IsTestClient(handler.GetType()))
+						if (IsTestClient(handler))
 						{ // this is in-memory, there will be no concept of proxy, so we can simply skip all of this
 							return handler;
 						}
@@ -512,7 +519,7 @@ namespace SnowBank.Networking.Http
 					}
 					default:
 					{
-						if (IsTestClient(handler.GetType()))
+						if (IsTestClient(handler))
 						{ // this is in-memory, there will be no TLS negotiation, so we can simply skip all of this
 							return handler;
 						}
