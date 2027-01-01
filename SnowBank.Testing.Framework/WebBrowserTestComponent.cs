@@ -27,6 +27,7 @@
 namespace SnowBank.Testing.Framework
 {
 	using System.Net;
+	using System.Net.WebSockets;
 	using SnowBank.Networking;
 	using SnowBank.Networking.Http;
 	using SnowBank.Networking.PacketCapture;
@@ -106,6 +107,29 @@ namespace SnowBank.Testing.Framework
 				var responseBody = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
 				return BuildResponse(response, responseBody);
 			}
+		}
+
+		/// <summary>Opens a WebSocket of the browser on the virtual network.</summary>
+		/// <param name="url">Target URL of the WebSocket, resolved on the virtual network.</param>
+		/// <param name="protocols">Sub-protocols requested by the page.</param>
+		/// <param name="capture">When <see langword="true"/>, the handshake and the messages are captured; when <see langword="false"/>, they are not.</param>
+		/// <param name="ct">Token used to cancel the handshake. It has no effect on the open connection.</param>
+		/// <remarks>The faults of the virtual network between the browser and the target host apply to the connection.</remarks>
+		protected async Task<WebSocket> ConnectWebSocketToMeshAsync(Uri url, IEnumerable<string> protocols, bool capture, CancellationToken ct)
+		{
+			Contract.NotNull(url);
+			Contract.NotNull(protocols);
+
+			if (capture) EnsureCaptureStarted();
+
+			using var client = capture ? this.CreateHttpClient(url) : new HttpClient(this.NetworkMap.CreateTransportHandler(new BetterHttpClientOptions()));
+			return await client.ConnectWebSocketAsync(url, options =>
+			{
+				foreach (var protocol in protocols)
+				{
+					options.AddSubProtocol(protocol);
+				}
+			}, ct).ConfigureAwait(false);
 		}
 
 		/// <summary>Lazily starts the component's packet-capture manager on the first captured send, exactly once.</summary>

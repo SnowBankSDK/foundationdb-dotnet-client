@@ -32,6 +32,7 @@ namespace SnowBank.Testing.Framework.Playwright.Tests
 	using Microsoft.AspNetCore.Http;
 	using Microsoft.Playwright;
 	using NUnit.Framework;
+	using SnowBank.Networking;
 	using SnowBank.Testing.Framework;
 
 	/// <summary>Facts for the WebSocket bridge of <see cref="PlaywrightWebBrowserTestComponent"/>: a WebSocket opened by
@@ -156,6 +157,32 @@ namespace SnowBank.Testing.Framework.Playwright.Tests
 			await browser.Page.EvaluateAsync("() => window.wsSend('please-close:4000')");
 			await browser.Page.WaitForFunctionAsync(
 				"() => document.getElementById('log').textContent.includes('close:4000:server-says-bye')",
+				null,
+				new() { Timeout = 15_000 });
+		}
+
+		[Test]
+		public async Task Test_A_Cut_Of_The_Link_Ends_The_WebSocket_Of_The_Page()
+		{
+			var context = await MakeItSo(env => env.AddSimpleLan(lan =>
+			{
+				lan.WithMinimalWebHost("WEB", ConfigureEchoWebHost);
+				lan.WithPlaywrightBrowser("BROWSER");
+			}));
+
+			var web = context.GetWebHost("WEB");
+			var browser = context.GetPlaywrightBrowser("BROWSER");
+
+			await browser.Page.GotoAsync(web.GetUri("/").ToString(), new() { WaitUntil = WaitUntilState.Load });
+			await browser.Page.WaitForFunctionAsync(
+				"() => document.getElementById('log').textContent.includes('recv:echo:hello-bubble')",
+				null,
+				new() { Timeout = 15_000 });
+
+			// both hosts stay online: only the link that the page used to open its connection is cut
+			context.Topology.Cut("BROWSER", "WEB", VirtualNetworkFault.Severed);
+			await browser.Page.WaitForFunctionAsync(
+				"() => document.getElementById('log').textContent.includes('close:4001:')",
 				null,
 				new() { Timeout = 15_000 });
 		}

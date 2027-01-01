@@ -208,7 +208,7 @@ namespace SnowBank.Testing.Framework.Playwright
 			// 4. Establish the catch-all pipe intercept loop to bypass socket port bindings, forwarding through the base mesh helper
 			await BindMeshNetworkRoutingAsync(this.BrowserContext);
 
-			// 4b. Intercept page WebSockets the same way, bridging their frames to the target virtual host's in-memory TestServer
+			// 4b. Intercept page WebSockets the same way, bridging their frames to the target virtual host
 			await BindMeshWebSocketRoutingAsync(this.BrowserContext);
 
 			// consumer init scripts (W2): after the package's own scripts (network tracker + WebSocket shim), before the first page
@@ -316,14 +316,13 @@ namespace SnowBank.Testing.Framework.Playwright
 		/// <summary>Bridges one page-created WebSocket to the in-memory <c>TestServer</c> of the virtual host its URL points to.</summary>
 		/// <remarks>
 		/// <para>This is the WebSocket analog of <see cref="BindMeshNetworkRoutingAsync"/>: the page believes it holds a real
-		/// socket, but frames are pumped between the Playwright mock and a <c>TestServer.CreateWebSocketClient()</c> connection,
+		/// socket, but frames are pumped between the Playwright mock and a WebSocket opened on the virtual network,
 		/// no socket is bound, no DNS lookup happens.</para>
 		/// <para>The page side is wired BEFORE the server connect completes: early frames (e.g. the SignalR handshake, sent from
 		/// <c>onopen</c>) are queued on a send chain that starts when the server socket is up, awaiting the connect first
 		/// silently drops them, and the server then kills the connection after its handshake timeout.</para>
 		/// <para>Connect-time offline states reject the connection (like the HTTP transport), and both endpoints' online
-		/// tokens sever an ESTABLISHED bridge (close code 4001). Directional link cuts (<c>VirtualNetworkCutEdge</c>) are NOT
-		/// yet honored, the topology's edge API is internal; take this bridge there when it moves into the framework.</para>
+		/// tokens sever an ESTABLISHED bridge (close code 4001). A severed link from the browser to the host ends it the same way.</para>
 		/// </remarks>
 		private void BridgePageWebSocket(IWebSocketRoute pageWs)
 		{
@@ -364,12 +363,7 @@ namespace SnowBank.Testing.Framework.Playwright
 			if (host is VirtualNetworkTopology.SimulatedHost remote) severTokens.Add(remote.OnlineToken);
 			var severed = CancellationTokenSource.CreateLinkedTokenSource([ ..severTokens ]);
 
-			var wsClient = target.Server.CreateWebSocketClient();
-			foreach (var protocol in pageWs.Protocols)
-			{
-				wsClient.SubProtocols.Add(protocol);
-			}
-			var serverWsTask = wsClient.ConnectAsync(uri, severed.Token);
+			var serverWsTask = this.ConnectWebSocketToMeshAsync(uri, pageWs.Protocols, this.CaptureTraffic, severed.Token);
 
 			// page -> server: wired synchronously, sends chained in order behind the connect (see remarks)
 			var sendChain = (Task) serverWsTask;
@@ -457,6 +451,12 @@ namespace SnowBank.Testing.Framework.Playwright
 			catch (OperationCanceledException)
 			{ // severed: an endpoint went offline, or the test is shutting down
 				this.Log($"# <WS> bridge severed for {pageWs.Url}");
+				try { await pageWs.CloseAsync(new() { Code = 4001, Reason = "simulated connection severed" }).ConfigureAwait(false); }
+				catch { /* the page may already be gone */ }
+			}
+			catch (WebSocketException ex) when (serverWs is not null)
+			{ // the link was cut, or the server left without a close
+				this.Log($"# <WS> connection lost for {pageWs.Url}: {ex.Message}");
 				try { await pageWs.CloseAsync(new() { Code = 4001, Reason = "simulated connection severed" }).ConfigureAwait(false); }
 				catch { /* the page may already be gone */ }
 			}
