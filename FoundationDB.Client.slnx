@@ -33,6 +33,7 @@
     <Project Path="SnowBank.Core.Analyzers/SnowBank.Core.Analyzers.csproj" />
     <Project Path="SnowBank.Core.CodeFixes/SnowBank.Core.CodeFixes.csproj" />
     <Project Path="SnowBank.Networking.Http/SnowBank.Networking.Http.csproj" />
+    <Project Path="SnowBank.Networking.Http.SignalR/SnowBank.Networking.Http.SignalR.csproj" />
     <Project Path="SnowBank.Networking.PacketCapture/SnowBank.Networking.PacketCapture.csproj" />
     <Project Path="SnowBank.Serialization.Json.CodeGen/SnowBank.Serialization.Json.CodeGen.csproj" />
     <Project Path="SnowBank.Serialization.Json.CodeGen.Roslyn4.12/SnowBank.Serialization.Json.CodeGen.Roslyn4.12.csproj" />
