@@ -381,15 +381,15 @@ namespace SnowBank.Text
 			var charMap = urlSafe ? Base64UrlCharMap : Base64CharMap;
 #endif
 
-			//TODO: if StringWriter, extraire le StringBuilder, et faire une version qui écrit directement dedans !
+			//TODO: if StringWriter, extract the StringBuilder and write directly into it
 
-			// pour générer 4096 chars, il faut 3 072 bytes
-			// pour générer 65536 chars, il faut 49 152 bytes
+			// 3,072 bytes are needed to produce 4,096 chars
+			// 49,152 bytes are needed to produce 65,536 chars
 			const int CHARSIZE = 65536;
 			const int BYTESIZE = (CHARSIZE / 4) * 3;
 
 			int bufferSize = Math.Min(size, CHARSIZE);
-			bufferSize = (bufferSize + 7) & (~0x7); // arrondi a 8 supérieur, pour garder un alignement correct
+			bufferSize = (bufferSize + 7) & (~0x7); // rounded up to a multiple of 8, to keep a correct alignment
 			Span<char> chars = stackalloc char[bufferSize];
 
 			var remaining = source;
@@ -402,7 +402,7 @@ namespace SnowBank.Text
 				int n = EncodeBufferUnsafe(chars, remaining[..sz], charMap, remaining.Length > BYTESIZE ? '\0' : padChar);
 #endif
 				Contract.Debug.Assert(n <= bufferSize);
-				if (n <= 0) break; //REVIEW: dans quel cas on peut avoir <= 0 ???
+				if (n <= 0) break; //REVIEW: in which case can this be <= 0?
 				output.Write(chars);
 				remaining = remaining[sz..];
 			}
@@ -453,7 +453,7 @@ namespace SnowBank.Text
 			ref char e1 = ref Unsafe.Add(ref e0, CHARMAP_PAGE_SIZE);
 			//note: e2 == e1 ?
 
-			// vérifie que le buffer peut contenir au moins les chunks complets
+			// check that the buffer can hold at least the complete chunks
 			ref char start = ref MemoryMarshal.GetReference(output);
 			ref char stop = ref Unsafe.Add(ref start, output.Length);
 
@@ -658,10 +658,10 @@ namespace SnowBank.Text
 			if (padChar != '\0')
 			{
 				if (len < 4 || len % 4 != 0)
-				{ // doit être un multiple de 4
+				{ // must be a multiple of 4
 					throw ThrowHelper.FormatException("Invalid padding");
 				}
-				// ne doit pas y avoir plus de 2 pad chars a la fin
+				// at most 2 padding chars at the end
 				if (src[len - 1] == padChar)
 				{
 					--len;
@@ -723,7 +723,7 @@ namespace SnowBank.Text
 
 				case 1:
 				{ // 1 output byte
-					if (padChar != '\0') return -1; //impossible avec du padding
+					if (padChar != '\0') return -1; // not possible with padding
 					x = Unsafe.Add(ref d0, (int) (y & 0xFF));
 					outp = (byte) x;
 					break;

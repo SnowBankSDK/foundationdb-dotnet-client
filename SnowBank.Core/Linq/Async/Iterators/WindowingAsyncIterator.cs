@@ -31,7 +31,7 @@ namespace SnowBank.Linq.Async.Iterators
 	/// <typeparam name="TInput">Type of the items from the source sequence</typeparam>
 	public class WindowingAsyncIterator<TInput> : AsyncFilterIterator<TInput, TInput[]>
 	{
-		// Typical use cas: to merge back into arrays the result of readers that read one page at a time from the database, but return each item individually.
+		// Typical use case: to merge back into arrays the result of readers that read one page at a time from the database, but return each item individually.
 		// This iterator will attempt to reconstruct full batches from sequences of items that where all produced at the same time, so that asynchronous operations
 		// can be performed on them as soon as possible, without waiting for the next batch to arrive.
 

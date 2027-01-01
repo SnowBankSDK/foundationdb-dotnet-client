@@ -31,7 +31,7 @@ namespace SnowBank.Linq.Async.Iterators
 	/// <typeparam name="TInput">Type of the items from the source sequence</typeparam>
 	public class BatchingAsyncIterator<TInput> : AsyncFilterIterator<TInput, TInput[]>
 	{
-		// Typical use cas: to merge incoming streams of items into a sequence of arrays. This is basically the inverse of the SelectMany() operator.
+		// Typical use case: to merge incoming streams of items into a sequence of arrays. This is basically the inverse of the SelectMany() operator.
 		// This iterator should mostly be used on sequence that have either no latency (reading from an in-memory buffer) or where the latency is the same for each items.
 
 		// ITERABLE

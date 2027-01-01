@@ -875,7 +875,7 @@ namespace System
 		private static unsafe string Encode16(uint hi, ulong lo, bool separator, bool quotes, bool upper)
 		{
 			int size = SizeOf * 2 + (separator ? 2 : 0) + (quotes ? 2 : 0);
-			char* buffer = stackalloc char[32]; // max 26 mais on arrondi a 32
+			char* buffer = stackalloc char[32]; // at most 26, rounded up to 32
 
 			char* ptr = buffer;
 			if (quotes) *ptr++ = '{';
