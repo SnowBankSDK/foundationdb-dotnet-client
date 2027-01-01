@@ -138,7 +138,7 @@ namespace FoundationDB.FdbLite.Tests
 			var (pager, writer) = CreateStore(geometry);
 
 			var rnd = new Random(90125);
-			var key = new byte[FdbLiteTreePage.MaxKeyLength];
+			var key = new byte[geometry.MaxKeyLength];
 			var value = new byte[geometry.MaxInlineValueLength];
 			for (int i = 0; i < 64; i++)
 			{

@@ -98,6 +98,10 @@ namespace FoundationDB.FdbLite
 		/// <summary>Values longer than this are stored in a contiguous extent instead of inline in the leaf (one quarter of a tree page)</summary>
 		public int MaxInlineValueLength => this.PageSize >> 2;
 
+		/// <summary>Maximum length of a key, in bytes: 10,000, or less when the page is too small</summary>
+		/// <remarks>An internal page must hold at least two separators, and a separator can be as long as the longest key. With a single separator for each page, the tree would grow by one level for almost every split.</remarks>
+		public int MaxKeyLength => Math.Min(FdbLiteTreePage.MaxKeyLength, ((this.PageSize - FdbLiteTreePage.SlotsOffset(isInternal: true, prefixRegionSize: 0)) / 2) - FdbLiteTreePage.InternalCellOverhead);
+
 		/// <summary>The default geometry (32 KiB uniform): the minimax choice of the two-platform FL-17 benchmark matrix - never worse than second on any file-backed thermal tier on either measured platform</summary>
 		public static FdbLiteGeometry Default => new(15, 0);
 

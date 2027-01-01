@@ -883,7 +883,7 @@ namespace FoundationDB.FdbLite
 		/// one ordered run covers is a VALLEY: 74% at 0.2% coverage, bottoming at 67% around a tenth, then 79% at half
 		/// and 99% at full, while scattered arrival sits flat at 76%. Ordered arrival therefore only beats scattered from
 		/// roughly half the range upward, and below that it packs no better while costing up to 20x the CPU.</para>
-		/// <para>Keys and values are stored INLINE. A key longer than <see cref="FdbLiteTreePage.MaxKeyLength"/> or a
+		/// <para>Keys and values are stored INLINE. A key longer than <see cref="FdbLiteGeometry.MaxKeyLength"/> or a
 		/// value longer than <see cref="FdbLiteGeometry.MaxInlineValueLength"/> is rejected instead of being silently
 		/// truncated: the out-of-line extent path that <c>Insert</c> uses is not wired into the graft renderer yet.</para>
 		/// <para>Everything the caller can get wrong is checked BEFORE any write begins, so a rejected import leaves the
@@ -905,9 +905,10 @@ namespace FoundationDB.FdbLite
 			}
 			// the graft writes `end` as a separator when it repairs the bound the clear left behind, so the range's
 			// upper bound is held to the same ceiling as a key
-			if (end.Count > FdbLiteTreePage.MaxKeyLength)
+			int maxKeyLength = this.Pager.Geometry.MaxKeyLength;
+			if (end.Count > maxKeyLength)
 			{
-				throw new ArgumentException($"The imported range's upper bound is {end.Count} bytes long, which exceeds the maximum key length of {FdbLiteTreePage.MaxKeyLength}: the bound is written as a separator, so it is held to the same ceiling as a key.", nameof(end));
+				throw new ArgumentException($"The imported range's upper bound is {end.Count} bytes long, which exceeds the maximum key length of {maxKeyLength}: the bound is written as a separator, so it is held to the same ceiling as a key.", nameof(end));
 			}
 
 			int maxInline = this.Pager.Geometry.MaxInlineValueLength;
@@ -916,9 +917,9 @@ namespace FoundationDB.FdbLite
 			{
 				var key = kv.Key.Span;
 				var value = kv.Value.Span;
-				if (key.Length > FdbLiteTreePage.MaxKeyLength)
+				if (key.Length > maxKeyLength)
 				{
-					throw new ArgumentException($"The key at index {cells.Count} of the run is {key.Length} bytes long, which exceeds the maximum key length of {FdbLiteTreePage.MaxKeyLength}.", nameof(run));
+					throw new ArgumentException($"The key at index {cells.Count} of the run is {key.Length} bytes long, which exceeds the maximum key length of {maxKeyLength}.", nameof(run));
 				}
 				if (value.Length > maxInline)
 				{

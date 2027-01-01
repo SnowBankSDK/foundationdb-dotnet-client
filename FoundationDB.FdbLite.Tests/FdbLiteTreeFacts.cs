@@ -261,7 +261,7 @@ namespace FoundationDB.FdbLite.Tests
 			var rnd = new Random(999);
 			for (int i = 0; i < 60; i++)
 			{
-				var key = new byte[rnd.Next(9_000, 10_001)];
+				var key = new byte[rnd.Next(7_000, geometry.MaxKeyLength + 1)];
 				rnd.NextBytes(key);
 				var value = new byte[rnd.Next(0, geometry.MaxInlineValueLength + 1)];
 				rnd.NextBytes(value);
@@ -275,6 +275,52 @@ namespace FoundationDB.FdbLite.Tests
 				Assert.That(v.SequenceEqual(kv.Value), Is.True);
 			}
 			Assert.That(ScanForward(pager, Published(writer)), Is.EqualTo(model.Keys.ToList()));
+		}
+
+		[Test]
+		public void Test_Longest_Keys_Do_Not_Make_The_Tree_Too_Deep()
+		{
+			foreach (var geometry in TestGeometries.All)
+			{
+				using var engine = FdbLiteEngine.Create(new FdbLiteHeapPager(geometry));
+				var rnd = new Random(90125);
+				var keys = new List<byte[]>();
+				for (int i = 0; i < 1_000; i++)
+				{
+					var key = new byte[geometry.MaxKeyLength];
+					rnd.NextBytes(key);
+					engine.Write((ulong) i + 1, writer => writer.Insert(key, [ 1, 2, 3 ]));
+					keys.Add(key);
+				}
+
+				keys.Sort(ByteArrayComparer.Instance);
+				Assert.That(ScanForward(engine.Pager, engine.Durable.RootPageId), Is.EqualTo(keys), $"{geometry}");
+
+				Assert.That(engine.Write(1_001, writer => writer.RemoveRange([ ], [ 0xFF, 0xFF, 0xFF ])), Is.EqualTo(keys.Count), $"{geometry}");
+				FdbLiteFreeSpaceFacts.AssertConservation(engine, $"{geometry}");
+			}
+		}
+
+		[Test]
+		public void Test_Insert_Throws_When_The_Key_Is_Too_Long_For_The_Page_Size()
+		{
+			Assert.That(FdbLiteGeometry.Uniform(14).MaxKeyLength, Is.EqualTo(8_118));
+			Assert.That(FdbLiteGeometry.Default.MaxKeyLength, Is.EqualTo(10_000));
+
+			foreach (var geometry in TestGeometries.All)
+			{
+				using var engine = FdbLiteEngine.Create(new FdbLiteHeapPager(geometry));
+				engine.Write(1, writer => writer.Insert(new byte[geometry.MaxKeyLength], default));
+
+				Assert.That(
+					() => engine.Write(2, writer => writer.Insert(new byte[geometry.MaxKeyLength + 1], default)),
+					Throws.ArgumentException.With.Message.Contains($"{geometry.MaxKeyLength}").And.Message.Contains($"{geometry.PageSize}")
+				);
+
+				// the store still works
+				engine.Write(2, writer => writer.Insert("hello"u8, "world"u8));
+				Assert.That(engine.Durable.KeyCount, Is.EqualTo(2));
+			}
 		}
 
 		[Test]

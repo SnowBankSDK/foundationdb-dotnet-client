@@ -47,7 +47,11 @@ namespace FoundationDB.FdbLite
 			this.Generation = generation;
 			this.Root = root;
 			this.PageBufferPool = pageBufferPool;
+			this.MaxKeyLength = pager.Geometry.MaxKeyLength;
 		}
+
+		/// <summary>Maximum length of a key for the page size of this store</summary>
+		private int MaxKeyLength { get; }
 
 		/// <summary>Free list of page-sized image buffers, or <c>null</c> when this writer allocates its own.</summary>
 		private FdbLitePageBufferPool? PageBufferPool { get; }
@@ -451,10 +455,18 @@ namespace FoundationDB.FdbLite
 				: this.Buffer is null ? sourcePage.Slice(this.ValueOffset, this.ValueLength) : this.Buffer.AsSpan(this.ValueOffset, this.ValueLength);
 		}
 
+		[DoesNotReturn, StackTraceHidden, MethodImpl(MethodImplOptions.NoInlining)]
+		private static void ThrowKeyTooLong(int length, FdbLiteGeometry geometry)
+			=> throw new ArgumentException($"The key is {length} bytes long, which exceeds the maximum key length of {geometry.MaxKeyLength} bytes for a store with pages of {geometry.PageSize} bytes.", "key");
+
 		/// <summary>Inserts or replaces one key; values above the inline threshold go to a contiguous extent.</summary>
+		/// <exception cref="ArgumentException">The key is longer than <see cref="FdbLiteGeometry.MaxKeyLength"/>.</exception>
 		public void Insert(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value)
 		{
-			Contract.Requires(key.Length <= FdbLiteTreePage.MaxKeyLength);
+			if (key.Length > this.MaxKeyLength)
+			{
+				ThrowKeyTooLong(key.Length, this.Pager.Geometry);
+			}
 			// an out-of-line value is ONE contiguous block run, and a run cannot straddle a mapping region:
 			// that is the value ceiling, surfaced here with its name instead of as an internal allocator
 			// contract failure several frames deep
@@ -675,11 +687,34 @@ namespace FoundationDB.FdbLite
 			// the root may have been relocated, and may have split (possibly more than once)
 			while (siblings.Length > 0)
 			{
+				EnsureCanGrow(firstId);
 				var grown = BuildRootLevel(firstId, siblings);
 				firstId = grown.FirstId;
 				siblings = AsSiblingSpan(grown);
 			}
 			this.Root = firstId;
+		}
+
+		/// <summary>Throws when one more level above <paramref name="pageId"/> would make the tree deeper than a cursor can read.</summary>
+		/// <remarks>Only called when the root splits, so the walk down the tree is rare.</remarks>
+		private void EnsureCanGrow(uint pageId)
+		{
+			int levels = 1; // the new root
+			while (true)
+			{
+				var page = ReadPage(pageId);
+				if (FdbLitePageHeader.GetPageType(page) == FdbLitePageType.Leaf)
+				{
+					break;
+				}
+				levels++;
+				pageId = FdbLiteTreePage.GetChild(page, 0);
+			}
+
+			if (levels >= MaxDepth)
+			{
+				throw new InvalidOperationException($"The tree already has the maximum number of levels ({MaxDepth}). A store with very long keys needs larger pages: this one has pages of {this.Pager.Geometry.PageSize} bytes.");
+			}
 		}
 
 		#region Deletion...
