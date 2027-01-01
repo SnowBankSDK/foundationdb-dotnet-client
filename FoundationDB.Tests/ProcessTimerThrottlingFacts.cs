@@ -1,4 +1,4 @@
-#region Copyright (c) 2023-2026 SnowBank SAS
+#region Copyright (c) 2023-2027 SnowBank SAS
 // All rights reserved.
 // 
 // Redistribution and use in source and binary forms, with or without
