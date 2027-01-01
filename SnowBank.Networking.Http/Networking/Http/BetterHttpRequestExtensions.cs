@@ -205,11 +205,10 @@ namespace SnowBank.Networking.Http
 		public static Task SendAsync(this HttpClient client, HttpRequestMessage request, Action<BetterHttpClientContext> handler, CancellationToken ct)
 			=> SendCoreAsync<object?>(client, request, handler, ct);
 
-		/// <summary>Sends an HTTP request to the remote target, and processes the response.</summary>
-		private static async Task<TResult> SendCoreAsync<TResult>(HttpClient client, HttpRequestMessage request, Delegate handler, CancellationToken ct)
+		/// <summary>Creates the context of a request and attaches it to the request, before the client sends it</summary>
+		/// <remarks>The caller must then run <see cref="ConfigureAsync"/>.</remarks>
+		internal static BetterHttpClientContext CreateContext(HttpClient client, HttpRequestMessage request, CancellationToken ct)
 		{
-			Contract.Debug.Requires(client != null && request != null && handler != null);
-
 			// A client built by IBetterHttpClientFactory carries a runtime (its resolved client options, including the per-shell
 			// overlay). Any other client (typed, keyed, plain factory client) has none: the context starts with placeholder
 			// options, and the in-chain BetterHttpPipelineHandler fills in the name's resolved options when the request
@@ -218,7 +217,6 @@ namespace SnowBank.Networking.Http
 			var options = attached ? runtime!.Options : BetterHttpClientOptions.Empty;
 			var clock = attached ? runtime!.Clock : SystemClock.Instance;
 
-			var startedAt = clock.GetCurrentInstant();
 			var context = new BetterHttpClientContext()
 			{
 				Id = NewRequestId(attached ? runtime!.Id : "adhoc"),
@@ -230,42 +228,56 @@ namespace SnowBank.Networking.Http
 				Cancellation = ct,
 				State = new(StringComparer.Ordinal),
 				Request = request,
-				CreatedAt = startedAt,
+				CreatedAt = clock.GetCurrentInstant(),
 			};
+
+			request.Options.Set(OptionKey, context);
+			return context;
+		}
+
+		/// <summary>Runs the Configure stage of a request whose context was created by <see cref="CreateContext"/></summary>
+		internal static async ValueTask ConfigureAsync(BetterHttpClientContext context)
+		{
+			// throw immediately if already cancelled!
+			context.Cancellation.ThrowIfCancellationRequested();
+
+			if (context.HasResolvedOptions)
+			{ // the shell's overlay options win: run the Configure stage here, with them; the pipeline handler skips it.
+				var options = context.Options;
+				context.SetStage(BetterHttpClientStage.Configure);
+#pragma warning disable CS0618 // the pipeline still executes legacy filters until consumers migrate to DelegatingHandlers
+				foreach (var filter in options.Filters)
+				{
+					Contract.Debug.Assert(filter != null);
+					try
+					{
+						await filter.Configure(context).ConfigureAwait(false);
+					}
+					catch (Exception e)
+					{
+						if (!(options.Hooks?.OnFilterError(context, e) ?? false))
+						{
+							throw;
+						}
+					}
+				}
+#pragma warning restore CS0618
+				options.Hooks?.OnConfigured(context);
+			}
+		}
+
+		/// <summary>Sends an HTTP request to the remote target, and processes the response.</summary>
+		private static async Task<TResult> SendCoreAsync<TResult>(HttpClient client, HttpRequestMessage request, Delegate handler, CancellationToken ct)
+		{
+			Contract.Debug.Requires(client != null && request != null && handler != null);
+
+			var context = CreateContext(client, request, ct);
+			var options = context.Options;
+			var clock = context.Clock;
 
 			try
 			{
-				request.Options.Set(OptionKey, context);
-
-				// throw immediately if already cancelled!
-				ct.ThrowIfCancellationRequested();
-
-				#region Configure...
-
-				if (attached)
-				{ // the shell's overlay options win: run the Configure stage here, with them; the pipeline handler skips it.
-					context.SetStage(BetterHttpClientStage.Configure);
-#pragma warning disable CS0618 // the pipeline still executes legacy filters until consumers migrate to DelegatingHandlers
-					foreach (var filter in options.Filters)
-					{
-						Contract.Debug.Assert(filter != null);
-						try
-						{
-							await filter.Configure(context).ConfigureAwait(false);
-						}
-						catch (Exception e)
-						{
-							if (!(options.Hooks?.OnFilterError(context, e) ?? false))
-							{
-								throw;
-							}
-						}
-					}
-#pragma warning restore CS0618
-					options.Hooks?.OnConfigured(context);
-				}
-
-				#endregion
+				await ConfigureAsync(context).ConfigureAwait(false);
 
 				using (request)
 				{
@@ -291,36 +303,9 @@ namespace SnowBank.Networking.Http
 
 					using (res)
 					{
-						// from here on, read the options back from the context: for a plain client the pipeline handler has
-						// filled in the name's resolved options during the send (the pre-send local still holds the placeholder).
-						options = context.Options;
-
 						#region Prepare Response...
 
-						context.SetStage(BetterHttpClientStage.PrepareResponse);
-						try
-						{
-#pragma warning disable CS0618 // the pipeline still executes legacy filters until consumers migrate to DelegatingHandlers
-							foreach (var filter in options.Filters)
-							{
-								try
-								{
-									await filter.PrepareResponse(context).ConfigureAwait(false);
-								}
-								catch (Exception e)
-								{
-									options.Hooks?.OnFilterError(context, e);
-								}
-							}
-#pragma warning restore CS0618
-
-							options.Hooks?.OnResponsePrepared(context);
-						}
-						catch (Exception)
-						{
-							context.FailedStage ??= context.Stage;
-							throw;
-						}
+						await PrepareResponseAsync(context).ConfigureAwait(false);
 
 						#endregion
 
@@ -371,25 +356,7 @@ namespace SnowBank.Networking.Http
 						{
 							#region Complete Response...
 
-							context.ReceiveCompletedAt = clock.GetCurrentInstant();
-							context.SetStage(BetterHttpClientStage.CompleteResponse);
-#pragma warning disable CS0618 // the pipeline still executes legacy filters until consumers migrate to DelegatingHandlers
-							foreach (var filter in options.Filters)
-							{
-								try
-								{
-									await filter.CompleteResponse(context).ConfigureAwait(false);
-								}
-								catch (Exception e)
-								{
-									if (!(options.Hooks?.OnFilterError(context, e) ?? false))
-									{
-										throw;
-									}
-								}
-							}
-#pragma warning restore CS0618
-							options.Hooks?.OnResponseCompleted(context);
+							await CompleteResponseAsync(context).ConfigureAwait(false);
 
 							#endregion
 						}
@@ -400,10 +367,7 @@ namespace SnowBank.Networking.Http
 			}
 			catch (Exception e)
 			{
-				context.Error = ExceptionDispatchInfo.Capture(e);
-				context.FailedStage ??= context.Stage;
-				// read back from the context: a send that failed mid-chain may have had its options filled by the pipeline handler
-				context.Options.Hooks?.OnError(context, e);
+				OnFailed(context, e);
 				throw;
 			}
 			finally
@@ -414,6 +378,109 @@ namespace SnowBank.Networking.Http
 
 				#endregion
 			}
+		}
+
+		/// <summary>Sends the handshake of a WebSocket, with the same stages as any other request</summary>
+		/// <remarks>The caller must dispose the response: it holds the open connection.</remarks>
+		internal static async Task<HttpResponseMessage> SendHandshakeAsync(HttpClient client, HttpRequestMessage request, CancellationToken ct)
+		{
+			var context = CreateContext(client, request, ct);
+			HttpResponseMessage? response = null;
+			try
+			{
+				await ConfigureAsync(context).ConfigureAwait(false);
+
+				context.SendStartedAt = context.Clock.GetCurrentInstant();
+				try
+				{
+					response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+					context.OriginalResponse = response;
+				}
+				catch (Exception)
+				{
+					context.SendCompletedAt = context.Clock.GetCurrentInstant();
+					throw;
+				}
+
+				await PrepareResponseAsync(context).ConfigureAwait(false);
+				context.SetStage(BetterHttpClientStage.HandleResponse);
+				context.ReceiveStartedAt = context.Clock.GetCurrentInstant();
+				await CompleteResponseAsync(context).ConfigureAwait(false);
+			}
+			catch (Exception e)
+			{
+				response?.Dispose();
+				OnFailed(context, e);
+				throw;
+			}
+			finally
+			{
+				await FinalizeQuery(context).ConfigureAwait(false);
+			}
+			return response;
+		}
+
+		// Read the options from the context in all the stages that follow the send: for a plain client, the pipeline handler has
+		// filled in the name's resolved options during the send.
+
+		private static async ValueTask PrepareResponseAsync(BetterHttpClientContext context)
+		{
+			var options = context.Options;
+			context.SetStage(BetterHttpClientStage.PrepareResponse);
+			try
+			{
+#pragma warning disable CS0618 // the pipeline still executes legacy filters until consumers migrate to DelegatingHandlers
+				foreach (var filter in options.Filters)
+				{
+					try
+					{
+						await filter.PrepareResponse(context).ConfigureAwait(false);
+					}
+					catch (Exception e)
+					{
+						options.Hooks?.OnFilterError(context, e);
+					}
+				}
+#pragma warning restore CS0618
+
+				options.Hooks?.OnResponsePrepared(context);
+			}
+			catch (Exception)
+			{
+				context.FailedStage ??= context.Stage;
+				throw;
+			}
+		}
+
+		private static async ValueTask CompleteResponseAsync(BetterHttpClientContext context)
+		{
+			var options = context.Options;
+			context.ReceiveCompletedAt = context.Clock.GetCurrentInstant();
+			context.SetStage(BetterHttpClientStage.CompleteResponse);
+#pragma warning disable CS0618 // the pipeline still executes legacy filters until consumers migrate to DelegatingHandlers
+			foreach (var filter in options.Filters)
+			{
+				try
+				{
+					await filter.CompleteResponse(context).ConfigureAwait(false);
+				}
+				catch (Exception e)
+				{
+					if (!(options.Hooks?.OnFilterError(context, e) ?? false))
+					{
+						throw;
+					}
+				}
+			}
+#pragma warning restore CS0618
+			options.Hooks?.OnResponseCompleted(context);
+		}
+
+		private static void OnFailed(BetterHttpClientContext context, Exception error)
+		{
+			context.Error = ExceptionDispatchInfo.Capture(error);
+			context.FailedStage ??= context.Stage;
+			context.Options.Hooks?.OnError(context, error);
 		}
 
 		private static async Task FinalizeQuery(BetterHttpClientContext context)

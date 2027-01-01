@@ -506,7 +506,26 @@ namespace SnowBank.Networking.Http
 
 		protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken ct) => CheatCodes.SendInvoker(Sockets, request, ct);
 
-		protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => CheatCodes.SendAsyncInvoker(Sockets, request, ct);
+		protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+			=> request.Options.TryGetValue(BetterHttpWebSocketExtensions.PlainHandshakeKey, out var isPlain) && isPlain && request.RequestUri?.Scheme == "http"
+				? SendPlainWebSocketHandshakeAsync(request, ct)
+				: CheatCodes.SendAsyncInvoker(Sockets, request, ct);
+
+		/// <summary>Sends the handshake of a plain <c>ws</c> WebSocket</summary>
+		/// <remarks>The handlers above the transport see an <c>http</c> URI. The sockets need the <c>ws</c> scheme: when there is a proxy, it makes them open a tunnel, because a proxy does not forward an upgrade. A handler may have moved the request to <c>https</c>: this one is sent as it is.</remarks>
+		private async Task<HttpResponseMessage> SendPlainWebSocketHandshakeAsync(HttpRequestMessage request, CancellationToken ct)
+		{
+			var uri = request.RequestUri!;
+			request.RequestUri = BetterHttpWebSocketExtensions.WithScheme(uri, "ws");
+			try
+			{
+				return await CheatCodes.SendAsyncInvoker(Sockets, request, ct).ConfigureAwait(false);
+			}
+			finally
+			{
+				request.RequestUri = uri;
+			}
+		}
 
 		/// <summary>Invokes the <see cref="HttpMessageHandler.Send"/> internal method of the wrapped handler</summary>
 		/// <remarks>This method is marked "protected internal" and would not be accessible otherwise.</remarks>
