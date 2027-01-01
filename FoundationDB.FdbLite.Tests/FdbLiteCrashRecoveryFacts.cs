@@ -365,6 +365,30 @@ namespace FoundationDB.FdbLite.Tests
 		}
 
 		[Test]
+		public void Test_A_Page_Damaged_After_Its_First_Read_Is_Not_Copied([Values] bool delete)
+		{ // without a check before the copy, the new page gets a valid checksum over the damaged bytes
+			var pager = new FdbLiteHeapPager(FdbLiteGeometry.Uniform(14));
+			using var engine = FdbLiteEngine.Create(pager);
+			engine.Write(1, w =>
+			{
+				for (int i = 0; i < 10; i++)
+				{
+					w.Insert([ (byte) i ], new byte[100]);
+				}
+			});
+			uint root = engine.Durable.RootPageId;
+			Assert.That(FdbLiteTreeReader.TryGetValue(pager, root, [ 0 ], out _), Is.True);
+			Assert.That(pager.IsTouched(root), Is.True);
+
+			int last = pager.Geometry.BlocksPerPage - 1;
+			var block = pager.ReadBlocks(root + (uint) last, 1).ToArray();
+			block[^1] ^= 1; // in the value of the first key
+			pager.WriteBlocks(root + (uint) last, block);
+
+			Assert.That(() => engine.Write(2, w => { if (delete) { w.Remove([ 9 ]); } else { w.Insert([ 20 ], new byte[10]); } }), Throws.InstanceOf<InvalidDataException>());
+		}
+
+		[Test]
 		public void Diag_Completed_Commit_Images_Are_Identical()
 		{
 			var rnd = new Random(9999);

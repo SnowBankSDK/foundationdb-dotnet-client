@@ -77,6 +77,9 @@ namespace FoundationDB.FdbLite
 		/// <summary>Pages allocated by this generation (rebuilt in place instead of copied)</summary>
 		private HashSet<uint> Shadow { get; } = [ ];
 
+		/// <summary>Clean pages whose checksum this generation verified</summary>
+		private HashSet<uint> VerifiedPages { get; } = [ ];
+
 		/// <summary>Page images this generation has modified but not yet handed to the pager, by page id.</summary>
 		/// <remarks>
 		/// <para>A page touched N times in one generation reaches the pager ONCE, at <see cref="FlushDirtyPages"/>: without this, every mutation writes a whole page image, so a bulk load writes a full page per inserted key.</para>
@@ -2877,7 +2880,21 @@ namespace FoundationDB.FdbLite
 				return buffered;
 			}
 
-			return FdbLiteTreeReader.ReadPageVerified(this.Pager, pageId);
+			if (!this.Pager.TrackFirstTouch || !this.VerifiedPages.Add(pageId))
+			{
+				return this.Pager.ReadBlocks(pageId, this.Pager.Geometry.BlocksPerPage);
+			}
+
+			// The writer copies the cells of this page into a new page, whose checksum is then valid whatever the
+			// bytes are. A check at the first read since the pager opened is not enough: the page can be damaged later.
+			var page = this.Pager.ReadBlocks(pageId, this.Pager.Geometry.BlocksPerPage);
+			if (!FdbLitePageHeader.Verify(page, pageId))
+			{
+				this.VerifiedPages.Remove(pageId);
+				throw new InvalidDataException($"Tree page {pageId} fails its checksum (on-disk corruption)");
+			}
+			this.Pager.MarkTouched(pageId);
+			return page;
 		}
 
 		/// <summary>Records a page image for this generation: in place when this generation owns the page, else copy-on-write to a fresh page (queueing the old one for delayed free).</summary>
