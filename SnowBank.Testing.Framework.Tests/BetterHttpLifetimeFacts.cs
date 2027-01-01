@@ -750,6 +750,103 @@ namespace SnowBank.Testing.Framework.Tests
 			await manager.DrainAsync(this.Cancellation);
 		}
 
+		[Test]
+		public async Task Test_Drain_Waits_For_The_Last_Packets_When_The_Capture_Is_Stopping()
+		{
+			// PrepareShutdown completes the queue while the sinks still process the last packets: a drain must wait for
+			// these packets, although no signal can enter the queue any more.
+			var sink = new GatedSink();
+			await using var provider = CreateCaptureServices(sink);
+			var manager = provider.GetRequiredService<PacketCaptureManager>();
+			manager.Start();
+
+			await SendThroughCapture(provider, new StringContent("pong"));
+			await sink.Entered.Task.WaitAsync(this.Cancellation);
+
+			manager.PrepareShutdown();
+			var drain = manager.DrainAsync(this.Cancellation);
+			Assert.That(drain.IsCompleted, Is.False, "the sink still holds the last packet");
+
+			sink.Release.SetResult();
+			await drain.WaitAsync(this.Cancellation);
+			Assert.That(sink.Count, Is.EqualTo(1), "the last packet must reach the sink before the drain completes");
+			Assert.That(async () => await manager.DrainAsync(this.Cancellation), Throws.Nothing, "nothing remains to drain");
+		}
+
+		[Test]
+		public async Task Test_Requests_Still_Succeed_When_The_Capture_Is_Stopping()
+		{
+			// A host that stops completes the queue of the capture before its last outbound requests end. These requests
+			// are not captured, and the caller must see their own outcome.
+			var sink = new GatedSink();
+			sink.Release.SetResult();
+			await using var provider = CreateCaptureServices(sink);
+			var manager = provider.GetRequiredService<PacketCaptureManager>();
+			manager.Start();
+			manager.PrepareShutdown();
+
+			// a streaming response is emitted at headers, from inside the send
+			Assert.That(await SendThroughCapture(provider, new StringContent("data: pong", mediaType: new("text/event-stream"))), Is.EqualTo("data: pong"));
+
+			// a failed request is emitted before its error reaches the caller
+			Assert.That(async () => await SendThroughCapture(provider, null), Throws.InstanceOf<HttpRequestException>());
+
+			await manager.DrainAsync(this.Cancellation);
+			Assert.That(sink.Count, Is.Zero, "a capture that stops records nothing more");
+		}
+
+		private static ServiceProvider CreateCaptureServices(IPacketCaptureSink sink)
+		{
+			var services = new ServiceCollection();
+			services.AddLogging();
+			services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+			services.AddSingleton<NodaTime.IClock>(NodaTime.SystemClock.Instance);
+			services.AddPacketCapture((options, _) =>
+			{
+				options.Enabled = true;
+				options.Sinks.Add(sink);
+			});
+			return services.BuildServiceProvider();
+		}
+
+		/// <summary>Sends one request through the capture handler, and returns the body of the response</summary>
+		/// <param name="content">Content of the response, or <c>null</c> for a request that fails</param>
+		private async Task<string> SendThroughCapture(IServiceProvider provider, HttpContent? content)
+		{
+			var capture = provider.GetRequiredKeyedService<DelegatingHandler>(BetterHttpClientExtensions.CaptureHandlerServiceKey);
+			capture.InnerHandler = new CannedHandler(content);
+			using var invoker = new HttpMessageInvoker(capture);
+			using var response = await invoker.SendAsync(new HttpRequestMessage(HttpMethod.Get, "http://capture.lan.simulated/ping"), this.Cancellation);
+			return await response.Content.ReadAsStringAsync(this.Cancellation);
+		}
+
+		private sealed class CannedHandler(HttpContent? content) : HttpMessageHandler
+		{
+			protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+				=> content is not null
+					? Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { RequestMessage = request, Content = content })
+					: Task.FromException<HttpResponseMessage>(new HttpRequestException("unreachable"));
+		}
+
+		/// <summary>Sink that holds each batch until the test releases it</summary>
+		private sealed class GatedSink : IPacketCaptureSink
+		{
+			public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+			public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+			public int Count;
+
+			public string Name => "gated";
+
+			public async ValueTask Emit(ReadOnlyMemory<CapturedPacket> packets, CancellationToken cancellationToken)
+			{
+				this.Entered.TrySetResult();
+				await this.Release.Task.WaitAsync(cancellationToken);
+				Interlocked.Add(ref this.Count, packets.Length);
+			}
+		}
+
 		private sealed class TrackingHandler : HttpMessageHandler
 		{
 			public bool Disposed { get; private set; }

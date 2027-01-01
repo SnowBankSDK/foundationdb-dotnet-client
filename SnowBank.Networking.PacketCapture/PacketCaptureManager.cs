@@ -160,49 +160,24 @@ namespace SnowBank.Networking.PacketCapture
 			Contract.NotNull(metadata);
 			Contract.Debug.Requires(metadata.Request != null);
 			Contract.Debug.Requires(metadata.Response != null);
-			var ct = this.Lifetime.Token;
-			return ct.IsCancellationRequested
-				? default
-				: this.Pipeline.Writer.WriteAsync((metadata, requestBody, responseBody, null), ct);
+
+			// the queue is unbounded, so a write only fails once the capture is stopping: the packet is dropped, and the request it describes must not fail
+			this.Pipeline.Writer.TryWrite((metadata, requestBody, responseBody, null));
+			return default;
 		}
 
 		public async Task DrainAsync(CancellationToken ct)
 		{
-			if (!this.RunTask.IsCompleted)
-			{
-				using (var cts = CancellationTokenSource.CreateLinkedTokenSource(this.Lifetime.Token, ct))
-				{
-					cts.Token.ThrowIfCancellationRequested();
+			ct.ThrowIfCancellationRequested();
 
-					var tcs = new TaskCompletionSource();
-					try
-					{
-						await this.Pipeline.Writer.WriteAsync((null, default, default, tcs), cts.Token);
+			if (this.RunTask.IsCompleted) return;
 
-						// we must stop if:
-						// - our signal is triggered by the run task
-						// - the run task has stopped for one reason or another
-						// - the caller's CancellationToken is triggered
-						var delay = Task.Delay(Timeout.Infinite, cts.Token);
-						var t = await Task.WhenAny(tcs.Task, delay, this.RunTask);
-						if (t == delay)
-						{
-							Contract.Debug.Assert(ct.IsCancellationRequested);
-							tcs.TrySetCanceled(cts.Token);
-							ct.ThrowIfCancellationRequested();
-							//note: should always throw!
-						}
-						else if (t == tcs.Task)
-						{
-							await t;
-						}
-					}
-					finally
-					{
-						tcs.TrySetResult();
-					}
-				}
-			}
+			// once the capture is stopping, the queue takes no new entry: the run task ends after the packets that remain
+			var tcs = new TaskCompletionSource();
+			var drained = this.Pipeline.Writer.TryWrite((null, default, default, tcs)) ? tcs.Task : this.RunTask;
+
+			// the run task can also end before it reads the signal
+			await Task.WhenAny(drained, this.RunTask).WaitAsync(ct);
 		}
 
 		private async Task Run()
