@@ -46,6 +46,7 @@
 
 	<ItemGroup>
 		<ProjectReference Include="..\SnowBank.Testing.Common\SnowBank.Testing.Common.csproj" />
+		<ProjectReference Include="..\SnowBank.Networking.Http.SignalR\SnowBank.Networking.Http.SignalR.csproj" />
 		<ProjectReference Include="..\SnowBank.Networking.PacketCapture\SnowBank.Networking.PacketCapture.csproj" />
 	</ItemGroup>
 

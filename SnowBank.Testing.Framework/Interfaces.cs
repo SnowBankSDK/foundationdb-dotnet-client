@@ -26,6 +26,7 @@
 
 namespace SnowBank.Testing.Framework
 {
+	using Microsoft.AspNetCore.Http.Connections;
 	using Microsoft.AspNetCore.SignalR.Client;
 	using SnowBank.Networking.Http;
 	using SnowBank.Networking.PacketCapture;
@@ -288,9 +289,42 @@ namespace SnowBank.Testing.Framework
 
 		#region SignalR...
 
+		/// <summary>Prepares a SignalR connection from this host to itself</summary>
+		/// <param name="path">Path of the hub</param>
+		/// <param name="accessTokenProvider">Returns the access token sent with the requests, if there is one</param>
+		/// <remarks>With a <see cref="DistributedTestComponent"/>, the connection uses a WebSocket, then falls back to server-sent events and to long polling.</remarks>
 		IHubConnectionBuilder GetHubConnectionBuilder(string path, Func<Task<string?>>? accessTokenProvider = null);
 
+		/// <summary>Prepares a SignalR connection to another host</summary>
+		/// <param name="remote">Host of the hub</param>
+		/// <param name="path">Path of the hub</param>
+		/// <param name="accessTokenProvider">Returns the access token sent with the requests, if there is one</param>
+		/// <remarks>
+		/// <para>With a <see cref="DistributedTestComponent"/>, the connection uses a WebSocket, then falls back to server-sent events and to long polling.</para>
+		/// <para>The requests start from <paramref name="remote"/> and not from this host, so a fault between the two hosts has no effect on them. Use the overload with a choice of transport to test such a fault.</para>
+		/// </remarks>
 		IHubConnectionBuilder GetHubConnectionBuilder(IDistributedWebTestComponent remote, string path, Func<Task<string?>>? accessTokenProvider = null);
+
+		/// <summary>Prepares a SignalR connection from this host to itself, with a choice of transport</summary>
+		/// <param name="path">Path of the hub</param>
+		/// <param name="transports">Transports that the connection can use (ex: <see cref="HttpTransportType.WebSockets"/>)</param>
+		/// <param name="accessTokenProvider">Returns the access token sent with the requests, if there is one</param>
+		IHubConnectionBuilder GetHubConnectionBuilder(string path, HttpTransportType transports, Func<Task<string?>>? accessTokenProvider = null)
+			=> GetHubConnectionBuilder(this, path, transports, accessTokenProvider);
+
+		/// <summary>Prepares a SignalR connection from this host to another one, with a choice of transport</summary>
+		/// <param name="remote">Host of the hub</param>
+		/// <param name="path">Path of the hub</param>
+		/// <param name="transports">Transports that the connection can use (ex: <see cref="HttpTransportType.WebSockets"/>)</param>
+		/// <param name="accessTokenProvider">Returns the access token sent with the requests, if there is one</param>
+		/// <remarks>
+		/// <para>With a <see cref="DistributedTestComponent"/>, the connection starts from this host, so the faults of the virtual network between the two hosts apply to it.</para>
+		/// <para>The default implementation only supports <see cref="HttpTransports.All"/>: it calls the overload that has no choice of transport.</para>
+		/// </remarks>
+		IHubConnectionBuilder GetHubConnectionBuilder(IDistributedWebTestComponent remote, string path, HttpTransportType transports, Func<Task<string?>>? accessTokenProvider = null)
+			=> transports == HttpTransports.All
+				? GetHubConnectionBuilder(remote, path, accessTokenProvider)
+				: throw new NotSupportedException("This component does not support a choice of transport for its SignalR connections.");
 
 		#endregion
 

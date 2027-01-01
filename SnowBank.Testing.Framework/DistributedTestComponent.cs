@@ -427,27 +427,47 @@ namespace SnowBank.Testing.Framework
 		[Obsolete("Renamed: use CreateRestClient(hostOrAddress, configure).", error: false)]
 		public RestHttpProtocol GetRestClient(Uri hostOrAddress, Action<RestHttpClientOptions>? configure = null) => CreateRestClient(hostOrAddress, configure);
 
+		/// <inheritdoc cref="IDistributedWebTestComponent.GetHubConnectionBuilder(string,Func{Task{string}})"/>
 		public IHubConnectionBuilder GetHubConnectionBuilder(string path, Func<Task<string?>>? accessTokenProvider = null) => GetHubConnectionBuilder(this, path, accessTokenProvider);
 
+		/// <inheritdoc cref="IDistributedWebTestComponent.GetHubConnectionBuilder(IDistributedWebTestComponent,string,Func{Task{string}})"/>
 		public IHubConnectionBuilder GetHubConnectionBuilder(IDistributedWebTestComponent remote, string path, Func<Task<string?>>? accessTokenProvider = null)
+			=> CreateHubConnectionBuilder(remote, remote, path, HttpTransports.All, accessTokenProvider);
+
+		/// <inheritdoc cref="IDistributedWebTestComponent.GetHubConnectionBuilder(string,HttpTransportType,Func{Task{string}})"/>
+		public IHubConnectionBuilder GetHubConnectionBuilder(string path, HttpTransportType transports, Func<Task<string?>>? accessTokenProvider = null) => GetHubConnectionBuilder(this, path, transports, accessTokenProvider);
+
+		/// <inheritdoc cref="IDistributedWebTestComponent.GetHubConnectionBuilder(IDistributedWebTestComponent,string,HttpTransportType,Func{Task{string}})"/>
+		public IHubConnectionBuilder GetHubConnectionBuilder(IDistributedWebTestComponent remote, string path, HttpTransportType transports, Func<Task<string?>>? accessTokenProvider = null)
+			=> CreateHubConnectionBuilder(this, remote, path, transports, accessTokenProvider);
+
+		/// <summary>Prepares a SignalR connection between two hosts</summary>
+		/// <param name="origin">Host that sends the requests: its default HTTP client opens the connection, so the packet capture sees it</param>
+		/// <param name="remote">Host of the hub</param>
+		/// <param name="path">Path of the hub</param>
+		/// <param name="transports">Transports that the connection can use</param>
+		/// <param name="accessTokenProvider">Returns the access token sent with the requests, if there is one</param>
+		private static IHubConnectionBuilder CreateHubConnectionBuilder(IDistributedWebTestComponent origin, IDistributedWebTestComponent remote, string path, HttpTransportType transports, Func<Task<string?>>? accessTokenProvider)
 		{
-			var uri = remote.GetUri(path);
+			Contract.NotNull(remote);
 
-			var builder = new HubConnectionBuilder()
-				.WithUrl(uri, options =>
+			return new HubConnectionBuilder()
+				.WithUrl(remote.GetUri(path), options =>
 				{
-					options.Transports = HttpTransportType.ServerSentEvents;
+					options.Transports = transports;
 					options.AccessTokenProvider = accessTokenProvider;
-					options.HttpMessageHandlerFactory = (_) =>
-					{
-						// pooled chain for the SignalR connection: it carries the full pipeline (packet capture included), while the
-						// target host is still resolved per-request from the request URI. This is what makes SignalR traffic captured too.
-						var handlerFactory = remote.GetRequiredService<IHttpMessageHandlerFactory>();
-						return handlerFactory.CreateHandler(BetterHttpClientExtensions.DefaultClientName);
-					};
+					options.UseBetterHttpClient(new HostMessageHandlerFactory(origin));
 				});
+		}
 
-			return builder;
+		/// <summary>Creates the message handlers of a host with its current services</summary>
+		/// <remarks>A restart of the host replaces its services. A connection that starts again after the restart needs the new ones.</remarks>
+		private sealed class HostMessageHandlerFactory(IDistributedWebTestComponent host) : IHttpMessageHandlerFactory
+		{
+
+			/// <inheritdoc />
+			public HttpMessageHandler CreateHandler(string name) => host.GetRequiredService<IHttpMessageHandlerFactory>().CreateHandler(name);
+
 		}
 
 		/// <summary>Allows the component to register with the global test context</summary>
