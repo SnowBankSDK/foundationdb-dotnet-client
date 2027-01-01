@@ -266,9 +266,9 @@ namespace SnowBank.Testing.Framework
 		/// <exception cref="InvalidOperationException">If the host is not ready yet.</exception>
 		protected HttpMessageHandler CreateHttpHandler()
 		{
-			var handler = m_server?.CreateHandler();
+			var server = m_server ?? throw new InvalidOperationException($"Test server is not ready on {this.Id} yet ({this.State})");
 			//TODO: custom config?
-			return handler ?? throw new InvalidOperationException($"Test server is not ready on {this.Id} yet ({this.State})");
+			return new TestServerUpgradeHandler(server);
 		}
 
 		/// <summary>Adds HTTP request headers that tag the source and target virtual host for this request</summary>

@@ -287,7 +287,8 @@ namespace SnowBank.Networking
 					// a later offline/online cycle leaves this connection aborted (latched) while a freshly-opened one uses
 					// the renewed token. The edge's CutToken joins them, so a directional Severed cut aborts the established
 					// streams that were initiated over this edge (and only those - the reverse direction keeps flowing).
-					var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, this.Map.Host.OnlineToken, host.OnlineToken, edge.CutToken);
+					var (localOnline, remoteOnline, edgeCut) = (this.Map.Host.OnlineToken, host.OnlineToken, edge.CutToken);
+					var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, localOnline, remoteOnline, edgeCut);
 
 					// The byte flow of the established connection is gated per direction, so a Blackhole cut landing later
 					// silences it without erroring anything: request bytes flow over this edge (from -> to), response bytes
@@ -296,7 +297,7 @@ namespace SnowBank.Networking
 					var reverseEdge = this.Map.Topology.GetOrCreateCutEdge(host.Id, this.Map.Host.Id);
 					if (request.Content is not null)
 					{
-						request.Content = new FaultGatedContent(request.Content, edge, this.Map.Topology, this.Map.Host.OnlineToken, host.OnlineToken);
+						request.Content = new FaultGatedContent(request.Content, edge, this.Map.Topology, localOnline, remoteOnline);
 					}
 
 					// `linked` registers callbacks on the hosts' long-lived OnlineTokens, so it must be disposed or they pile
@@ -304,7 +305,7 @@ namespace SnowBank.Networking
 					// the body is done: its read stream ends/errors/disposes, or the response is disposed (see SendAndReleaseAsync).
 					// cancellationToken (the caller's own token, as opposed to `linked`, which also folds in the hosts' internal
 					// online/cut tokens) is passed through separately, so a mid-flight cancellation can be given the canonical shape.
-					return SendAndReleaseAsync(invoker, request, linked, cancellationToken, reverseEdge, this.Map.Topology, this.Map.Host.OnlineToken, host.OnlineToken);
+					return SendAndReleaseAsync(invoker, request, linked, cancellationToken, edge, reverseEdge, this.Map.Topology, localOnline, remoteOnline, edgeCut);
 				}
 
 				throw SimulatePortNotBoundFailure(hostName, port, $"Found no port {port} bound on location '{remote}' of target host '{host.Id}', visible from host '{this.Map.Host.Id}' ({this.Map.Host.Fqdn})");
@@ -352,7 +353,7 @@ namespace SnowBank.Networking
 		/// source until GC. That is bounded (one per live connection) and not a per-request leak - completed and
 		/// reconnected calls release deterministically. Releasing those at host-teardown would require either the sinks
 		/// disposing their calls/connections, or a host-teardown signal plumbed into the virtual transport.</remarks>
-		private static async Task<HttpResponseMessage> SendAndReleaseAsync(HttpMessageInvoker invoker, HttpRequestMessage request, CancellationTokenSource linked, CancellationToken callerCancellationToken, VirtualNetworkCutEdge reverseEdge, VirtualNetworkTopology topology, CancellationToken localOnline, CancellationToken remoteOnline)
+		private static async Task<HttpResponseMessage> SendAndReleaseAsync(HttpMessageInvoker invoker, HttpRequestMessage request, CancellationTokenSource linked, CancellationToken callerCancellationToken, VirtualNetworkCutEdge edge, VirtualNetworkCutEdge reverseEdge, VirtualNetworkTopology topology, CancellationToken localOnline, CancellationToken remoteOnline, CancellationToken edgeCut)
 		{
 			HttpResponseMessage response;
 			try
@@ -380,6 +381,14 @@ namespace SnowBank.Networking
 				response.Dispose();
 				linked.Dispose();
 				throw new OperationCanceledException(callerCancellationToken);
+			}
+
+			if (response.StatusCode == HttpStatusCode.SwitchingProtocols)
+			{ // an upgraded connection (WebSocket): a single stream carries the bytes of both directions, and outlives the request
+				var inner = await response.Content.ReadAsStreamAsync(CancellationToken.None).ConfigureAwait(false);
+				response.Content = new UpgradedContent(new UpgradedStream(inner, readEdge: reverseEdge, writeEdge: edge, topology, localOnline, remoteOnline, edgeCut));
+				linked.Dispose(); // the new stream watches the network by itself, and the token of the caller only covers the handshake
+				return response;
 			}
 
 			if (response.Content is not null)
@@ -592,6 +601,207 @@ namespace SnowBank.Networking
 				}
 				await base.DisposeAsync().ConfigureAwait(false);
 			}
+		}
+
+		/// <summary>Stream of an upgraded connection (WebSocket), subject to the faults of the virtual network in both directions</summary>
+		/// <remarks>
+		/// <para>Each direction crosses its own edge. While its edge is blackholed, a read or a write waits in silence, then fails with a timeout after <see cref="VirtualNetworkFault.NoticeAfter"/>. The bytes that a pending read receives during the blackhole are held until the edge is restored.</para>
+		/// <para>When one of the two hosts goes offline, or when the edge used to open the connection is severed, the connection is reset: the pending operations and all the later ones fail with an <see cref="IOException"/> that carries a <see cref="System.Net.Sockets.SocketException"/> (<c>ConnectionReset</c>), and the server side is closed. They never fail with an <see cref="OperationCanceledException"/>, which a caller would read as its own cancellation.</para>
+		/// <para>The stream stays registered with the two hosts and with the edge until the first of these events: it is disposed, the peer ends the connection, or the network resets it. A caller that drops an open connection without disposing it keeps this one registration until then.</para>
+		/// </remarks>
+		private sealed class UpgradedStream : Stream
+		{
+
+			public UpgradedStream(Stream inner, VirtualNetworkCutEdge readEdge, VirtualNetworkCutEdge writeEdge, VirtualNetworkTopology topology, CancellationToken localOnline, CancellationToken remoteOnline, CancellationToken edgeCut)
+			{
+				this.Inner = inner;
+				this.ReadEdge = readEdge;
+				this.WriteEdge = writeEdge;
+				this.Topology = topology;
+				this.NetworkCut = CancellationTokenSource.CreateLinkedTokenSource(localOnline, remoteOnline, edgeCut);
+				this.NetworkCut.Token.UnsafeRegister(static state => ((UpgradedStream) state!).OnNetworkCut(), this);
+			}
+
+			private Stream Inner { get; }
+
+			/// <summary>Edge crossed by the bytes that arrive from the remote host</summary>
+			private VirtualNetworkCutEdge ReadEdge { get; }
+
+			/// <summary>Edge crossed by the bytes sent to the remote host</summary>
+			private VirtualNetworkCutEdge WriteEdge { get; }
+
+			private VirtualNetworkTopology Topology { get; }
+
+			/// <summary>Cancelled when the network resets this connection</summary>
+			private CancellationTokenSource NetworkCut { get; }
+
+			/// <summary>Completed when the network resets this connection</summary>
+			private TaskCompletionSource Reset { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+			private bool IsReset => this.Reset.Task.IsCompleted;
+
+			private void OnNetworkCut()
+			{
+				this.Reset.TrySetResult();
+				// wakes up the pending operations, and closes the connection on the server
+				this.Inner.Dispose();
+			}
+
+			private static IOException SimulateFailure(bool writing, System.Net.Sockets.SocketError error)
+			{
+				var cause = new System.Net.Sockets.SocketException((int) error);
+				return new(writing ? $"Unable to write data to the transport connection: {cause.Message}" : $"Unable to read data from the transport connection: {cause.Message}", cause);
+			}
+
+			/// <summary>Waits while the edge is blackholed</summary>
+			private async ValueTask WaitForEdgeAsync(VirtualNetworkCutEdge edge, bool writing, CancellationToken ct)
+			{
+				while (true)
+				{
+					if (this.IsReset) throw SimulateFailure(writing, System.Net.Sockets.SocketError.ConnectionReset);
+
+					var restored = edge.WhenRestored; // must be read before the fault, or a restore between the two would be missed
+					if (edge.ActiveFault is not { Kind: VirtualNetworkFaultKind.Blackhole } fault) return;
+
+					using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+					var deadline = Task.Delay(fault.NoticeAfter ?? Timeout.InfiniteTimeSpan, this.Topology.Time, cts.Token);
+					var winner = await Task.WhenAny(this.Reset.Task, restored, deadline).ConfigureAwait(false);
+					if (winner == deadline)
+					{
+						await deadline.ConfigureAwait(false); // throws if the caller cancelled the operation
+						throw SimulateFailure(writing, System.Net.Sockets.SocketError.TimedOut);
+					}
+					await cts.CancelAsync().ConfigureAwait(false); // releases the timer
+				}
+			}
+
+			/// <inheritdoc />
+			public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+			{
+				await WaitForEdgeAsync(this.ReadEdge, writing: false, cancellationToken).ConfigureAwait(false);
+				int read;
+				try
+				{
+					read = await this.Inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+				}
+				catch (Exception) when (this.IsReset)
+				{
+					throw SimulateFailure(writing: false, System.Net.Sockets.SocketError.ConnectionReset);
+				}
+				// the edge may have changed while the read was waiting for these bytes
+				await WaitForEdgeAsync(this.ReadEdge, writing: false, cancellationToken).ConfigureAwait(false);
+
+				if (read == 0 && buffer.Length > 0)
+				{ // the peer ended the connection
+					this.NetworkCut.Dispose();
+				}
+				return read;
+			}
+
+			/// <inheritdoc />
+			public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+			{
+				await WaitForEdgeAsync(this.WriteEdge, writing: true, cancellationToken).ConfigureAwait(false);
+				try
+				{
+					await this.Inner.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+				}
+				catch (Exception) when (this.IsReset)
+				{
+					throw SimulateFailure(writing: true, System.Net.Sockets.SocketError.ConnectionReset);
+				}
+			}
+
+			/// <inheritdoc />
+			public override async Task FlushAsync(CancellationToken cancellationToken)
+			{
+				await WaitForEdgeAsync(this.WriteEdge, writing: true, cancellationToken).ConfigureAwait(false);
+				try
+				{
+					await this.Inner.FlushAsync(cancellationToken).ConfigureAwait(false);
+				}
+				catch (Exception) when (this.IsReset)
+				{
+					throw SimulateFailure(writing: true, System.Net.Sockets.SocketError.ConnectionReset);
+				}
+			}
+
+			/// <inheritdoc />
+			public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+			/// <inheritdoc />
+			public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+			/// <inheritdoc />
+			public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count), CancellationToken.None).AsTask().GetAwaiter().GetResult();
+
+			/// <inheritdoc />
+			public override void Write(byte[] buffer, int offset, int count) => WriteAsync(buffer.AsMemory(offset, count), CancellationToken.None).AsTask().GetAwaiter().GetResult();
+
+			/// <inheritdoc />
+			public override void Flush() => FlushAsync(CancellationToken.None).GetAwaiter().GetResult();
+
+			/// <inheritdoc />
+			public override bool CanRead => true;
+
+			/// <inheritdoc />
+			public override bool CanWrite => true;
+
+			/// <inheritdoc />
+			public override bool CanSeek => false;
+
+			/// <inheritdoc />
+			public override long Length => throw new NotSupportedException();
+
+			/// <inheritdoc />
+			public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+			/// <inheritdoc />
+			public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+			/// <inheritdoc />
+			public override void SetLength(long value) => throw new NotSupportedException();
+
+			/// <inheritdoc />
+			protected override void Dispose(bool disposing)
+			{
+				if (disposing)
+				{
+					this.NetworkCut.Dispose();
+					this.Inner.Dispose();
+				}
+				base.Dispose(disposing);
+			}
+
+		}
+
+		/// <summary>Content of a <c>101 Switching Protocols</c> response: the stream of the upgraded connection</summary>
+		private sealed class UpgradedContent(Stream stream) : HttpContent
+		{
+
+			/// <inheritdoc />
+			protected override Stream CreateContentReadStream(CancellationToken cancellationToken) => stream;
+
+			/// <inheritdoc />
+			protected override Task<Stream> CreateContentReadStreamAsync() => Task.FromResult(stream);
+
+			/// <inheritdoc />
+			protected override Task SerializeToStreamAsync(Stream target, TransportContext? context) => throw new NotSupportedException("An upgraded connection cannot be buffered.");
+
+			/// <inheritdoc />
+			protected override bool TryComputeLength(out long length)
+			{
+				length = 0;
+				return false;
+			}
+
+			/// <inheritdoc />
+			protected override void Dispose(bool disposing)
+			{
+				if (disposing) stream.Dispose();
+				base.Dispose(disposing);
+			}
+
 		}
 
 		/// <summary>Forwards an <see cref="HttpContent"/> and disposes the linked token source when the content is disposed.</summary>
