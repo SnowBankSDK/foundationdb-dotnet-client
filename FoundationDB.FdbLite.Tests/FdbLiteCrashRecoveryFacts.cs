@@ -191,7 +191,9 @@ namespace FoundationDB.FdbLite.Tests
 
 			public void Prefetch(uint firstBlock, uint count) => this.Live.Prefetch(firstBlock, count);
 
-			public bool MarkTouched(uint firstBlock) => this.Live.MarkTouched(firstBlock);
+			public bool IsTouched(uint firstBlock) => this.Live.IsTouched(firstBlock);
+
+			public void MarkTouched(uint firstBlock) => this.Live.MarkTouched(firstBlock);
 
 			public void ResetFirstTouch() => this.Live.ResetFirstTouch();
 
@@ -308,7 +310,33 @@ namespace FoundationDB.FdbLite.Tests
 			engine.Commit(w, 1);
 			uint root = engine.Durable.RootPageId;
 			Assert.That(root, Is.Not.Zero);
-			Assert.That(pager.MarkTouched(root), Is.False, "the root page was WRITTEN by this open: its first read must not count as a first touch (no pointless re-verification of bytes this process computed)");
+			Assert.That(pager.IsTouched(root), Is.True, "the root page was WRITTEN by this open: its first read must not count as a first touch (no pointless re-verification of bytes this process computed)");
+		}
+
+		[Test]
+		public void Test_A_Damaged_Page_Is_Reported_On_Every_Read([Values] bool largeValue)
+		{
+			var pager = new FdbLiteHeapPager(FdbLiteGeometry.Uniform(14));
+			using var engine = FdbLiteEngine.Create(pager);
+			byte[] key = [ 1 ];
+			engine.Write(1, w => w.Insert(key, new byte[largeValue ? 100_000 : 10]));
+
+			uint damaged = engine.Durable.RootPageId;
+			if (largeValue)
+			{
+				var page = pager.ReadBlocks(damaged, pager.Geometry.BlocksPerPage);
+				damaged = FdbLiteTreePage.GetLeafExtentDescriptor(page, 0).StartBlock;
+			}
+			var block = pager.ReadBlocks(damaged, 1).ToArray();
+			block[^1] ^= 1;
+			pager.WriteBlocks(damaged, block);
+			pager.ResetFirstTouch(); // same state as after a restart
+
+			for (int i = 0; i < 3; i++)
+			{
+				Assert.That(() => FdbLiteTreeReader.TryGetValue(pager, engine.Durable.RootPageId, key, out _), Throws.InstanceOf<InvalidDataException>(), $"read {i}");
+			}
+			Assert.That(() => engine.Write(2, w => w.Insert(key, new byte[20])), largeValue ? Throws.Nothing : Throws.InstanceOf<InvalidDataException>(), "the writer");
 		}
 
 		[Test]

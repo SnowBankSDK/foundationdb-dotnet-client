@@ -70,15 +70,18 @@ namespace FoundationDB.FdbLite
 		/// <summary>Advisory: the caller is about to read this block run; start fetching it (read-ahead / <c>madvise(WILLNEED)</c>). Best effort - a pager without the capability does nothing. Turns a chain of one-at-a-time demand faults into overlapped device reads, which is the difference between QD1 latency per page and the drive's actual bandwidth.</summary>
 		void Prefetch(uint firstBlock, uint count);
 
-		/// <summary>Enables the first-touch tracking behind <see cref="MarkTouched"/> (on by default). Turn off to measure the raw read path: readers then skip checksum verification entirely.</summary>
+		/// <summary>Enables the first-touch tracking behind <see cref="IsTouched"/> (on by default). Turn off to measure the raw read path: readers then skip checksum verification entirely.</summary>
 		bool TrackFirstTouch { get; set; }
 
 		/// <summary>Forgets every recorded touch, so the next read of ANY block pays first-touch checksum verification again. The measurement counterpart of <see cref="TrackFirstTouch"/>: off = pretend everything is verified, reset = pretend nothing is.</summary>
 		void ResetFirstTouch();
 
-		/// <summary>True exactly once per block since this pager opened; always false when <see cref="TrackFirstTouch"/> is off.</summary>
-		/// <remarks>The gate of read-path verification: the caller that receives <c>true</c> performs the one-time checksum check of the page (or extent) starting at that block. Content the process writes afterwards is its own sealed bytes, so a block never needs re-verification within one open; rot that develops AFTER a block's first touch is the offline audit's job.</remarks>
-		bool MarkTouched(uint firstBlock);
+		/// <summary>True when the content that starts at this block was already verified, or written, since this pager opened. Always true when <see cref="TrackFirstTouch"/> is off.</summary>
+		/// <remarks>When the result is <c>false</c>, the caller checks the checksum of the page (or extent), then calls <see cref="MarkTouched"/> only if it is correct: a damaged page fails on every read. Two concurrent readers can both verify the same page, which is harmless.</remarks>
+		bool IsTouched(uint firstBlock);
+
+		/// <summary>Records that the content that starts at this block is known to be correct: its checksum was verified, or this process wrote it.</summary>
+		void MarkTouched(uint firstBlock);
 
 	}
 
@@ -137,8 +140,16 @@ namespace FoundationDB.FdbLite
 			}
 		}
 
-		/// <summary>True exactly once per block (best effort under concurrent growth): the caller that gets <c>true</c> owns the one-time verification.</summary>
-		public bool MarkTouched(uint block)
+		/// <summary>True when the block was marked</summary>
+		public bool IsTouched(uint block)
+		{
+			int index = (int) (block >> 6);
+			var bits = Volatile.Read(ref this.Bits);
+			return index < bits.Length && (Volatile.Read(ref bits[index]) & (1L << (int) (block & 63))) != 0;
+		}
+
+		/// <summary>Marks the block</summary>
+		public void MarkTouched(uint block)
 		{
 			int index = (int) (block >> 6);
 			var bits = Volatile.Read(ref this.Bits);
@@ -147,7 +158,7 @@ namespace FoundationDB.FdbLite
 				bits = GrowTo(index + 1);
 			}
 			long mask = 1L << (int) (block & 63);
-			return (Interlocked.Or(ref bits[index], mask) & mask) == 0;
+			Interlocked.Or(ref bits[index], mask);
 		}
 
 		private long[] GrowTo(int minimumLength)

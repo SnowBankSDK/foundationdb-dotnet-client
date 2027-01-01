@@ -66,9 +66,13 @@ namespace FoundationDB.FdbLite
 		internal static ReadOnlySpan<byte> ReadPageVerified(IFdbLitePager pager, uint pageId)
 		{
 			var page = pager.ReadBlocks(pageId, pager.Geometry.BlocksPerPage);
-			if (pager.MarkTouched(pageId) && !FdbLitePageHeader.Verify(page, pageId))
+			if (!pager.IsTouched(pageId))
 			{
-				throw new InvalidDataException($"Tree page {pageId} fails its checksum (on-disk corruption)");
+				if (!FdbLitePageHeader.Verify(page, pageId))
+				{
+					throw new InvalidDataException($"Tree page {pageId} fails its checksum (on-disk corruption)");
+				}
+				pager.MarkTouched(pageId);
 			}
 			return page;
 		}
@@ -91,9 +95,13 @@ namespace FoundationDB.FdbLite
 		{
 			var (start, blockCount, totalLength, checksum) = FdbLiteTreePage.GetLeafExtentDescriptor(leaf, slot);
 			var payload = pager.ReadBlocks(start, blockCount)[..(int) totalLength];
-			if (pager.MarkTouched(start) && FdbLiteTreePage.ComputeExtentChecksum(payload, start) != checksum)
+			if (!pager.IsTouched(start))
 			{
-				throw new InvalidDataException($"Extent at block {start} ({totalLength} bytes) fails its checksum (on-disk corruption)");
+				if (FdbLiteTreePage.ComputeExtentChecksum(payload, start) != checksum)
+				{
+					throw new InvalidDataException($"Extent at block {start} ({totalLength} bytes) fails its checksum (on-disk corruption)");
+				}
+				pager.MarkTouched(start);
 			}
 			return payload;
 		}

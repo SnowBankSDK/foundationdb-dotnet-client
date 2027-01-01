@@ -64,7 +64,10 @@ namespace FoundationDB.FdbLite
 		private FdbLiteTouchMap Touched { get; } = new();
 
 		/// <inheritdoc />
-		public bool MarkTouched(uint firstBlock) => this.TrackFirstTouch && this.Touched.MarkTouched(firstBlock);
+		public bool IsTouched(uint firstBlock) => !this.TrackFirstTouch || this.Touched.IsTouched(firstBlock);
+
+		/// <inheritdoc />
+		public void MarkTouched(uint firstBlock) => this.Touched.MarkTouched(firstBlock);
 
 		/// <inheritdoc />
 		public void ResetFirstTouch() => this.Touched.Reset();

@@ -72,7 +72,9 @@ namespace FoundationDB.FdbLite.Tests
 			public void Grow(uint minimumBlockCount) => this.Inner.Grow(minimumBlockCount);
 			public void Truncate(uint newBlockCount) => this.Inner.Truncate(newBlockCount);
 			public bool TrackFirstTouch { get => this.Inner.TrackFirstTouch; set => this.Inner.TrackFirstTouch = value; }
-			public bool MarkTouched(uint firstBlock) => this.Inner.MarkTouched(firstBlock);
+			public bool IsTouched(uint firstBlock) => this.Inner.IsTouched(firstBlock);
+
+			public void MarkTouched(uint firstBlock) => this.Inner.MarkTouched(firstBlock);
 
 			public void ResetFirstTouch() => this.Inner.ResetFirstTouch();
 			public void PunchHole(uint firstBlock, uint count) => this.Inner.PunchHole(firstBlock, count);

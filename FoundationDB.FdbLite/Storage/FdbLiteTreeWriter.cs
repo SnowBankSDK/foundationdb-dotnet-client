@@ -113,11 +113,14 @@ namespace FoundationDB.FdbLite
 			public uint RegionSizeInBlocks => this.Inner.RegionSizeInBlocks;
 
 			/// <inheritdoc />
-			/// <remarks>Always off: a buffered image is unsealed mid-generation (its checksum lands at flush), so first-touch verification through this view would reject the writer's own work; clean blocks verify through the REAL pager's map.</remarks>
-			public bool TrackFirstTouch { get => false; set { } }
+			public bool TrackFirstTouch { get => this.Inner.TrackFirstTouch; set => this.Inner.TrackFirstTouch = value; }
 
 			/// <inheritdoc />
-			public bool MarkTouched(uint firstBlock) => false;
+			/// <remarks>A buffered image has no checksum before the flush, so there is nothing to verify.</remarks>
+			public bool IsTouched(uint firstBlock) => this.Writer.Dirty.ContainsKey(firstBlock) || this.Inner.IsTouched(firstBlock);
+
+			/// <inheritdoc />
+			public void MarkTouched(uint firstBlock) => this.Inner.MarkTouched(firstBlock);
 
 			/// <inheritdoc />
 			public void PunchHole(uint firstBlock, uint count) => this.Inner.PunchHole(firstBlock, count);
@@ -2876,15 +2879,7 @@ namespace FoundationDB.FdbLite
 				return buffered;
 			}
 
-			var page = this.Pager.ReadBlocks(pageId, this.Pager.Geometry.BlocksPerPage);
-			if (!this.Shadow.Contains(pageId) && this.Pager.MarkTouched(pageId) && !FdbLitePageHeader.Verify(page, pageId))
-			{ // verification is per FIRST TOUCH of a block since the pager opened (the shared MarkTouched gate the
-			  // readers use): a shadowed page was written by this same writer, and a previously touched page was
-			  // either verified then or sealed by this process, so re-hashing would check our own bytes against
-			  // our own checksum - which is also why this stopped hashing EVERY clean read, as it used to
-				throw new InvalidDataException($"Corrupted tree page {pageId}");
-			}
-			return page;
+			return FdbLiteTreeReader.ReadPageVerified(this.Pager, pageId);
 		}
 
 		/// <summary>Records a page image for this generation: in place when this generation owns the page, else copy-on-write to a fresh page (queueing the old one for delayed free).</summary>
