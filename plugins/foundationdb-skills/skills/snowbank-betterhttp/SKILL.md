@@ -99,9 +99,10 @@ Every kind of client gives the same policy, because the policy lives in the chai
 |---|---|---|
 | Request-scoped (controllers, per-request services) | typed or keyed client | `AddHttpClient<CatalogService>()` (ctor-injected `HttpClient`), or `.AddAsKeyed()` then `[FromKeyedServices("Catalog")] HttpClient` |
 | Singletons, static-cached factories | `IHttpClientFactory` | `factory.CreateClient("Catalog")`, `using var` per operation |
-| Third-party libs that build their own client (gRPC, SignalR, Kiota) | `IHttpMessageHandlerFactory` | `factory.CreateHandler("Catalog")` returns the bare pooled chain |
+| Third-party libs that build their own client (gRPC, SignalR, Kiota) | `IHttpMessageHandlerFactory` | `factory.CreateHandler("Catalog")` returns the bare pooled chain (for SignalR, call `UseBetterHttpClient`, see below) |
+| WebSockets | any of the `HttpClient` above | `client.ConnectWebSocketAsync(uri, ct)` returns a standard `WebSocket` |
 
-All four carry the name's full policy, including packet capture inside tests. A plain `HttpClient` is enough: a service can depend on `HttpClient` (typed client) and receive a fully configured instance.
+All of them carry the name's full policy, including packet capture inside tests. A plain `HttpClient` is enough: a service can depend on `HttpClient` (typed client) and receive a fully configured instance.
 
 ```csharp
 // a singleton that talks to Catalog:
@@ -126,6 +127,35 @@ public sealed class CatalogGateway
 Holding one client long-lived is correct (late binding keeps routing it against the live network), but the per-operation `CreateClient` idiom stays the convention for long-lived services: creation is cheap and `Dispose` never closes sockets.
 
 > **Legacy:** `IBetterHttpClientFactory.CreateClient(...)` and the `BetterHttpClient` wrapper still resolve, now under `[Obsolete]` warnings. They are no longer the primary way to get a client. Section 10 lists the replacements.
+
+### WebSockets and SignalR
+
+A `ClientWebSocket` opens its own connection, so the handlers, credentials, TLS policy, proxy and packet capture of the application do not apply to it. Open the WebSocket through a named client instead:
+
+```csharp
+using var client = this.Clients.CreateClient("Catalog");
+using var socket = await client.ConnectWebSocketAsync(new Uri("wss://catalog.example/live"), options =>
+{
+    options.AddSubProtocol("v2");
+    options.SetRequestHeader("X-Region", "eu");
+}, ct);
+```
+
+- The handlers of the name see the handshake as a `GET` to `https://` (or `http://`), with the default headers of the client. The token only covers the handshake.
+- The TLS, proxy, cookie and credential settings belong to the name: the call throws `InvalidOperationException` when they are set on the socket options.
+- You can dispose the `HttpClient` while the socket is open.
+
+For a SignalR client, reference `SnowBank.Networking.Http.SignalR` and call `UseBetterHttpClient`. The negotiation and every transport then go through the named client. Without this call, a SignalR connection that uses a WebSocket goes around it:
+
+```csharp
+var connection = new HubConnectionBuilder()
+    .WithUrl("https://catalog.example/hub", options =>
+    {
+        options.Transports = HttpTransportType.WebSockets;
+        options.UseBetterHttpClient(handlers, "Catalog"); // IHttpMessageHandlerFactory
+    })
+    .Build();
+```
 
 ## 4. Making requests
 
@@ -230,6 +260,8 @@ services.AddOpenTelemetry().WithTracing(t => t.AddBetterHttpInstrumentation());
 ```
 
 Packet capture also works outside tests. After `services.AddPacketCapture(...)` (namespace `SnowBank.Networking.PacketCapture`), every pooled chain carries the capture handler, and the settings come from the `PacketCapture` configuration section (`Enabled`, `AllowedFields`, `Sinks`: `Memory`, `File`, `Console`, `Trace`, `Debug`). Requests are captured only when `Enabled` is true, and the capture starts with the host, a generic host included. Add `app.UsePacketCapture()` to capture inbound requests as well.
+
+A WebSocket opened with `ConnectWebSocketAsync` gives one packet for the handshake, then one packet per message in each direction (method `WS`, details in `Metadata.WebSocket`). The body of a message follows the `RequestBody` and `ResponseBody` fields, and is cut at `MaxWebSocketMessageBody` (1 MiB by default, 0 for no body).
 
 > **Retired scope:** the `BetterHttpShellOptions` override (passed to the old `factory.CreateClient(baseAddress, shell, name)`) is gone. Put policy on the name, or set it on the request itself.
 

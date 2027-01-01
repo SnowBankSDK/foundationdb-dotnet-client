@@ -16,7 +16,8 @@ Documented here:
 Shipped, not yet documented here:
 
 - **`SnowBank.Shell`**: a command shell and prompt engine.
-- **`SnowBank.Networking.Http`**: an HTTP client stack with retry and instrumentation.
+- **`SnowBank.Networking.Http`**: an HTTP client stack with retry and instrumentation, for requests and WebSockets.
+- **`SnowBank.Networking.Http.SignalR`**: connects SignalR clients through this HTTP client stack.
 - **`SnowBank.Serialization.Json.CodeGen`**: the Roslyn source generator behind CrystalJson's generated converters.
 - **`SnowBank.Testing`**: a distributed-test framework.
 

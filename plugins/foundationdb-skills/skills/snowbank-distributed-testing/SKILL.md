@@ -101,6 +101,27 @@ public class MyFacts : DistributedTest
 - `WithPlaywrightBrowser(id, configure)` (from the `SnowBank.Testing.Framework.Playwright` package): a real headless Chromium on the virtual network, driven via `browser.Page` (a standard Playwright `IPage`). Builder hooks: `WithVirtualClock`, `WithRemoteDebugging(port)`, `WithBrowserOptions` / `WithContextOptions` (tweak the launch and context options on top of the package defaults), `WithInitScript(js)`, `WithConsoleFormatter(msg => ...)` (reformat or drop JS-console lines), and `WithSnapshots(...)` (full-page PNGs plus an HTML contact sheet into the per-test output dir). `IPage.WaitForPageReadyAsync(ct, ..., readyPredicate)` waits for DOM plus network-quiet, plus an optional application-readiness predicate. These tests need Chromium (auto-installed on first run) and are usually `[Explicit]`.
 - Use the injected **`IClock`** for time inside the simulated nodes (it can be a fake clock); use `context.RealClock` only for wall-clock measurements.
 
+### SignalR clients and WebSockets
+
+`GetHubConnectionBuilder(remote, path, transports)` prepares a SignalR connection from a host to another one:
+
+```csharp
+var client = context.GetWebHost("CLIENT");
+var server = context.GetWebHost("SERVER");
+await using var connection = client.GetHubConnectionBuilder(server, "/hub", HttpTransportType.WebSockets).Build();
+await connection.StartAsync(this.Cancellation);
+```
+
+Without `transports`, the connection uses a WebSocket, then falls back to server-sent events and to long polling, like a SignalR client with its default options. Pass `transports` to force one transport, and in every test that cuts the network or takes a host offline: without this argument, the requests start from `remote` itself, so a fault between the two hosts has no effect on them. `HttpTransports.All` keeps the fallback.
+
+WebSockets go over the virtual network like other requests, those of a Playwright page included:
+
+- `SetOffline(true)` on either host ends an open WebSocket.
+- `context.Topology.Cut(from, to, VirtualNetworkFault.Severed)` ends the WebSockets that `from` opened to `to`.
+- `VirtualNetworkFault.Blackhole()` holds the messages of one direction until `Restore(from, to)`. The other direction still works.
+
+Call `app.UseWebSockets()` on a simulated host when the application accepts the sockets itself. `MapHub` does not need it.
+
 ## The virtual network: the external network and egress safety
 
 Every simulated host's outbound HTTP rides the virtual network. Three networks and their DNS conventions:
@@ -202,7 +223,7 @@ context.GetWebHost("CLIENT").SetTimelineLogLevel(LogLevel.Debug);
 foreach (var p in context.GetNetworkPackets(p => p.Metadata.Uri?.Contains("/x") == true)) { /* ... */ }
 ```
 
-**What is captured (and what is not).** Capture rides the pooled handler chain as an in-chain handler on *every* registered policy bundle, so it observes any consumer of that chain — not only `BetterHttpClient` send-extension calls, but also a **bare `HttpMessageHandler`** drawn from `IHttpMessageHandlerFactory.CreateHandler(name)`, the shape gRPC channels and SignalR connections use. Their traffic therefore shows up as `H` lines too. Only the deliberately-raw transport (`INetworkMap.CreateTransportHandler`, taken where a path opts out of the pipeline on purpose) stays uncaptured. A long-lived **streaming** response — `application/grpc*` (a gRPC duplex body) or `text/event-stream` (Server-Sent Events) — is captured **at headers only**: request metadata plus response status/headers, the body never mirrored and flagged `Streaming` on the packet, so the live stream is never interposed on or torn. Every **finite** response keeps its exact, complete body capture.
+**What is captured (and what is not).** Capture rides the pooled handler chain as an in-chain handler on *every* registered policy bundle, so it observes any consumer of that chain — not only `BetterHttpClient` send-extension calls, but also a **bare `HttpMessageHandler`** drawn from `IHttpMessageHandlerFactory.CreateHandler(name)`, the shape gRPC channels and SignalR connections use. Their traffic therefore shows up as `H` lines too. Only the deliberately-raw transport (`INetworkMap.CreateTransportHandler`, taken where a path opts out of the pipeline on purpose) stays uncaptured. A long-lived **streaming** response — `application/grpc*` (a gRPC duplex body) or `text/event-stream` (Server-Sent Events) — is captured **at headers only**: request metadata plus response status/headers, the body never mirrored and flagged `Streaming` on the packet, so the live stream is never interposed on or torn. Every **finite** response keeps its exact, complete body capture. A **WebSocket** is captured message by message: one `H` line for the handshake, then one `WS` line per message in each direction, when it is opened with `ConnectWebSocketAsync` or by a SignalR client set up with `UseBetterHttpClient`.
 
 ### Reading order, fast
 
