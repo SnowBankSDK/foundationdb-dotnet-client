@@ -31,6 +31,7 @@ namespace SnowBank.Networking.PacketCapture
 	using System.IO;
 	using System.Net;
 	using System.Net.Http;
+	using SnowBank.Networking.Http;
 
 	/// <summary>Delegating handler that captures every request flowing through a pooled <c>BetterHttp</c> chain, so that packet capture "rides the pipeline" instead of firing only for requests that went through the <c>BetterHttpClient</c> send extension.</summary>
 	/// <remarks>
@@ -138,7 +139,8 @@ namespace SnowBank.Networking.PacketCapture
 			// wrapper's disposal to the transport's live stream. Such a response is captured at headers only and its body is
 			// passed through UNTOUCHED (no wrap, no disposal interference).
 			// The same goes for an upgraded connection (WebSocket), which has no media type: its content is the live duplex stream.
-			var streaming = response.Content is not null && (IsUpgrade(request, response) || IsStreamingContent(response.Content));
+			var upgrade = IsUpgrade(request, response);
+			var streaming = response.Content is not null && (upgrade || IsStreamingContent(response.Content));
 
 			// A finite response body is mirrored and the packet emitted once the caller has consumed it (see
 			// CapturingResponseContent). A streaming body - or no capturable body at all - emits the metadata right away, at headers.
@@ -153,7 +155,14 @@ namespace SnowBank.Networking.PacketCapture
 			{
 				session.ResponseStreaming = streaming;
 				session.EndedAt = clock.GetCurrentInstant();
-				await manager.Emit(session.GetMetadata(), session.RequestBody, Slice.Nil).ConfigureAwait(false);
+				var metadata = session.GetMetadata();
+				await manager.Emit(metadata, session.RequestBody, Slice.Nil).ConfigureAwait(false);
+
+				if (upgrade)
+				{ // this handler only sees the bytes of the connection: the messages are captured by a wrapper around the socket of the caller
+					var inner = request.Options.TryGetValue(BetterHttpWebSocketExtensions.WebSocketWrapperKey, out var other) ? other : null;
+					request.Options.Set(BetterHttpWebSocketExtensions.WebSocketWrapperKey, socket => new PacketCaptureWebSocket(inner?.Invoke(socket) ?? socket, manager, metadata));
+				}
 			}
 
 			return response;

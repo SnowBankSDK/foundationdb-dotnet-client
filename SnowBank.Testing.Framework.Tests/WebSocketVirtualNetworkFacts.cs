@@ -345,6 +345,43 @@ namespace SnowBank.Testing.Framework.Tests
 		}
 
 		[Test]
+		public async Task Test_The_Messages_Of_A_Real_Socket_Are_Captured_In_Order()
+		{
+			var (context, cli, api) = await Setup(Echo);
+			using var client = cli.CreateHttpClient(api);
+			using (var socket = await client.ConnectWebSocketAsync(api.GetUri("/ws"), this.Cancellation))
+			{
+				var buffer = new byte[100];
+				foreach (var size in new [] { 5, 250 })
+				{
+					await socket.SendAsync(new ReadOnlyMemory<byte>(new byte[size]), WebSocketMessageType.Binary, endOfMessage: true, this.Cancellation);
+					Assert.That((await socket.ReceiveAsync(Memory<byte>.Empty, this.Cancellation)).Count, Is.Zero, "an empty read waits for the message");
+					int total = 0;
+					ValueWebSocketReceiveResult result;
+					do
+					{
+						result = await socket.ReceiveAsync(buffer.AsMemory(), this.Cancellation);
+						total += result.Count;
+					}
+					while (!result.EndOfMessage);
+					Assert.That(total, Is.EqualTo(size));
+				}
+				await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", this.Cancellation);
+			}
+			await cli.GetRequiredService<SnowBank.Networking.PacketCapture.PacketCaptureManager>().DrainAsync(this.Cancellation);
+
+			Assert.That(context.GetNetworkPackets(p => p.Metadata.WebSocket is not null).Select(p => p.Metadata.WebSocket!.ToString()), Is.EqualTo(new []
+			{
+				"sent binary #0, 5 bytes",
+				"received binary #0, 5 bytes",
+				"sent binary #1, 250 bytes",
+				"received binary #1, 250 bytes",
+				"sent close #2, 1000 \"done\"",
+				"received close #2, 1000 \"bye\"",
+			}));
+		}
+
+		[Test]
 		public async Task Test_The_Client_Sees_The_Server_Leave([Values] bool abort)
 		{
 			var gate = NewSignal();

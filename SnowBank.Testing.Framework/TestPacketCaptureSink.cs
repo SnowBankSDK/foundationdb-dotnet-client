@@ -63,7 +63,9 @@ namespace SnowBank.Testing.Framework
 				Start = metadata.StartedAt, 
 				End = metadata.EndedAt, 
 				Category = "HTTP",
-				Label = $"{res?.Status ?? 0} {req.Method} {metadata.Uri} ({req.Headers.ContentType} => {res?.Headers?.ContentType ?? "???"}) [{packet.Id}]",
+				Label = metadata.WebSocket is { } message
+					? $"WS {metadata.Uri} {message} [{packet.Id}]"
+					: $"{res?.Status ?? 0} {req.Method} {metadata.Uri} ({req.Headers.ContentType} => {res?.Headers?.ContentType ?? "???"}) [{packet.Id}]",
 				Source = metadata.ActorId,
 				CorrelationId = packet.Metadata.CorrelationId,
 			};

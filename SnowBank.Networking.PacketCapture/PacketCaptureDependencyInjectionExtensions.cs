@@ -94,6 +94,7 @@ namespace SnowBank.Networking.PacketCapture
 					{
 						options.Enabled = rootSection.GetValue("Enabled", false);
 						options.AllowedFields = rootSection.GetValue("AllowedFields", CapturedHttpFields.All);
+						options.MaxWebSocketMessageBody = rootSection.GetValue("MaxWebSocketMessageBody", PacketCaptureOptions.DefaultMaxWebSocketMessageBody);
 
 						//TODO: Parsing policy!
 						options.CapturePolicy = PacketCapturePolicies.All;

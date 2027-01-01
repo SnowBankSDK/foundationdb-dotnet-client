@@ -42,6 +42,16 @@ namespace SnowBank.Networking.PacketCapture
 
 		public CapturedHttpFields AllowedFields { get; set; } = CapturedHttpFields.All;
 
+		/// <summary>Default value of <see cref="MaxWebSocketMessageBody"/></summary>
+		public const int DefaultMaxWebSocketMessageBody = 1024 * 1024;
+
+		/// <summary>Maximum number of bytes captured from each WebSocket message (1 MiB by default)</summary>
+		/// <remarks>
+		/// <para>The rest of a larger message is not captured, and its packet is marked as truncated. With <c>0</c>, the packets only hold the size and the type of the messages.</para>
+		/// <para>The messages sent by the client are captured when <see cref="AllowedFields"/> contains <see cref="CapturedHttpFields.RequestBody"/>, and those of the server when it contains <see cref="CapturedHttpFields.ResponseBody"/>.</para>
+		/// </remarks>
+		public int MaxWebSocketMessageBody { get; set; } = DefaultMaxWebSocketMessageBody;
+
 		public List<IPacketCaptureSink> Sinks { get; set; } = [ ];
 
 		public bool AddAmbientSinks { get; set; }

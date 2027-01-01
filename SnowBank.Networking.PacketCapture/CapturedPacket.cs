@@ -157,6 +157,18 @@ namespace SnowBank.Networking.PacketCapture
 				sb.AppendLineInvariant($"# Completed: {metadata.EndedAt.Value:yyyy'-'MM'-'dd'T'HH':'mm':'ss'.'fffffff} ({(metadata.EndedAt.Value - metadata.StartedAt).ToTimeSpan().TotalMilliseconds:N3} ms)");
 			}
 
+			if (metadata.WebSocket is { } message)
+			{ // a WebSocket message has no request line, no status and no headers
+				sb.AppendLineInvariant($"## WEBSOCKET: {message}");
+				var body = message.Sent ? this.RequestBody : this.ResponseBody;
+				if (includeBody && !body.IsNull)
+				{
+					AppendBodyDump(sb, body, CapturedHttpHeaders.Empty);
+				}
+				sb.AppendLine("# End of Packet");
+				return sb.ToString();
+			}
+
 			sb.AppendLine("## REQUEST:");
 			sb.Append(request.Method).Append(' ').Append(request.Path).AppendLine();
 			if (fields.HasFlag(CapturedHttpFields.RequestHeaders))

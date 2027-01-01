@@ -31,6 +31,8 @@ var capture = app.Services.GetRequiredService<IPacketCaptureManager>();
 // read back the captured exchanges via `capture` (headers, status, timing, ...)
 ```
 
+A WebSocket opened with `HttpClient.ConnectWebSocketAsync` (package `SnowBank.Networking.Http`) gives one packet for the handshake, then one packet per message and per close, in each direction. The `Metadata.WebSocket` property of these packets has the direction, the type, the index and the length of the message. The captured body of a message is limited to `MaxWebSocketMessageBody` bytes (1 MiB by default, 0 for no body).
+
 Capture can also be attached at the Kestrel level via `ListenOptions.UsePacketCapture(...)`.
 
 > Because captured data accumulates in memory, keep capture scoped to short tests or targeted repros.

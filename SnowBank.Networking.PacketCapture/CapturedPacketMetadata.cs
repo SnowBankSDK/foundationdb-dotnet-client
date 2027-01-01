@@ -26,6 +26,8 @@
 
 namespace SnowBank.Networking.PacketCapture
 {
+	using System.Globalization;
+	using System.Text;
 	using Microsoft.AspNetCore.Http.Headers;
 
 	/// <summary>Holds the metadata about a captured packet.</summary>
@@ -146,6 +148,77 @@ namespace SnowBank.Networking.PacketCapture
 			public bool Streaming { get; init; }
 
 			public ResponseHeaders GetTypedHeaders() => new(this.Headers);
+
+		}
+
+		/// <summary>Details of the WebSocket message held by this packet, or <see langword="null"/> when the packet is an HTTP request</summary>
+		/// <remarks>The <see cref="ConnectionInfo.Id">connection id</see> of the packet is the <see cref="TraceId"/> of the handshake that opened the connection.</remarks>
+		[JsonProperty("webSocket")]
+		public WebSocketMessageInfo? WebSocket { get; init; }
+
+		/// <summary>Describes a message sent or received on a WebSocket</summary>
+		public sealed record WebSocketMessageInfo
+		{
+
+			/// <summary><see langword="true"/> for a message sent by the client (in the request body), or <see langword="false"/> for a message sent by the server (in the response body)</summary>
+			[JsonProperty("sent")]
+			public required bool Sent { get; init; }
+
+			/// <summary>Type of the message: <c>text</c>, <c>binary</c> or <c>close</c></summary>
+			[JsonProperty("type")]
+			public required string Type { get; init; }
+
+			/// <summary>Position of the message in its direction, starting from 0</summary>
+			[JsonProperty("index")]
+			public required long Index { get; init; }
+
+			/// <summary>Size of the message in bytes</summary>
+			[JsonProperty("length")]
+			public required long Length { get; init; }
+
+			/// <summary><see langword="true"/> when the body of the packet only holds the start of the message (see <see cref="PacketCaptureOptions.MaxWebSocketMessageBody"/>)</summary>
+			[JsonProperty("truncated")]
+			public bool Truncated { get; init; }
+
+			/// <summary>Status code of a <c>close</c> message</summary>
+			[JsonProperty("closeStatus")]
+			public int? CloseStatus { get; init; }
+
+			/// <summary>Reason given by a <c>close</c> message, or <see langword="null"/> when there is none or when the bodies of this direction are not captured</summary>
+			/// <remarks>The side that closes the connection writes this text.</remarks>
+			[JsonProperty("closeDescription")]
+			public string? CloseDescription { get; init; }
+
+			/// <inheritdoc />
+			public override string ToString()
+			{
+				// the other side may have written the reason: it is escaped, so that it cannot forge another line of a log
+				var details = this.CloseStatus is not { } status ? string.Create(CultureInfo.InvariantCulture, $"{this.Length:N0} bytes{(this.Truncated ? " (truncated)" : "")}")
+					: string.IsNullOrEmpty(this.CloseDescription) ? status.ToString(CultureInfo.InvariantCulture)
+					: string.Create(CultureInfo.InvariantCulture, $"{status} \"{Escape(this.CloseDescription)}\"");
+				return string.Create(CultureInfo.InvariantCulture, $"{(this.Sent ? "sent" : "received")} {this.Type} #{this.Index}, {details}");
+
+				static string Escape(string text)
+				{
+					var sb = new StringBuilder(text.Length);
+					foreach (var c in text)
+					{
+						if (c is '"' or '\\')
+						{
+							sb.Append('\\').Append(c);
+						}
+						else if (char.GetUnicodeCategory(c) is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
+						{
+							sb.Append(CultureInfo.InvariantCulture, $"\\u{(int) c:x4}");
+						}
+						else
+						{
+							sb.Append(c);
+						}
+					}
+					return sb.ToString();
+				}
+			}
 
 		}
 
