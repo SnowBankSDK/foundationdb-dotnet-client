@@ -923,8 +923,9 @@ namespace FoundationDB.FdbLite
 		/// Returns the number of keys the subtree held.</summary>
 		/// <remarks>Two accelerations on the leaf tier. A CLEAN leaf-parent whose subtree carries ZERO extent
 		/// blocks (the format-3 aggregate) frees its leaves by id without reading one - nothing inside them
-		/// needs releasing beyond the pages themselves, and a parent knows its children are leaves when its
-		/// leaf count equals its child count. When leaves must be read (extents to release), they are
+		/// needs releasing beyond the pages themselves. The first child is read to know that the children are
+		/// leaves: a leaf count equal to the child count is not enough, because internal children that each
+		/// have a single leaf give the same numbers. When leaves must be read (extents to release), they are
 		/// prefetched as a batch first, so the faults overlap at the drive instead of paying QD1 latency each.
 		/// Only CLEAN pages get either treatment: a dirty internal page's aggregate block is stale until the
 		/// flush-time stamp pass, so a dirty subtree root falls back to the plain recursion.</remarks>
@@ -953,6 +954,7 @@ namespace FoundationDB.FdbLite
 					{
 						ids[i] = FdbLiteTreePage.GetChild(page, i);
 					}
+					leafParent = leafParent && FdbLitePageHeader.GetPageType(ReadPage(ids[0])) == FdbLitePageType.Leaf;
 
 					if (!dirty && leafParent && FdbLitePageHeader.GetExtentBlocks(page) == 0)
 					{ // nothing inside the leaves needs releasing: free them by id, unread

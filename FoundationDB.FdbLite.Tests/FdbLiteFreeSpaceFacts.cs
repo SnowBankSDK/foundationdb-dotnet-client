@@ -559,6 +559,65 @@ namespace FoundationDB.FdbLite.Tests
 		}
 
 		[Test]
+		public void Test_RemoveRange_Frees_The_Leaf_Below_Internal_Pages_With_A_Single_Child()
+		{
+			using var engine = FdbLiteEngine.Create(new FdbLiteHeapPager(FdbLiteGeometry.Uniform(14)));
+
+			// keys of 2,000 bytes: about 7 per page, so 4,000 keys make a tree of at least 4 levels
+			var rnd = new Random(12345);
+			var keys = new List<byte[]>();
+			for (int i = 0; i < 4_000; i++)
+			{
+				var key = new byte[2_000];
+				rnd.NextBytes(key);
+				keys.Add(key);
+			}
+			keys.Sort((x, y) => x.AsSpan().SequenceCompareTo(y));
+			engine.Write(1, writer =>
+			{
+				foreach (var key in keys) { writer.Insert(key, new byte[8]); }
+			});
+			AssertConservation(engine, "after the load");
+
+			var pager = engine.Pager;
+			ReadOnlySpan<byte> ReadPage(uint id) => pager.ReadBlocks(id, pager.Geometry.BlocksPerPage);
+			bool IsLeaf(uint id) => FdbLitePageHeader.GetPageType(ReadPage(id)) == FdbLitePageType.Leaf;
+			uint FirstLeaf(uint id)
+			{
+				while (!IsLeaf(id)) { id = FdbLiteTreePage.GetChild(ReadPage(id), 0); }
+				return id;
+			}
+			int IndexOfFirstKey(uint id)
+			{
+				var cursor = new FdbLiteTreeCursor(pager, id);
+				Assert.That(cursor.SeekFirst(), Is.True);
+				return keys.BinarySearch(cursor.CurrentKey.ToArray(), Comparer<byte[]>.Create((x, y) => x.AsSpan().SequenceCompareTo(y)));
+			}
+
+			// find three sibling pages that have internal pages, and not leaves, as children
+			uint parent = engine.Durable.RootPageId;
+			while (!IsLeaf(FdbLiteTreePage.GetChild(ReadPage(FdbLiteTreePage.GetChild(ReadPage(FdbLiteTreePage.GetChild(ReadPage(parent), 1)), 0)), 0)))
+			{
+				parent = FdbLiteTreePage.GetChild(ReadPage(parent), 1);
+			}
+			Assert.That(FdbLiteTreePage.GetChildCount(ReadPage(parent)), Is.GreaterThanOrEqualTo(3));
+			uint middle = FdbLiteTreePage.GetChild(ReadPage(parent), 1);
+			int leftStart = IndexOfFirstKey(FdbLiteTreePage.GetChild(ReadPage(parent), 0));
+			int middleStart = IndexOfFirstKey(middle);
+			int rightStart = IndexOfFirstKey(FdbLiteTreePage.GetChild(ReadPage(parent), 2));
+			int keep = FdbLitePageHeader.GetCellCount(ReadPage(FirstLeaf(middle)));
+
+			// the middle page keeps a single child, which keeps a single leaf
+			Assert.That(engine.Write(2, writer => writer.RemoveRange(keys[middleStart + keep], keys[rightStart])), Is.EqualTo(rightStart - middleStart - keep));
+			AssertConservation(engine, "after the clear of all but one leaf of the middle page");
+
+			// this range starts in the left page, and covers the whole middle page
+			int begin = (leftStart + middleStart) / 2;
+			Assert.That(engine.Write(3, writer => writer.RemoveRange(keys[begin], keys[rightStart])), Is.EqualTo(middleStart + keep - begin));
+			AssertConservation(engine, "after the clear of the middle page");
+		}
+
+		[Test]
 		public void Test_Promotion_Punches_Freed_Page_Runs()
 		{
 			// the punch rides promotion because that is the first moment neither retained header nor any pin
