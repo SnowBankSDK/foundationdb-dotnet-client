@@ -2982,6 +2982,9 @@ namespace FoundationDB.FdbLite
 			this.Dirty.Keys.CopyTo(ids, 0);
 			Array.Sort(ids);
 
+			this.CursorBufferId = 0;
+			this.CursorBuffer = null;
+
 			foreach (var id in ids)
 			{
 				var image = this.Dirty[id];
@@ -2995,12 +2998,12 @@ namespace FoundationDB.FdbLite
 				// on value scans - the 2026-08-06 range-scan regression)
 				this.Pager.MarkTouched(id);
 				this.PagesWritten++;
-				// the pager copies the bytes out synchronously, so the image buffer is free the moment it returns
+				// The pager copies the bytes out synchronously, so the image buffer is free the moment it returns.
+				// The page leaves the dirty set first: if a later write throws, RollbackAllocations returns the
+				// buffers that are still in the set, and a buffer returned twice would be rented by two pages.
+				this.Dirty.Remove(id);
 				ReturnPageBuffer(image);
 			}
-			this.Dirty.Clear();
-			this.CursorBufferId = 0;
-			this.CursorBuffer = null;
 		}
 
 		#endregion

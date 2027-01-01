@@ -28,6 +28,7 @@ namespace FoundationDB.FdbLite.Tests
 {
 	using FoundationDB.Storage;
 	using System.Buffers.Binary;
+	using System.Text;
 	using FoundationDB.FdbLite;
 
 	[TestFixture]
@@ -45,6 +46,60 @@ namespace FoundationDB.FdbLite.Tests
 		private static void DeleteQuietly(string path)
 		{
 			try { File.Delete(path); } catch { }
+		}
+
+		[Test]
+		public void Test_A_Failed_Page_Write_Does_Not_Damage_The_Next_Commits()
+		{
+			static byte[] MakeKey(int i) => Encoding.ASCII.GetBytes($"key/{i:D8}");
+			static byte[] MakeValue(int i, int round)
+			{
+				var value = new byte[200];
+				new Random((round * 1_000_003) + i).NextBytes(value);
+				return value;
+			}
+
+			var pager = new FdbLiteRandomModelFacts.FailingPager(new FdbLiteHeapPager(FdbLiteGeometry.Uniform(14)));
+			using var engine = FdbLiteEngine.Create(pager);
+
+			const int N = 4_000;
+			var rounds = new int[N];
+			engine.Write(1, writer =>
+			{
+				for (int i = 0; i < N; i++) { writer.Insert(MakeKey(i), MakeValue(i, 0)); }
+			});
+
+			// this transaction changes fewer pages than the next ones
+			pager.WritesBeforeFailure = 5;
+			Assert.That(() => engine.Write(2, writer =>
+			{
+				for (int i = 0; i < N / 4; i += 7) { writer.Insert(MakeKey(i), MakeValue(i, 99)); }
+			}), Throws.InstanceOf<IOException>());
+			pager.WritesBeforeFailure = -1;
+
+			// the disk works again, and the application continues with the same store
+			for (int round = 1; round <= 5; round++)
+			{
+				engine.Write((ulong) round + 1, writer =>
+				{
+					for (int i = round; i < N; i += 3)
+					{
+						writer.Insert(MakeKey(i), MakeValue(i, round));
+						rounds[i] = round;
+					}
+				});
+			}
+
+			Assert.That(FdbLiteTreeAudit.Check(engine.Pager, engine.Durable.RootPageId), Is.Empty);
+			int wrong = 0;
+			for (int i = 0; i < N; i++)
+			{
+				if (!FdbLiteTreeReader.TryGetValue(engine.Pager, engine.Durable.RootPageId, MakeKey(i), out var value) || !value.SequenceEqual(MakeValue(i, rounds[i])))
+				{
+					wrong++;
+				}
+			}
+			Assert.That(wrong, Is.Zero, "committed keys are missing, or have the wrong value");
 		}
 
 		[Test]
