@@ -2266,7 +2266,7 @@ namespace FoundationDB.FdbLite
 				int childCount = FdbLiteTreePage.GetChildCount(image);
 				uint firstChildId = FdbLiteTreePage.GetChild(image, 0);
 				bool childrenAreLeaves = FdbLitePageHeader.GetPageType(
-					this.Dirty.TryGetValue(firstChildId, out var childImage) ? childImage : this.Pager.ReadBlocks(firstChildId, this.Pager.Geometry.BlocksPerPage)) == FdbLitePageType.Leaf;
+					this.Dirty.TryGetValue(firstChildId, out var childImage) ? childImage : FdbLiteTreeReader.ReadHeaderVerified(this.Pager, firstChildId)) == FdbLitePageType.Leaf;
 
 				if (!childrenAreLeaves)
 				{
@@ -2462,8 +2462,7 @@ namespace FoundationDB.FdbLite
 			}
 
 			// descend by the stored aggregates: expand only the guiltiest subtree, so the plan costs O(hot
-			// path) header peeks (raw reads on purpose: a peek is not a touch, and the pages a merge actually
-			// consumes are read verified below)
+			// path) header reads, plus the internal pages of the path itself
 			Span<uint> pathPages = stackalloc uint[MaxDepth];
 			Span<int> pathChildren = stackalloc int[MaxDepth];
 			int depth = 0;
@@ -2472,12 +2471,12 @@ namespace FoundationDB.FdbLite
 			long idealPageBytes = (pageSize * 9L) / 10;
 			while (true)
 			{
-				var page = this.Pager.ReadBlocks(pageId, this.Pager.Geometry.BlocksPerPage);
+				var page = ReadPage(pageId);
 				if (FdbLitePageHeader.GetPageType(page) != FdbLitePageType.Internal)
 				{ // a root that is itself a leaf has no siblings to merge
 					return default;
 				}
-				var firstChild = this.Pager.ReadBlocks(FdbLiteTreePage.GetChild(page, 0), this.Pager.Geometry.BlocksPerPage);
+				var firstChild = FdbLiteTreeReader.ReadHeaderVerified(this.Pager, FdbLiteTreePage.GetChild(page, 0));
 				if (FdbLitePageHeader.GetPageType(firstChild) == FdbLitePageType.Leaf)
 				{
 					break; // pageId is the target leaf-parent
@@ -2488,7 +2487,7 @@ namespace FoundationDB.FdbLite
 				int childCount = FdbLiteTreePage.GetChildCount(page);
 				for (int i = 0; i < childCount; i++)
 				{
-					var child = this.Pager.ReadBlocks(FdbLiteTreePage.GetChild(page, i), this.Pager.Geometry.BlocksPerPage);
+					var child = FdbLiteTreeReader.ReadHeaderVerified(this.Pager, FdbLiteTreePage.GetChild(page, i));
 					long live = (long) FdbLitePageHeader.GetSubtreeLiveBytes(child);
 					long leaves = FdbLitePageHeader.GetLeafCount(child);
 					long opportunity = leaves - ((live + idealPageBytes - 1) / idealPageBytes);
@@ -2513,9 +2512,8 @@ namespace FoundationDB.FdbLite
 		{
 			var parent = ReadPage(parentId);
 			int childCount = FdbLiteTreePage.GetChildCount(parent);
-			int blocksPerPage = this.Pager.Geometry.BlocksPerPage;
 
-			// maximal stretches of sparse children (header peeks, raw on purpose: a leaf-parent can have
+			// maximal stretches of sparse children (only their headers are read: a leaf-parent can have
 			// hundreds of children and the merge verifies the pages it actually consumes), then the best
 			// same-parent run among them; the sizing is EvaluateRun's, shared with the pre-commit arm
 			ConsolidationRun? best = null;
@@ -2523,7 +2521,7 @@ namespace FoundationDB.FdbLite
 			int edgeStretchStart = -1;
 			for (int i = 0; i <= childCount; i++)
 			{
-				bool sparse = i < childCount && IsUnderflowLeaf(this.Pager.ReadBlocks(FdbLiteTreePage.GetChild(parent, i), blocksPerPage));
+				bool sparse = i < childCount && IsUnderflowLeaf(FdbLiteTreeReader.ReadHeaderVerified(this.Pager, FdbLiteTreePage.GetChild(parent, i)));
 				if (sparse)
 				{
 					if (stretchStart < 0) { stretchStart = i; }
@@ -2962,9 +2960,8 @@ namespace FoundationDB.FdbLite
 				return sum;
 			}
 
-			// a clean child: one header read of its stored aggregates, no verify (this is the hot part of the
-			// pass, and the page's own first-touch verification already guards the paths that mutate it)
-			var page = this.Pager.ReadBlocks(pageId, this.Pager.Geometry.BlocksPerPage);
+			// a clean child: only its header is read and verified (this is the hot part of the pass)
+			var page = FdbLiteTreeReader.ReadHeaderVerified(this.Pager, pageId);
 			if (FdbLitePageHeader.GetPageType(page) == FdbLitePageType.Leaf)
 			{
 				return new(FdbLitePageHeader.GetEntryCount(page), FdbLitePageHeader.GetLogicalKeyBytes(page), FdbLitePageHeader.GetLogicalValueBytes(page), (ulong) FdbLiteTreePage.LeafLiveBytes(page), 1, FdbLitePageHeader.GetExtentBlocks(page));

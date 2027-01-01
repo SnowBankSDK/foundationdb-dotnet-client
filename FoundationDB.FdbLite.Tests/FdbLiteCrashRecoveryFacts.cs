@@ -340,6 +340,31 @@ namespace FoundationDB.FdbLite.Tests
 		}
 
 		[Test]
+		public void Test_The_Damaged_Header_Of_A_Page_That_Does_Not_Change_Is_Reported([Values(24, 26, 32, 40, 48, 72, 80, 120)] int offset)
+		{ // a commit and a vacuum only read the header of the pages that they leave in place
+			var pager = new FdbLiteHeapPager(FdbLiteGeometry.Uniform(14));
+			using var engine = FdbLiteEngine.Create(pager);
+			engine.Write(1, w =>
+			{
+				for (int i = 0; i < 2_000; i++)
+				{
+					w.Insert([ (byte) (i >> 8), (byte) i ], new byte[100]);
+				}
+			});
+			var root = pager.ReadBlocks(engine.Durable.RootPageId, pager.Geometry.BlocksPerPage);
+			Assert.That(FdbLitePageHeader.GetPageType(root), Is.EqualTo(FdbLitePageType.Internal));
+			uint damaged = FdbLiteTreePage.GetChild(root, FdbLiteTreePage.GetChildCount(root) - 1);
+			var block = pager.ReadBlocks(damaged, 1).ToArray();
+			block[offset] ^= 1;
+			pager.WriteBlocks(damaged, block);
+			pager.ResetFirstTouch(); // same state as after a restart
+
+			Assert.That(() => engine.Write(2, w => w.Insert([ 0, 0 ], new byte[50])), Throws.InstanceOf<InvalidDataException>(), "commit");
+			Assert.That(() => engine.VacuumStep(), Throws.InstanceOf<InvalidDataException>(), "vacuum");
+			Assert.That(() => FdbLiteTreeStatistics.Measure(pager, engine.Durable.RootPageId), Throws.InstanceOf<InvalidDataException>(), "statistics");
+		}
+
+		[Test]
 		public void Diag_Completed_Commit_Images_Are_Identical()
 		{
 			var rnd = new Random(9999);

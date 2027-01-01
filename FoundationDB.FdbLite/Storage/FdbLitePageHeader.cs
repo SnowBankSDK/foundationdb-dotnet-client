@@ -41,7 +41,8 @@ namespace FoundationDB.FdbLite
 	/// <remarks>
 	/// <para>Layout (little-endian). The v1 block, bytes 0..32: checksum u64 (XxHash3-64 over the page with this field zeroed, seeded by the page's first block id), generation u64 (commit generation the page was written at), type u8, encoding u8 (payload-transform door, Plain=0 in v1), cell count u16, value-area offset u16 (the down-growing heap), prefix length u16, key-area length u16 (bytes occupied by the up-growing heap), wasted-bytes u16 (dead room booked by in-place mutations), then 4 bytes zero.</para>
 	/// <para>The aggregate block, bytes 32..69: entry count u64, logical key bytes u64, logical value bytes u64, subtree live bytes u64, leaf count u32, volatility episodes u8, and (format 3, at offset 72) subtree extent blocks u64. A LEAF stores its own exact totals (entry count = its live cells, logical key bytes = whole key lengths with the page prefix re-expanded, logical value bytes = full value lengths where an extent cell contributes its total extent length rather than its descriptor, leaf count = 1, subtree live bytes = 0 since its own fill derives from the v1 fields); an INTERNAL page stores its subtree's sums, maintained for free by the dirty-chain invariant (anything that changes a leaf dirties its whole ancestor chain, so a stamp pass at flush time reaches every stale sum without one extra page write). Aggregates live in pages and pages are copy-on-write versioned, so every retained generation carries its own consistent totals. An <i>entry</i> is a cell visible in the generation whose root the descent started from; the v1 tree stores no tombstones, and if a future layer introduces them they count in fill-oriented live bytes (they occupy page room) and NOT in the entry/logical aggregates.</para>
-	/// <para>Bytes 69..72 and 80..128 are reserved and MUST be zero: asserted at <see cref="Format"/>, checked at <see cref="Verify"/>, so a stale writer scribbling there is caught by an explicit check rather than discovered by a future feature reading garbage.</para>
+	/// <para>Bytes 80..88: checksum u64 of bytes 8..80 alone (XxHash3-64, same seed). A commit and a vacuum read the totals of pages that they leave in place, and this checksum protects those reads without a read of the whole page.</para>
+	/// <para>Bytes 69..72 and 88..128 are reserved and MUST be zero: asserted at <see cref="Format"/>, checked at <see cref="Verify"/>, so a stale writer scribbling there is caught by an explicit check rather than discovered by a future feature reading garbage.</para>
 	/// <para>The block-id seed makes a page written to the wrong location fail verification; the generation stamp lets a lock-free inspector detect a page reused under its feet.</para>
 	/// </remarks>
 	public static class FdbLitePageHeader
@@ -50,7 +51,7 @@ namespace FoundationDB.FdbLite
 		/// <summary>Size of the universal page header, in bytes</summary>
 		/// <remarks>
 		/// <para>Two cache lines: the search-hot v1 fields and the aggregate block sit in the first. It does NOT align the slot directory: the variable-length page prefix sits between this header and the slots, so what keeps that u16 array 2-byte aligned is the prefix being padded to an even length, and nothing else. Removing that pad as redundant would make the alignment of the array depend on each page's prefix.</para>
-		/// <para>The 59-byte reserve exists for named future occupants (feature flags, encryption-at-rest nonce/tag material: an AES-GCM nonce plus tag alone is 28 bytes) and MUST stay zero until one claims its bytes. Pages are zeroed on format, so the reserve costs nothing today, and that is what makes its bytes safe to give a meaning later.</para>
+		/// <para>The 43-byte reserve exists for named future occupants (feature flags, encryption-at-rest nonce/tag material: an AES-GCM nonce plus tag alone is 28 bytes) and MUST stay zero until one claims its bytes. Pages are zeroed on format, so the reserve costs nothing today, and that is what makes its bytes safe to give a meaning later.</para>
 		/// </remarks>
 		public const int Size = 128;
 
@@ -81,7 +82,9 @@ namespace FoundationDB.FdbLite
 
 		private const int ReservedAOffset = 69;
 		private const int ReservedALength = ExtentBlocksOffset - ReservedAOffset;
-		private const int ReservedBOffset = ExtentBlocksOffset + 8;
+		private const int HeaderChecksumOffset = ExtentBlocksOffset + 8;
+
+		private const int ReservedBOffset = HeaderChecksumOffset + 8;
 		private const int ReservedBLength = Size - ReservedBOffset;
 
 		static FdbLitePageHeader()
@@ -205,8 +208,21 @@ namespace FoundationDB.FdbLite
 			return XxHash3.HashToUInt64(page[GenerationOffset..], unchecked((long) firstBlockId));
 		}
 
-		/// <summary>Writes the checksum of a fully-built page into its header (the last step before the page goes to the pager).</summary>
-		public static void Seal(Span<byte> page, uint firstBlockId) => SetChecksum(page, ComputeChecksum(page, firstBlockId));
+		/// <summary>Writes the two checksums of a fully-built page into its header (the last step before the page goes to the pager).</summary>
+		public static void Seal(Span<byte> page, uint firstBlockId)
+		{
+			BinaryPrimitives.WriteUInt64LittleEndian(page[HeaderChecksumOffset..], ComputeHeaderChecksum(page, firstBlockId));
+			SetChecksum(page, ComputeChecksum(page, firstBlockId)); // covers the other one
+		}
+
+		private static ulong ComputeHeaderChecksum(ReadOnlySpan<byte> page, uint firstBlockId)
+			=> XxHash3.HashToUInt64(page[GenerationOffset..HeaderChecksumOffset], unchecked((long) firstBlockId));
+
+		/// <summary>Verifies the header of a page, without a read of its content.</summary>
+		public static bool VerifyHeader(ReadOnlySpan<byte> page, uint firstBlockId)
+			=> BinaryPrimitives.ReadUInt64LittleEndian(page[HeaderChecksumOffset..]) == ComputeHeaderChecksum(page, firstBlockId)
+			&& page.Slice(ReservedAOffset, ReservedALength).IndexOfAnyExcept((byte) 0) < 0
+			&& page.Slice(ReservedBOffset, ReservedBLength).IndexOfAnyExcept((byte) 0) < 0;
 
 		/// <summary>Verifies a page's checksum against its location, and that its reserved bytes are still zero.</summary>
 		public static bool Verify(ReadOnlySpan<byte> page, uint firstBlockId)

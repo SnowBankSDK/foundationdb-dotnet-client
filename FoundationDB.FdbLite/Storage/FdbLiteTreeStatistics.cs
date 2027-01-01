@@ -96,7 +96,7 @@ namespace FoundationDB.FdbLite
 		private static void VisitLeaf(IFdbLitePager pager, uint pageId, int depth, Action<long> visit)
 		{
 			Contract.Requires(depth <= 32, "tree deeper than any legal geometry allows");
-			var page = pager.ReadBlocks(pageId, pager.Geometry.BlocksPerPage);
+			var page = FdbLiteTreeReader.ReadPageVerified(pager, pageId);
 			if (FdbLitePageHeader.GetPageType(page) == FdbLitePageType.Leaf)
 			{
 				visit(FdbLiteTreePage.LeafLiveBytes(page));
@@ -112,7 +112,7 @@ namespace FoundationDB.FdbLite
 		private static void Walk(IFdbLitePager pager, uint pageId, int depth, ref Accumulator acc)
 		{
 			Contract.Requires(depth <= 32, "tree deeper than any legal geometry allows");
-			var page = pager.ReadBlocks(pageId, pager.Geometry.BlocksPerPage);
+			var page = FdbLiteTreeReader.ReadPageVerified(pager, pageId);
 			int count = FdbLitePageHeader.GetCellCount(page);
 
 			if (FdbLitePageHeader.GetPageType(page) == FdbLitePageType.Leaf)
@@ -159,7 +159,7 @@ namespace FoundationDB.FdbLite
 			{
 				return default;
 			}
-			var page = pager.ReadBlocks(root, pager.Geometry.BlocksPerPage);
+			var page = FdbLiteTreeReader.ReadHeaderVerified(pager, root);
 			return ReadFrom(page);
 		}
 

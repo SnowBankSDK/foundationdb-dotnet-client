@@ -77,6 +77,18 @@ namespace FoundationDB.FdbLite
 			return page;
 		}
 
+		/// <summary>Reads a tree page whose header alone is used, and verifies that header unless the whole page was already verified.</summary>
+		/// <remarks>The cells of the page are not verified: a caller that needs them must call <see cref="ReadPageVerified"/>.</remarks>
+		internal static ReadOnlySpan<byte> ReadHeaderVerified(IFdbLitePager pager, uint pageId)
+		{
+			var page = pager.ReadBlocks(pageId, pager.Geometry.BlocksPerPage);
+			if (!pager.IsTouched(pageId) && !FdbLitePageHeader.VerifyHeader(page, pageId))
+			{
+				throw new InvalidDataException($"The header of tree page {pageId} fails its checksum (on-disk corruption)");
+			}
+			return page;
+		}
+
 		/// <summary>Resolves a leaf cell's value: the inline bytes, or the single contiguous span of its extent.</summary>
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		internal static ReadOnlySpan<byte> ResolveLeafValue(IFdbLitePager pager, ReadOnlySpan<byte> leaf, int slot)
