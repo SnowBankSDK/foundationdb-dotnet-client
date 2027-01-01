@@ -267,7 +267,7 @@ namespace FoundationDB.FdbLite.Tests
 			var header = new FdbLiteSnapshotHeader(42, 0xfdb1337000123, 100, 2048, 77, 501, 12345, 40);
 			var block = new byte[16 * 1024];
 
-			header.Write(block, blockId: 1);
+			header.Write(block, 1, manifest: null, freeSpace: null);
 			Assert.That(FdbLiteSnapshotHeader.TryRead(block, 1, out var decoded), Is.True);
 			Assert.That(decoded, Is.EqualTo(header));
 
@@ -302,6 +302,9 @@ namespace FoundationDB.FdbLite.Tests
 				{
 					fs.Position = 8;
 					fs.Write([ 1, 0, 1, 0 ]);
+					// that format had a single copy of the header
+					fs.Position = FdbLiteFileHeader.CopyOffset;
+					fs.Write(new byte[48]);
 				}
 
 				Assert.That(

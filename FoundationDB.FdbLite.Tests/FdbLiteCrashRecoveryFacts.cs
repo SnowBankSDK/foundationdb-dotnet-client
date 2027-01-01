@@ -56,10 +56,26 @@ namespace FoundationDB.FdbLite.Tests
 
 			public bool Crashed { get; private set; }
 
-			public CrashInjectionPager(FdbLiteGeometry geometry)
+			/// <summary>Counted operation that fails with an <see cref="IOException"/>, without a crash; 0 = none.</summary>
+			public int FailAtOperation { get; set; }
+
+			public CrashInjectionPager(FdbLiteGeometry geometry, int regionSize = 1 << 20)
 			{
-				this.Live = new FdbLiteHeapPager(geometry);
-				this.DurableImage = new FdbLiteHeapPager(geometry);
+				this.Live = new FdbLiteHeapPager(geometry, regionSize);
+				this.DurableImage = new FdbLiteHeapPager(geometry, regionSize);
+			}
+
+			/// <summary>Starts a new session on a copy of the image that an earlier crash left behind.</summary>
+			public CrashInjectionPager(FdbLiteHeapPager image)
+				: this(image.Geometry, (int) image.RegionSizeInBlocks * image.Geometry.BlockSize)
+			{
+				this.DurableImage.Grow(image.BlockCount);
+				this.Live.Grow(image.BlockCount);
+				for (uint b = 0; b < image.BlockCount; b++)
+				{
+					this.DurableImage.WriteBlocks(b, image.ReadBlocks(b, 1));
+					this.Live.WriteBlocks(b, image.ReadBlocks(b, 1));
+				}
 			}
 
 			/// <summary>Diagnostic: first block whose durable content differs from the live image (flushed state only), or -1.</summary>
@@ -81,6 +97,10 @@ namespace FoundationDB.FdbLite.Tests
 				{
 					this.Crashed = true;
 					throw new SimulatedCrashException();
+				}
+				if (this.OperationCount == this.FailAtOperation)
+				{
+					throw new IOException("Simulated disk error");
 				}
 			}
 
@@ -156,7 +176,16 @@ namespace FoundationDB.FdbLite.Tests
 
 			public void Grow(uint minimumBlockCount) => this.Live.Grow(minimumBlockCount);
 
-			public void Truncate(uint newBlockCount) => this.Live.Truncate(newBlockCount);
+			/// <remarks>The new length reaches the disk at once, before the pending writes: this is the worst case for the commit that follows.</remarks>
+			public void Truncate(uint newBlockCount)
+			{
+				CountOperation();
+				this.Live.Truncate(newBlockCount);
+				if (this.DurableImage.BlockCount > this.Live.BlockCount)
+				{
+					this.DurableImage.Truncate(newBlockCount);
+				}
+			}
 
 			public void PunchHole(uint firstBlock, uint count) => this.Live.PunchHole(firstBlock, count);
 
@@ -175,7 +204,7 @@ namespace FoundationDB.FdbLite.Tests
 		}
 
 		/// <summary>Applies one seeded generation of mixed mutations to both the writer and the model.</summary>
-		private static void ApplyGeneration(FdbLiteTreeWriter writer, SortedDictionary<string, byte[]> model, Random rnd, int ops)
+		private static void ApplyGeneration(FdbLiteTreeWriter writer, SortedDictionary<string, byte[]> model, Random rnd, int ops, bool largeValues = false)
 		{
 			var key = new byte[16];
 			var value = new byte[200];
@@ -194,6 +223,11 @@ namespace FoundationDB.FdbLite.Tests
 				rnd.NextBytes(key);
 				key[0] = 0x77;
 				int len = rnd.Next(1, 200);
+				if (largeValues && rnd.Next(12) == 0)
+				{ // stored outside of the leaf, in its own blocks
+					value = new byte[rnd.Next(5_000, 40_000)];
+					len = value.Length;
+				}
 				rnd.NextBytes(value.AsSpan(0, len));
 				string hex = Convert.ToHexString(key);
 				writer.Insert(key, value.AsSpan(0, len));
@@ -347,6 +381,226 @@ namespace FoundationDB.FdbLite.Tests
 					Assert.That(clean, Is.True, $"seed {seed} crashOffset {crashOffset}: {reason}");
 				}
 			}
+		}
+
+		/// <summary>Reads every key of the mounted generation, and throws when a page is damaged.</summary>
+		private static SortedDictionary<string, byte[]> ReadAll(FdbLiteEngine engine)
+		{
+			var result = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+			var cursor = new FdbLiteTreeCursor(engine.Pager, engine.Durable.RootPageId);
+			if (engine.Durable.RootPageId != 0 && cursor.SeekFirst())
+			{
+				do
+				{
+					result.Add(Convert.ToHexString(cursor.CurrentKey), cursor.CurrentValue.ToArray());
+				}
+				while (cursor.MoveNext());
+			}
+			return result;
+		}
+
+		private static bool SameContent(SortedDictionary<string, byte[]> actual, SortedDictionary<string, byte[]> expected)
+			=> actual.Count == expected.Count && actual.All(kv => expected.TryGetValue(kv.Key, out var value) && kv.Value.AsSpan().SequenceEqual(value));
+
+		[Test]
+		public void Test_A_Store_Survives_Many_Crashes_In_A_Row([Range(1, 40)] int seed)
+		{
+			// Each session continues on what the previous crash left on the disk. A single crash on a healthy store
+			// cannot show what a second crash, a second restart, or a page left by a dead session can do.
+			// A commit that returned must be there after the crash. A commit that was cut is there entirely or not at all.
+
+			var rnd = new Random(seed * 7919);
+			var geometry = FdbLiteGeometry.Uniform(14);
+			var pager = new CrashInjectionPager(geometry, regionSize: 1 << 16);
+			FdbLiteEngine.Create(pager).Dispose();
+
+			var committed = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+			SortedDictionary<string, byte[]>? cut = null;
+			ulong version = 0;
+
+			for (int session = 0; session < 120; session++)
+			{
+				// one session in four closes cleanly, and the others die at a random write or flush, recovery included
+				bool clean = rnd.Next(4) == 0;
+				pager.CrashAtOperation = clean ? int.MaxValue : pager.OperationCount + 1 + (rnd.Next(5) == 0 ? rnd.Next(4) : rnd.Next(60));
+				string step = "open";
+				try
+				{
+					var engine = FdbLiteEngine.Open(pager);
+					// some sessions only make large commits (two flushes), some only small ones, and some make both
+					engine.SingleFsyncMaxManifestPages = rnd.Next(3) switch { 0 => 0, 1 => 4, _ => 512 };
+
+					step = "read";
+					var content = ReadAll(engine);
+					if (cut is not null && SameContent(content, cut))
+					{
+						committed = cut;
+					}
+					else
+					{
+						Assert.That(SameContent(content, committed), Is.True, $"session {session}: the store has {content.Count} keys at generation {engine.Durable.Generation}, which is neither the last commit ({committed.Count} keys) nor the one that was cut ({cut?.Count} keys)");
+					}
+					cut = null;
+
+					for (int i = rnd.Next(8); i >= 0; i--)
+					{
+						step = "commit";
+						var next = new SortedDictionary<string, byte[]>(committed, StringComparer.Ordinal);
+						var writer = engine.BeginWrite();
+						cut = null; // the slot of an earlier failed commit is now erased
+						pager.FailAtOperation = rnd.Next(4) == 0 ? pager.OperationCount + rnd.Next(1, 8) : 0;
+						try
+						{
+							ApplyGeneration(writer, next, rnd, ops: rnd.Next(4) == 0 ? 200 : rnd.Next(1, 6), largeValues: true);
+							cut = next;
+							engine.Commit(writer, ++version);
+							committed = next;
+							cut = null;
+						}
+						catch (IOException)
+						{ // this commit failed, and the session goes on
+							engine.Abandon(writer);
+							Assert.That(SameContent(ReadAll(engine), committed), Is.True, $"session {session}: a failed commit changed what the session reads");
+						}
+						pager.FailAtOperation = 0;
+
+						// these two commit a generation with the same content
+						if (rnd.Next(6) == 0)
+						{
+							step = "vacuum";
+							engine.VacuumStep();
+						}
+						if (rnd.Next(4) == 0)
+						{
+							step = "reclaim";
+							engine.ReclaimTail();
+						}
+						cut = null;
+					}
+
+					step = "close";
+					engine.Dispose();
+				}
+				catch (SimulatedCrashException)
+				{
+				}
+				catch (Exception e) when (e is not AssertionException)
+				{
+					Assert.Fail($"session {session}, {step}: {e.GetType().Name}: {e.Message}");
+				}
+				pager = new CrashInjectionPager(pager.CrashNow(rnd, tearOne: rnd.Next(2) == 0));
+			}
+			Log($"{committed.Count} keys after {version} commits");
+		}
+
+		[Test]
+		public void Test_A_Crash_During_The_Creation_Of_A_Store_Leaves_A_File_That_Opens()
+		{
+			for (int crashAt = 1; crashAt <= 4; crashAt++)
+			{
+				for (int seed = 0; seed < 20; seed++)
+				{
+					var pager = new CrashInjectionPager(FdbLiteGeometry.Uniform(14)) { CrashAtOperation = crashAt };
+					Assert.That(() => FdbLiteEngine.OpenOrCreate(pager), Throws.InstanceOf<SimulatedCrashException>());
+
+					using var engine = FdbLiteEngine.OpenOrCreate(pager.CrashNow(new Random(seed), tearOne: seed % 2 == 0));
+					engine.Write(1, w => w.Insert("hello"u8, "world"u8));
+					Assert.That(ReadAll(engine), Has.Count.EqualTo(1));
+				}
+			}
+		}
+
+		/// <summary>Builds a closed store with two commits, and returns its image.</summary>
+		private static (CrashInjectionPager Pager, int OlderCount, int NewerCount) BuildClosedStore()
+		{
+			var pager = new CrashInjectionPager(FdbLiteGeometry.Uniform(14));
+			using var engine = FdbLiteEngine.Create(pager);
+			for (int i = 0; i < 3; i++)
+			{
+				engine.Write((ulong) i + 1, w => w.Insert([ (byte) (i + 1) ], new byte[5_000]));
+			}
+			return (pager, 2, 3);
+		}
+
+		[Test]
+		public void Test_Every_Flipped_Bit_In_The_Last_Slot_Of_A_Closed_Store_Is_Reported()
+		{
+			var (source, older, newer) = BuildClosedStore();
+			using (var intact = FdbLiteEngine.Open(new CrashInjectionPager(source.CrashNow(new Random(0), tearOne: false))))
+			{
+				Assert.That(intact.LastCommitLost, Is.False);
+				Assert.That(ReadAll(intact), Has.Count.EqualTo(newer));
+			}
+
+			uint slot = 0;
+			ulong newest = 0;
+			for (uint i = 1; i <= 2; i++)
+			{
+				if (FdbLiteSnapshotHeader.TryRead(source.ReadBlocks(i, 1), i, out var header) && header.Generation > newest)
+				{
+					(slot, newest) = (i, header.Generation);
+				}
+			}
+
+			int used = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(source.ReadBlocks(slot, 1)[56..]);
+			Assert.That(used, Is.GreaterThan(FdbLiteSnapshotHeader.Size));
+			for (int offset = 0; offset < used; offset++)
+			{
+				var pager = new CrashInjectionPager(source.CrashNow(new Random(0), tearOne: false));
+				var block = pager.ReadBlocks(slot, 1).ToArray();
+				block[offset] ^= 0x10;
+				pager.WriteBlocks(slot, block);
+
+				using var engine = FdbLiteEngine.Open(pager);
+				Assert.That(engine.LastCommitLost, Is.True, $"offset {offset}");
+				Assert.That(ReadAll(engine), Has.Count.EqualTo(older), $"offset {offset}");
+			}
+		}
+
+		[Test]
+		public void Test_A_Flipped_Bit_In_The_File_Header_Loses_Nothing([Values] bool inUse)
+		{
+			var (source, _, newer) = BuildClosedStore();
+			if (inUse)
+			{ // a session that died after its commit
+				var engine = FdbLiteEngine.Open(source);
+				engine.Write(4, w => w.Insert([ 4 ], new byte[5_000]));
+				newer++;
+			}
+			for (int offset = 0; offset < 72; offset++)
+			{
+				foreach (int position in (int[]) [ offset, FdbLiteFileHeader.CopyOffset + offset ])
+				{
+					var pager = new CrashInjectionPager(source.CrashNow(new Random(0), tearOne: false));
+					var fileId = FdbLiteFileHeader.Read(pager.ReadBlocks(0, 1)).FileId;
+					var block = pager.ReadBlocks(0, 1).ToArray();
+					block[position] ^= 0x10;
+					pager.WriteBlocks(0, block);
+
+					using var engine = FdbLiteEngine.Open(pager);
+					Assert.That(engine.LastCommitLost, Is.False, $"offset {position}");
+					Assert.That(ReadAll(engine), Has.Count.EqualTo(newer), $"offset {position}");
+					Assert.That(FdbLiteFileHeader.Read(pager.ReadBlocks(0, 1)).FileId, Is.EqualTo(fileId), $"offset {position}");
+				}
+			}
+		}
+
+		[Test]
+		public void Test_A_Truncated_File_Opens_And_Its_Missing_Pages_Are_Reported()
+		{
+			var pager = new CrashInjectionPager(FdbLiteGeometry.Uniform(14), regionSize: 1 << 16);
+			using (var engine = FdbLiteEngine.Create(pager))
+			{
+				for (int i = 0; i < 60; i++)
+				{
+					engine.Write((ulong) i + 1, w => w.Insert([ (byte) i ], new byte[30_000]));
+				}
+			}
+			pager.Truncate(8);
+
+			using var reopened = FdbLiteEngine.Open(pager);
+			Assert.That(pager.BlockCount, Is.GreaterThanOrEqualTo(reopened.Durable.AllocationFrontier));
+			Assert.That(() => ReadAll(reopened), Throws.InstanceOf<InvalidDataException>());
 		}
 
 		[Test]

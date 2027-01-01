@@ -121,7 +121,7 @@ namespace FoundationDB.FdbLite
 					  // re-verifies unconditionally, so it also catches rot that develops after that first touch
 						var (start, blockCount, totalLength, checksum) = FdbLiteTreePage.GetLeafExtentDescriptor(page, i);
 						var payload = pager.ReadBlocks(start, blockCount)[..(int) totalLength];
-						if (System.IO.Hashing.XxHash3.HashToUInt64(payload, unchecked((long) start)) != checksum)
+						if (FdbLiteTreePage.ComputeExtentChecksum(payload, start) != checksum)
 						{
 							problems.Add($"leaf {pageId} cell {i}: extent at block {start} ({totalLength} bytes) fails its checksum");
 						}

@@ -78,6 +78,12 @@ namespace FoundationDB.FdbLite
 			Volatile.Write(ref this.PendingBlocks, this.PendingBlocks + count);
 		}
 
+		/// <summary>Adds a range read from a stored free list (generation 0 = reusable now).</summary>
+		internal void Restore(ulong generation, uint start, uint count)
+		{
+			if (generation == 0) { FreeImmediately(start, count); } else { Free(start, count, generation); }
+		}
+
 		/// <summary>Records a range that is immediately reusable (never referenced by any retained tree: allocation waste, startup-sweep finds).</summary>
 		public void FreeImmediately(uint start, uint count)
 		{

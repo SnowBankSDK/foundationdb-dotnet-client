@@ -44,6 +44,13 @@ namespace FoundationDB.FdbLite
 		/// <summary>Writes the current free-space state as a fresh chain and returns its root block id (0 when there is nothing to record).</summary>
 		/// <remarks>The chain's own blocks are allocated first (through the allocator, so they leave the free set), then the REMAINING state is what gets serialized; the previous generation's chain must have been freed by the caller before this runs.</remarks>
 		public static uint Persist(FdbLiteFreeSpaceMap map, FdbLiteBlockAllocator allocator, IFdbLitePager pager, ulong generation)
+			=> Persist(map, allocator, pager, generation, manifest: null);
+
+		/// <summary>Block that follows <paramref name="page"/> in the chain, or 0 when it is the last one</summary>
+		internal static uint GetNext(ReadOnlySpan<byte> page) => BinaryPrimitives.ReadUInt32LittleEndian(page[NextPointerOffset..]);
+
+		/// <inheritdoc cref="Persist(FdbLiteFreeSpaceMap,FdbLiteBlockAllocator,IFdbLitePager,ulong)"/>
+		internal static uint Persist(FdbLiteFreeSpaceMap map, FdbLiteBlockAllocator allocator, IFdbLitePager pager, ulong generation, FdbLiteCommitManifest? manifest)
 		{
 			Contract.NotNull(map);
 			Contract.NotNull(allocator);
@@ -90,6 +97,7 @@ namespace FoundationDB.FdbLite
 
 					FdbLitePageHeader.Seal(page, chain[i]);
 					pager.WriteBlocks(chain[i], page);
+					manifest?.AddChainBlock(FdbLitePageHeader.GetChecksum(page));
 				}
 			}
 			finally
@@ -122,18 +130,11 @@ namespace FoundationDB.FdbLite
 					uint start = BinaryPrimitives.ReadUInt32LittleEndian(cursor);
 					uint blocks = BinaryPrimitives.ReadUInt32LittleEndian(cursor[4..]);
 					ulong gen = BinaryPrimitives.ReadUInt64LittleEndian(cursor[8..]);
-					if (gen == 0)
-					{
-						map.FreeImmediately(start, blocks);
-					}
-					else
-					{
-						map.Free(start, blocks, gen);
-					}
+					map.Restore(gen, start, blocks);
 					cursor = cursor[EntrySize..];
 				}
 
-				block = BinaryPrimitives.ReadUInt32LittleEndian(page[NextPointerOffset..]);
+				block = GetNext(page);
 			}
 			return map;
 		}
@@ -151,7 +152,7 @@ namespace FoundationDB.FdbLite
 				{
 					throw new InvalidDataException($"Corrupted free-list block {block}");
 				}
-				block = BinaryPrimitives.ReadUInt32LittleEndian(page[NextPointerOffset..]);
+				block = GetNext(page);
 			}
 			return blocks;
 		}

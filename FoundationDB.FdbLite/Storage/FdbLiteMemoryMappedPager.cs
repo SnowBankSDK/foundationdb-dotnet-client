@@ -103,12 +103,33 @@ namespace FoundationDB.FdbLite
 		{
 			using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
 			Span<byte> head = stackalloc byte[FdbLiteFileHeader.Size];
-			int read = RandomAccess.Read(handle, head, 0);
-			if (read < FdbLiteFileHeader.Size)
+			if (RandomAccess.Read(handle, head, 0) < FdbLiteFileHeader.Size)
 			{
 				throw new InvalidDataException("Store file too short");
 			}
 			return FdbLiteFileHeader.Read(head).Geometry;
+		}
+
+		/// <summary>Reads the geometry of the store in this file. Returns <c>false</c> when there is no file, or when nothing was written to it yet.</summary>
+		/// <exception cref="InvalidDataException">The file holds something else than a store, or a store with a damaged header.</exception>
+		internal static bool TryReadGeometry(string path, out FdbLiteGeometry geometry)
+		{
+			geometry = default;
+			if (!File.Exists(path))
+			{
+				return false;
+			}
+			using (var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+			{
+				Span<byte> head = stackalloc byte[FdbLiteFileHeader.Size];
+				int read = RandomAccess.Read(handle, head, 0);
+				if (!head[..read].ContainsAnyExcept((byte) 0))
+				{
+					return false;
+				}
+			}
+			geometry = ReadGeometry(path);
+			return true;
 		}
 
 		private SafeFileHandle Handle { get; }

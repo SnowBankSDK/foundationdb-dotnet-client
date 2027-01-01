@@ -91,7 +91,7 @@ namespace FoundationDB.FdbLite
 		{
 			var (start, blockCount, totalLength, checksum) = FdbLiteTreePage.GetLeafExtentDescriptor(leaf, slot);
 			var payload = pager.ReadBlocks(start, blockCount)[..(int) totalLength];
-			if (pager.MarkTouched(start) && System.IO.Hashing.XxHash3.HashToUInt64(payload, unchecked((long) start)) != checksum)
+			if (pager.MarkTouched(start) && FdbLiteTreePage.ComputeExtentChecksum(payload, start) != checksum)
 			{
 				throw new InvalidDataException($"Extent at block {start} ({totalLength} bytes) fails its checksum (on-disk corruption)");
 			}
@@ -405,7 +405,10 @@ namespace FoundationDB.FdbLite
 
 		private void Push(uint pageId, int childIndex)
 		{
-			Contract.Debug.Assert(this.Depth < MaxDepth);
+			if (this.Depth >= MaxDepth)
+			{ // the writer never builds such a tree: a damaged page points back to one of its parents
+				throw new InvalidDataException($"The tree has more than {MaxDepth} levels below page {this.Root} (on-disk corruption)");
+			}
 			this.PagePath[this.Depth] = pageId;
 			this.ChildPath[this.Depth] = childIndex;
 			this.Depth++;

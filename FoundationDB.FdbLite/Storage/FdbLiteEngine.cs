@@ -134,41 +134,62 @@ namespace FoundationDB.FdbLite
 		private readonly object PinLock = new();
 #endif
 
-		/// <summary>Creates a fresh store on a pager holding no data yet.</summary>
+		/// <summary>Creates a new store on a pager that holds no data yet.</summary>
+		/// <exception cref="InvalidDataException">The pager already holds data.</exception>
 		public static FdbLiteEngine Create(IFdbLitePager pager)
 		{
 			Contract.NotNull(pager);
-			Contract.Requires(pager.BlockCount == 0 || IsBlank(pager), "the pager already holds a store");
+			if (!IsBlank(pager))
+			{
+				throw new InvalidDataException("Cannot create a store here: the file already holds data, and its header is not the header of a store.");
+			}
 
 			pager.Grow(3);
+
+			// The file header is on the disk before the first slot is written. After a power loss between the two,
+			// Open finds a store that no session ever wrote to, and it can write the first slot again.
 			int blockSize = pager.Geometry.BlockSize;
 			var buffer = ArrayPool<byte>.Shared.Rent(blockSize);
 			try
 			{
 				var block = buffer.AsSpan(0, blockSize);
-
 				FdbLiteFileHeader.Write(block, pager.Geometry, Guid.NewGuid(), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
 				pager.WriteBlocks(0, block);
-
-				var initial = new FdbLiteSnapshotHeader(
-					Generation: 1,
-					DatabaseVersion: 0,
-					RootPageId: 0,
-					AllocatedBlockCount: pager.BlockCount,
-					FreeListRoot: 0,
-					AllocationFrontier: 3,
-					KeyCount: 0,
-					Horizon: 0);
-				initial.Write(block, blockId: 1);
-				// the manifest and inline free-list sections are read on every open (and validated by a
-				// crashed-session recovery), so a fresh slot seals them explicitly empty: zeroed sections
-				// would fail their checksums and read as a torn slot
-				FdbLiteSnapshotHeader.WriteManifest(block, 1, initial.Generation, default, default);
-				FdbLiteSnapshotHeader.WriteInlineFreeList(block, 1, initial.Generation, 0, null);
-				pager.WriteBlocks(1, block);
 				pager.Flush();
+			}
+			finally
+			{
+				ArrayPool<byte>.Shared.Return(buffer);
+			}
+			return WriteFirstGeneration(pager);
+		}
 
-				return new FdbLiteEngine(pager, new FdbLiteFreeSpaceMap(), initial, durableSlot: 1);
+		/// <summary>Writes the first slot of a store that has no commit yet.</summary>
+		private static FdbLiteEngine WriteFirstGeneration(IFdbLitePager pager)
+		{
+			var initial = new FdbLiteSnapshotHeader(
+				Generation: 1,
+				DatabaseVersion: 0,
+				RootPageId: 0,
+				AllocatedBlockCount: pager.BlockCount,
+				FreeListRoot: 0,
+				AllocationFrontier: 3,
+				KeyCount: 0,
+				Horizon: 0);
+			WriteSlot(pager, 1, in initial, manifest: null, freeSpace: null);
+			pager.Flush();
+			return new FdbLiteEngine(pager, new FdbLiteFreeSpaceMap(), initial, durableSlot: 1);
+		}
+
+		private static void WriteSlot(IFdbLitePager pager, uint slot, in FdbLiteSnapshotHeader header, FdbLiteCommitManifest? manifest, FdbLiteFreeSpaceMap? freeSpace)
+		{
+			int blockSize = pager.Geometry.BlockSize;
+			var buffer = ArrayPool<byte>.Shared.Rent(blockSize);
+			try
+			{
+				var block = buffer.AsSpan(0, blockSize);
+				header.Write(block, slot, manifest, freeSpace);
+				pager.WriteBlocks(slot, block);
 			}
 			finally
 			{
@@ -176,11 +197,17 @@ namespace FoundationDB.FdbLite
 			}
 		}
 
+		/// <summary>Overwrites a slot with zeros, so that no later open can choose it.</summary>
+		private static void EraseSlot(IFdbLitePager pager, uint slot)
+		{
+			pager.WriteBlocks(slot, new byte[pager.Geometry.BlockSize]);
+			pager.Flush();
+		}
+
+		/// <summary>True when nothing was ever written to the head of the file.</summary>
+		/// <remarks>A store with a damaged header is not blank, and neither is the file of another program: creating a store there would destroy data.</remarks>
 		private static bool IsBlank(IFdbLitePager pager)
 		{
-			// blank means genuinely UNWRITTEN: a fresh file or a preallocation reads all-zero. Anything else -
-			// a valid store, a store with torn headers, or a FOREIGN file - must never be overwritten by Create
-			// (the old header-checksum test called a foreign file "blank", and Create clobbered its head)
 			uint probe = Math.Min(pager.BlockCount, 3u);
 			for (uint i = 0; i < probe; i++)
 			{
@@ -192,7 +219,19 @@ namespace FoundationDB.FdbLite
 			return true;
 		}
 
-		/// <summary>Opens an existing store from a pager: picks the newest VALID snapshot header (a torn commit's header fails its checksum and loses) and reloads the free-space state it references.</summary>
+		/// <summary>Opens the store that a pager holds, or creates it when the pager is blank.</summary>
+		public static FdbLiteEngine OpenOrCreate(IFdbLitePager pager)
+		{
+			Contract.NotNull(pager);
+			return IsBlank(pager) ? Create(pager) : Open(pager);
+		}
+
+		/// <summary>Opens the store that a pager holds, at its last commit.</summary>
+		/// <remarks>
+		/// <para>After a crash, the last commit may have reached the disk only in part. It is then erased, and the store opens at the commit before it. This never drops a commit that returned to its caller.</para>
+		/// <para>When the store was closed, its last generation is known. If that commit is unreadable, the disk damaged it: the store opens at the commit before it, and <see cref="LastCommitLost"/> is set.</para>
+		/// </remarks>
+		/// <exception cref="InvalidDataException">This is not a store, or no commit is readable.</exception>
 		public static FdbLiteEngine Open(IFdbLitePager pager)
 		{
 			Contract.NotNull(pager);
@@ -200,105 +239,74 @@ namespace FoundationDB.FdbLite
 			{
 				throw new InvalidDataException("Store file too short");
 			}
-			FdbLiteFileHeader.Read(pager.ReadBlocks(0, 1));
+			var file = FdbLiteFileHeader.Read(pager.ReadBlocks(0, 1));
 
-			bool aValid = FdbLiteSnapshotHeader.TryRead(pager.ReadBlocks(1, 1), 1, out var a);
-			bool bValid = FdbLiteSnapshotHeader.TryRead(pager.ReadBlocks(2, 1), 2, out var b);
-			if (!aValid && !bValid)
+			Span<(uint Slot, FdbLiteSnapshotHeader Header)> candidates = stackalloc (uint, FdbLiteSnapshotHeader)[2];
+			int count = 0;
+			for (uint slot = 1; slot <= 2; slot++)
 			{
-				throw new InvalidDataException("Both snapshot headers are unreadable");
-			}
-			var (durable, slot) = !bValid || (aValid && a.Generation > b.Generation) ? (a, 1u) : (b, 2u);
-
-			// crashed-session recovery: the in-use flag says a writer died, so a slot is only trustworthy if
-			// its manifest verifies (an empty manifest IS proof for a two-phase commit: its barrier ordering
-			// made the header self-sufficient). On failure, fall back one generation - safe by the COW
-			// invariant: the crashed generation only ever wrote blocks the previous tree does not reference.
-			long validatedBlocks = 0;
-			bool rolledBack = false;
-			bool wasInUse = FdbLiteFileHeader.ReadInUse(pager.ReadBlocks(0, 1));
-			if (wasInUse && !TryValidateSlot(pager, slot, in durable, ref validatedBlocks))
-			{
-				var (otherValid, other, otherSlot) = slot == 1 ? (bValid, b, 2u) : (aValid, a, 1u);
-				if (!otherValid || !TryValidateSlot(pager, otherSlot, in other, ref validatedBlocks))
+				if (FdbLiteSnapshotHeader.TryRead(pager.ReadBlocks(slot, 1), slot, out var header))
 				{
-					throw new InvalidDataException($"Crashed-session recovery failed: neither commit slot survives manifest validation (newest was generation {durable.Generation})");
+					candidates[count++] = (slot, header);
 				}
-				(durable, slot) = (other, otherSlot);
-				rolledBack = true;
+			}
+			if (count == 2 && candidates[1].Header.Generation > candidates[0].Header.Generation)
+			{
+				(candidates[0], candidates[1]) = (candidates[1], candidates[0]);
+			}
+			if (count == 0)
+			{
+				if (!file.InUse && file.LastGeneration == 0)
+				{ // the creation of this store was interrupted: a session marks the file before its first commit
+					return WriteFirstGeneration(pager);
+				}
+				throw new InvalidDataException("Both commit slots are unreadable");
 			}
 
-			FdbLiteFreeSpaceMap? freeSpace;
-			if (durable.FreeListRoot != 0)
+			// a session died: its last commit counts only when everything that it wrote is on the disk
+			long verifiedBlocks = 0;
+			int chosen = 0;
+			if (file.InUse)
 			{
-				freeSpace = FdbLiteFreeListChain.Load(pager, durable.FreeListRoot, durable.Generation);
-			}
-			else if (!FdbLiteSnapshotHeader.TryReadInlineFreeList(pager.ReadBlocks(slot, 1), slot, durable.Generation, out freeSpace))
-			{ // a clean-flag open reaching this line is real rot, the same class as a corrupted chain block
-				throw new InvalidDataException($"Corrupted inline free list in commit slot {slot} (generation {durable.Generation})");
-			}
-			var engine = new FdbLiteEngine(pager, freeSpace, durable, slot)
-			{
-				RecoveryValidatedPages = validatedBlocks,
-				RecoveryRolledBack = rolledBack,
-			};
-			if (!rolledBack)
-			{
-				var other = slot == 1 ? (bValid, b) : (aValid, a);
-				if (other.Item1 && other.Item2.Generation == durable.Generation - 1)
-				{ // the backup slot still describes the immediately-previous generation: it remains readable
-					engine.PreviousDurable = other.Item2;
+				while (chosen < count && !FdbLiteSnapshotHeader.ReadLists(pager.ReadBlocks(candidates[chosen].Slot, 1)).Manifest.IsOnDisk(pager, in candidates[chosen].Header, ref verifiedBlocks))
+				{
+					chosen++;
+				}
+				if (chosen == count)
+				{
+					throw new InvalidDataException($"No commit of this store is complete (the newest is generation {candidates[0].Header.Generation})");
 				}
 			}
-			if (wasInUse)
-			{ // recovery outcome persisted: the next open must not pay the validation again
-				engine.WriteSessionFlag(inUse: false);
-				pager.Flush();
+			var (durableSlot, durable) = candidates[chosen];
+
+			if (pager.BlockCount < durable.AllocationFrontier)
+			{ // a crash came after the tail of the file was given back, and before the commit that records it
+				pager.Grow(durable.AllocationFrontier);
+			}
+
+			var freeSpace = durable.FreeListRoot != 0
+				? FdbLiteFreeListChain.Load(pager, durable.FreeListRoot, durable.Generation)
+				: FdbLiteSnapshotHeader.ReadLists(pager.ReadBlocks(durableSlot, 1)).FreeSpace;
+
+			var engine = new FdbLiteEngine(pager, freeSpace, durable, durableSlot)
+			{
+				RecoveryValidatedPages = verifiedBlocks,
+				RecoveryRolledBack = chosen > 0,
+				LastCommitLost = !file.InUse && file.LastGeneration > durable.Generation,
+			};
+			if (chosen + 1 < count && candidates[chosen + 1].Header.Generation == durable.Generation - 1)
+			{ // the other slot still holds the generation before this one: it stays readable
+				engine.PreviousDurable = candidates[chosen + 1].Header;
+			}
+			if (chosen > 0)
+			{ // erased before the flag is cleared: with a clear flag, the next open would choose it again
+				EraseSlot(pager, candidates[0].Slot);
+			}
+			if (file.InUse)
+			{
+				engine.WriteSession(inUse: false);
 			}
 			return engine;
-		}
-
-		/// <summary>True when the slot's manifest reads for its generation and every block it lists is present, whole (seal checksum) and stamped by that generation.</summary>
-		private static bool TryValidateSlot(IFdbLitePager pager, uint slot, in FdbLiteSnapshotHeader header, ref long validatedBlocks)
-		{
-			var pageIds = new List<uint>();
-			var chainIds = new List<uint>();
-			if (!FdbLiteSnapshotHeader.TryReadManifest(pager.ReadBlocks(slot, 1), slot, header.Generation, pageIds, chainIds))
-			{
-				return false; // torn or stale manifest: the slot cannot prove itself
-			}
-			if (header.FreeListRoot == 0 && !FdbLiteSnapshotHeader.TryReadInlineFreeList(pager.ReadBlocks(slot, 1), slot, header.Generation, out _))
-			{
-				return false; // the inline free list is part of the slot: torn inside it, the slot loses whole
-			}
-			int blocksPerPage = pager.Geometry.BlocksPerPage;
-			foreach (var id in pageIds)
-			{
-				if (id + blocksPerPage > pager.BlockCount)
-				{
-					return false;
-				}
-				var page = pager.ReadBlocks(id, blocksPerPage);
-				if (!FdbLitePageHeader.Verify(page, id) || FdbLitePageHeader.GetGeneration(page) != header.Generation)
-				{
-					return false;
-				}
-				validatedBlocks++;
-			}
-			foreach (var id in chainIds)
-			{
-				if (id + 1 > pager.BlockCount)
-				{
-					return false;
-				}
-				var block = pager.ReadBlocks(id, 1);
-				if (!FdbLitePageHeader.Verify(block, id) || FdbLitePageHeader.GetGeneration(block) != header.Generation)
-				{
-					return false;
-				}
-				validatedBlocks++;
-			}
-			return true;
 		}
 
 		/// <summary>Opens (or creates) a file-backed store.</summary>
@@ -311,17 +319,20 @@ namespace FoundationDB.FdbLite
 		/// re-opening a stale file with a different geometry silently keeps the old one.</remarks>
 		public static FdbLiteEngine OpenOrCreateFile(string path, FdbLiteGeometry geometry, int regionSizeInBytes = FdbLiteMemoryMappedPager.DefaultRegionSizeInBytes, long initialSizeInBytes = 0)
 		{
-			FdbLiteEngine engine;
-			if (File.Exists(path) && new FileInfo(path).Length > 0)
+			if (FdbLiteMemoryMappedPager.TryReadGeometry(path, out var existing))
 			{
-				var existing = FdbLiteMemoryMappedPager.ReadGeometry(path);
-				var pager = FdbLiteMemoryMappedPager.Open(path, existing, regionSizeInBytes, initialSizeInBytes);
-				engine = Open(pager);
+				geometry = existing;
 			}
-			else
+			var pager = FdbLiteMemoryMappedPager.Open(path, geometry, regionSizeInBytes, initialSizeInBytes);
+			FdbLiteEngine engine;
+			try
 			{
-				var fresh = FdbLiteMemoryMappedPager.Open(path, geometry, regionSizeInBytes, initialSizeInBytes);
-				engine = Create(fresh);
+				engine = OpenOrCreate(pager);
+			}
+			catch
+			{ // the lock on the file goes with the pager
+				pager.Dispose();
+				throw;
 			}
 			// the file store's shipped default (a caller that needs determinism sets Off explicitly); engines
 			// built over a raw pager - the emulator among them - keep the deterministic Off default
@@ -352,8 +363,11 @@ namespace FoundationDB.FdbLite
 		/// <summary>Pages (and free-list blocks) verified by recovery at open, because the in-use flag showed a crashed session. Zero after a clean shutdown: the flag's whole point.</summary>
 		public long RecoveryValidatedPages { get; private set; }
 
-		/// <summary>True when recovery rejected the newest commit slot and mounted its predecessor.</summary>
+		/// <summary>True when the last commit of a crashed session was incomplete, and the store opened at the commit before it.</summary>
 		public bool RecoveryRolledBack { get; private set; }
+
+		/// <summary>True when the store was closed, and its last commit is now unreadable: the disk lost data that was safe, and the store opened at an older commit.</summary>
+		public bool LastCommitLost { get; private set; }
 
 		/// <summary>Streamed replace-run rebuilds across every committed generation (per-writer counters die with their writer; the merge family fires rarely, so the regression suite needs the lifetime sums).</summary>
 		public long LifetimeStreamedReplaceRuns { get; private set; }
@@ -407,6 +421,7 @@ namespace FoundationDB.FdbLite
 			{
 				throw new InvalidOperationException("A write is already in flight: the engine is single-writer, and the previous writer was neither committed nor abandoned.");
 			}
+			EraseFailedSlot();
 			var writer = new FdbLiteTreeWriter(this.Pager, this.Allocator, this.Durable.Generation + 1, this.Durable.RootPageId, this.PageBufferPool)
 			{
 				AvoidSequentialAppendSplits = this.AvoidSequentialAppendSplits,
@@ -505,6 +520,23 @@ namespace FoundationDB.FdbLite
 		/// <summary>Process-wide pool for this store's page size: short-lived engines no longer pay the whole peak-dirty-set warm-up in fresh allocations.</summary>
 		private FdbLitePageBufferPool PageBufferPool => FdbLitePageBufferPool.Shared(this.Pager.Geometry.PageSize);
 
+		/// <summary>Slot that a failed commit may have written (0 = none).</summary>
+		private uint FailedSlot { get; set; }
+
+		/// <summary>Erases the slot of a failed commit, before its pages are written again.</summary>
+		/// <remarks>The next writer reuses the generation and the pages of the failed commit. Without this, a crash could leave the slot of the first attempt with the pages of the second one.</remarks>
+		private void EraseFailedSlot()
+		{
+			if (this.FailedSlot != 0)
+			{
+				EraseSlot(this.Pager, this.FailedSlot);
+				this.FailedSlot = 0;
+			}
+		}
+
+		/// <summary>What the current commit writes. Reused by each commit.</summary>
+		private FdbLiteCommitManifest Manifest { get; } = new();
+
 		/// <summary>Publishes a written generation: flush data, then flip the alternate header, then flush again.</summary>
 		public void Commit(FdbLiteTreeWriter writer, ulong databaseVersion)
 		{
@@ -526,27 +558,28 @@ namespace FoundationDB.FdbLite
 			this.LifetimeStreamedJoins += writer.StreamedJoins;
 			this.LifetimeStreamedMerges += writer.StreamedMerges;
 
-			// the single-fsync manifest path, taken only when the dirty set fits the threshold: the manifest
-			// then lets a crashed-session recovery verify every block this generation wrote and roll back on
-			// any miss, which is what stands in for the ordering the skipped barrier provided
-			bool manifestCommit = this.SingleFsyncCommits
-				&& writer.DirtyPageCount <= this.SingleFsyncMaxManifestPages
-				// hard cap whatever the knob says: the manifest must fit its slot, chain blocks included
-				&& writer.DirtyPageCount <= FdbLiteSnapshotHeader.ManifestCapacity(this.Pager.Geometry.BlockSize) - 64;
-			List<uint>? manifestPages = null;
-			if (manifestCommit)
-			{
-				// the in-use flag must be durable BEFORE this session's first single-fsync batch, or the crash
-				// that matters is exactly the one recovery never hears about; one extra small barrier per
-				// session, not per commit
-				MarkSessionInUse();
-				manifestPages = [ ];
-				writer.CollectDirtyPageIds(manifestPages);
-			}
+			// A small commit sends its data and its slot with one flush. The slot then lists what the commit wrote,
+			// and after a crash the next open drops the commit when something is missing.
+			// Pages that the writer flushed before this point are not in the list: such a commit takes two flushes.
+			int blocksPerPage = this.Pager.Geometry.BlocksPerPage;
+			bool singleFlush = this.SingleFsyncCommits
+				&& writer.PagesWritten == 0
+				&& writer.DirtyPageCount + (writer.ShadowExtentBlocks / blocksPerPage) <= this.SingleFsyncMaxManifestPages
+				&& FdbLiteCommitManifest.SizeOf(writer.DirtyPageCount, writer.ShadowExtentCount) <= this.Pager.Geometry.BlockSize - FdbLiteSnapshotHeader.Size;
+
+			// on the disk before the first write of the session: the next open must know that this session died
+			MarkSessionInUse();
+
+			this.Manifest.Clear();
+			var manifest = singleFlush ? this.Manifest : null;
 
 			// the writer holds its modified page images until now, so they must reach the pager before anything
 			// else this commit writes, and well before the first flush barrier below
-			writer.FlushDirtyPages();
+			writer.FlushDirtyPages(manifest);
+			if (manifest is not null)
+			{
+				writer.AddExtents(manifest);
+			}
 
 			// the previous generation's free-list chain dies with this commit (an inline list dies with its slot)
 			if (this.Durable.FreeListRoot != 0)
@@ -559,13 +592,13 @@ namespace FoundationDB.FdbLite
 			// the list rides the slot when its FINAL range count fits next to this commit's manifest ids
 			// (every free of the generation has happened by now, and the inline path allocates nothing, so
 			// the count cannot move after the decision); a list that does not fit chains exactly as before
-			uint freeRoot = this.FreeSpace.TotalRangeCount <= FdbLiteSnapshotHeader.InlineFreeListCapacity(this.Pager.Geometry.BlockSize, manifestPages?.Count ?? 0)
+			uint freeRoot = this.FreeSpace.TotalRangeCount <= FdbLiteSnapshotHeader.FreeRangeCapacity(this.Pager.Geometry.BlockSize, manifest is null ? 0 : FdbLiteCommitManifest.SizeOf(manifest.Pages.Count, manifest.Extents.Count))
 				? 0
-				: FdbLiteFreeListChain.Persist(this.FreeSpace, this.Allocator, this.Pager, writer.Generation);
+				: FdbLiteFreeListChain.Persist(this.FreeSpace, this.Allocator, this.Pager, writer.Generation, manifest);
 
 			// barrier 1: every data and free-list block of this generation is durable before the header moves.
 			// A manifest commit SKIPS it: the manifest is what makes the missing ordering detectable.
-			if (!manifestCommit && !this.UnsafeSingleCommitBarrier)
+			if (!singleFlush && !this.UnsafeSingleCommitBarrier)
 			{
 				this.Pager.Flush();
 			}
@@ -581,38 +614,8 @@ namespace FoundationDB.FdbLite
 				Horizon: ComputePromoteLimit(writer.Generation));
 
 			uint slot = this.DurableSlot == 1 ? 2u : 1u;
-			int blockSize = this.Pager.Geometry.BlockSize;
-			var buffer = ArrayPool<byte>.Shared.Rent(blockSize);
-			try
-			{
-				var block = buffer.AsSpan(0, blockSize);
-				block.Clear();
-				header.Write(block, slot);
-				int manifestIdsWritten;
-				if (manifestCommit)
-				{
-					var chainIds = freeRoot != 0 ? FdbLiteFreeListChain.CollectChainBlocks(this.Pager, freeRoot) : [ ];
-					FdbLiteSnapshotHeader.WriteManifest(block, slot, header.Generation, CollectionsMarshal.AsSpan(manifestPages!), CollectionsMarshal.AsSpan(chainIds));
-					manifestIdsWritten = manifestPages!.Count + chainIds.Count;
-					this.SingleFsyncCommitCount++;
-				}
-				else
-				{ // an explicit EMPTY manifest, so no stale tenant of this slot can pair with the new header
-					FdbLiteSnapshotHeader.WriteManifest(block, slot, header.Generation, default, default);
-					manifestIdsWritten = 0;
-				}
-				// the free list rides the same slot write when it fit; sealed empty when it chained
-				FdbLiteSnapshotHeader.WriteInlineFreeList(block, slot, header.Generation, manifestIdsWritten, freeRoot == 0 ? this.FreeSpace : null);
-				if (freeRoot == 0)
-				{
-					this.InlineFreeListCommitCount++;
-				}
-				this.Pager.WriteBlocks(slot, block);
-			}
-			finally
-			{
-				ArrayPool<byte>.Shared.Return(buffer);
-			}
+			this.FailedSlot = slot; // until the flush below returns, this commit may still fail
+			WriteSlot(this.Pager, slot, in header, manifest, freeRoot == 0 ? this.FreeSpace : null);
 
 			// barrier 2: the header (and with it the generation) becomes the durable truth
 			this.Pager.Flush();
@@ -625,6 +628,10 @@ namespace FoundationDB.FdbLite
 				this.Durable = header;
 				this.DurableSlot = slot;
 			}
+			this.FailedSlot = 0;
+			this.ActiveWriter = null; // committed: from here on, an exception must not roll this generation back
+			if (singleFlush) { this.SingleFsyncCommitCount++; }
+			if (freeRoot == 0) { this.InlineFreeListCommitCount++; }
 
 			// blocks freed by generations nothing can see anymore become reusable - and, page-sized runs and up,
 			// hole-punched: promotion is the first moment neither retained header nor any pin can reference them,
@@ -632,7 +639,6 @@ namespace FoundationDB.FdbLite
 			this.FreeSpace.Promote(ComputePromoteLimit(this.Durable.Generation + 1), this.PunchFreedSpace ? this.PunchPromotedRange ??= PunchPromotedRangeCore : null);
 
 			UpdateCommitEma(commitStart);
-			this.ActiveWriter = null; // committed: the engine accepts the next writer (a FAILED commit leaves it in flight, so the caller's Dispose/Abandon still rolls back)
 		}
 
 		/// <summary>Runs the configured pre-commit consolidation on the writer, before its dirty set flushes.</summary>
@@ -1013,33 +1019,37 @@ namespace FoundationDB.FdbLite
 			{
 				Contract.Requires(this.Pins.Count == 0, "the engine still has pinned readers: disposing would unmap memory a reader can still touch");
 			}
-			if (this.SessionMarkedInUse)
-			{ // orderly close: the clean flag is what lets the next open skip recovery validation entirely
-				WriteSessionFlag(inUse: false);
-				this.Pager.Flush();
-				this.SessionMarkedInUse = false;
+			try
+			{
+				if (this.SessionMarkedInUse)
+				{ // every commit is on the disk: the next open has nothing to verify
+					EraseFailedSlot();
+					WriteSession(inUse: false);
+					this.SessionMarkedInUse = false;
+				}
 			}
-			this.Pager.Dispose();
+			finally
+			{
+				this.Pager.Dispose();
+			}
 		}
 
-		#region Session flag (single-fsync commits)...
+		#region Session...
 
 		private bool SessionMarkedInUse;
 
-		/// <summary>Makes the in-use flag durable BEFORE this session's first single-fsync batch (one extra small barrier per session, not per commit): the crash that matters most is otherwise exactly the one recovery never hears about.</summary>
+		/// <summary>Records that a session is writing to the store, before its first commit writes anything.</summary>
 		private void MarkSessionInUse()
 		{
-			if (this.SessionMarkedInUse)
+			if (!this.SessionMarkedInUse)
 			{
-				return;
+				WriteSession(inUse: true);
+				this.SessionMarkedInUse = true;
 			}
-			WriteSessionFlag(inUse: true);
-			this.Pager.Flush();
-			this.SessionMarkedInUse = true;
 		}
 
-		/// <summary>Rewrites block 0 with byte-identical content except the session flag, so any torn rewrite yields the old or the new flag and nothing else.</summary>
-		private void WriteSessionFlag(bool inUse)
+		/// <summary>Writes the session section of the file header, and flushes it.</summary>
+		private void WriteSession(bool inUse)
 		{
 			int blockSize = this.Pager.Geometry.BlockSize;
 			var buffer = ArrayPool<byte>.Shared.Rent(blockSize);
@@ -1047,8 +1057,9 @@ namespace FoundationDB.FdbLite
 			{
 				var block = buffer.AsSpan(0, blockSize);
 				this.Pager.ReadBlocks(0, 1).CopyTo(block);
-				FdbLiteFileHeader.WriteInUse(block, inUse);
+				FdbLiteFileHeader.WriteSession(block, inUse, this.Durable.Generation);
 				this.Pager.WriteBlocks(0, block);
+				this.Pager.Flush();
 			}
 			finally
 			{

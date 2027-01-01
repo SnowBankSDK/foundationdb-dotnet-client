@@ -84,16 +84,6 @@ namespace FoundationDB.FdbLite
 		/// </remarks>
 		private Dictionary<uint, byte[]> Dirty { get; } = [ ];
 
-		/// <summary>Ids of the pages this generation has dirtied so far, SORTED (the commit manifest must be deterministic for the twin-run suites). Must run before <see cref="FlushDirtyPages"/> clears the set.</summary>
-		internal void CollectDirtyPageIds(List<uint> ids)
-		{
-			foreach (var id in this.Dirty.Keys)
-			{
-				ids.Add(id);
-			}
-			ids.Sort();
-		}
-
 		/// <summary>The store as THIS generation sees it: its own buffered page images first, the underlying pager for everything else.</summary>
 		/// <remarks>Anything reading the tree while this generation is being built must go through here, not through the pager: the pager does not receive a modified page until <see cref="FlushDirtyPages"/>, so a direct pager read would see the previous generation's bytes (or, for a freshly allocated page, no page at all).</remarks>
 		public IFdbLitePager PagerView => this.View ??= new DirtyOverlayPager(this);
@@ -275,8 +265,28 @@ namespace FoundationDB.FdbLite
 		/// </remarks>
 		public bool AvoidSequentialAppendSplits { get; set; } = true;
 
-		/// <summary>Extents written by this generation, with their block counts (freed immediately on replace/delete instead of waiting out the horizon; the counts are what lets an abandoned generation free them without re-reading a descriptor)</summary>
-		private Dictionary<uint, uint> ShadowExtents { get; } = [ ];
+		/// <summary>Extents written by this generation, by first block.</summary>
+		/// <remarks>They are freed at once when this generation replaces or deletes them, or when it is abandoned. No other generation can see them.</remarks>
+		private Dictionary<uint, (uint Blocks, uint Length, ulong Checksum)> ShadowExtents { get; } = [ ];
+
+		/// <summary>Blocks used by the extents of this generation</summary>
+		internal long ShadowExtentBlocks { get; private set; }
+
+		internal int ShadowExtentCount => this.ShadowExtents.Count;
+
+		/// <summary>Adds the extents of this generation to the list of what the commit writes, in block order.</summary>
+		internal void AddExtents(FdbLiteCommitManifest manifest)
+		{
+			if (this.ShadowExtents.Count == 0) { return; }
+			var starts = new uint[this.ShadowExtents.Count];
+			this.ShadowExtents.Keys.CopyTo(starts, 0);
+			Array.Sort(starts);
+			foreach (var start in starts)
+			{
+				var (_, length, checksum) = this.ShadowExtents[start];
+				manifest.AddExtent(start, length, checksum);
+			}
+		}
 
 		/// <summary>Net key-count change of this generation (inserts of new keys minus removals), for the snapshot header's exact count</summary>
 		public long KeyCountDelta { get; private set; }
@@ -342,11 +352,12 @@ namespace FoundationDB.FdbLite
 				this.Allocator.FreeSpace.FreeImmediately(pageId, blocksPerPage);
 			}
 			this.Shadow.Clear();
-			foreach (var (start, blockCount) in this.ShadowExtents)
+			foreach (var (start, extent) in this.ShadowExtents)
 			{
-				this.Allocator.FreeSpace.FreeImmediately(start, blockCount);
+				this.Allocator.FreeSpace.FreeImmediately(start, extent.Blocks);
 			}
 			this.ShadowExtents.Clear();
+			this.ShadowExtentBlocks = 0;
 
 			// LAST, after the shadow frees above (which are this generation's own space, not the durable tree's):
 			// erase the delayed frees this generation recorded, or a later commit would hand out pages the
@@ -520,7 +531,9 @@ namespace FoundationDB.FdbLite
 			// SILENTLY on disk (the store corrupts here and faults only at the read, far from the cause)
 			Contract.Requires(blockCount <= ushort.MaxValue, "value exceeds the maximum extent length (65,535 blocks)");
 			uint start = this.Allocator.AllocateExtent((uint) blockCount);
-			this.ShadowExtents.Add(start, (uint) blockCount);
+			ulong checksum = FdbLiteTreePage.ComputeExtentChecksum(value, start);
+			this.ShadowExtents.Add(start, ((uint) blockCount, (uint) value.Length, checksum));
+			this.ShadowExtentBlocks += blockCount;
 
 			var padded = ArrayPool<byte>.Shared.Rent(blockCount * blockSize);
 			try
@@ -537,7 +550,6 @@ namespace FoundationDB.FdbLite
 				ArrayPool<byte>.Shared.Return(padded);
 			}
 
-			ulong checksum = System.IO.Hashing.XxHash3.HashToUInt64(value, unchecked((long) start));
 			FdbLiteTreePage.BuildExtentDescriptor(scratch.AsSpan(key.Length), start, checked((ushort) blockCount), (uint) value.Length, checksum);
 			return CellRef.OfLeafBuffer(scratch, key.Length, FdbLiteTreePage.ExtentDescriptorSize, FdbLiteTreePage.FlagValueIsExtent);
 		}
@@ -1627,6 +1639,7 @@ namespace FoundationDB.FdbLite
 			var (start, blockCount, _, _) = FdbLiteTreePage.GetLeafExtentDescriptor(page, cellIndex);
 			if (this.ShadowExtents.Remove(start))
 			{
+				this.ShadowExtentBlocks -= blockCount;
 				this.Allocator.FreeSpace.FreeImmediately(start, blockCount);
 			}
 			else
@@ -2966,7 +2979,11 @@ namespace FoundationDB.FdbLite
 
 		/// <summary>Seals and writes every page image this generation is holding, then releases them.</summary>
 		/// <remarks>Called by the engine before the commit protocol's first flush barrier, and wherever the writer must let a raw pager read observe its work. Ordering of the two commit barriers is unaffected: this only decides WHEN the data blocks are handed over, never that they are handed over after the header.</remarks>
-		public void FlushDirtyPages()
+		public void FlushDirtyPages() => FlushDirtyPages(manifest: null);
+
+		/// <inheritdoc cref="FlushDirtyPages()"/>
+		/// <param name="manifest">Receives the id and the checksum of each page, in block order</param>
+		internal void FlushDirtyPages(FdbLiteCommitManifest? manifest)
 		{
 			if (this.Dirty.Count == 0)
 			{
@@ -2993,6 +3010,7 @@ namespace FoundationDB.FdbLite
 				FdbLitePageHeader.SetGeneration(image, this.Generation);
 				FdbLitePageHeader.Seal(image, id);
 				this.Pager.WriteBlocks(id, image);
+				manifest?.AddPage(id, FdbLitePageHeader.GetChecksum(image));
 				// this process computed these bytes, so their first READ needs no checksum verification:
 				// without this, a build-then-scan in one open re-hashes its whole store (measured +2.2 us/op
 				// on value scans - the 2026-08-06 range-scan regression)

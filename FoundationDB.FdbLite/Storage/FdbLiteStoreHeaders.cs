@@ -27,32 +27,49 @@
 namespace FoundationDB.FdbLite
 {
 	using System.IO.Hashing;
+	using System.Runtime.InteropServices;
 
-	/// <summary>The static file header at block 0. Written at creation; the ONLY field ever rewritten afterwards is the session flag at <see cref="SessionFlagOffset"/>, and a rewrite carries byte-identical content everywhere else, so any torn rewrite yields the old or the new flag with the rest of the header unchanged.</summary>
+	/// <summary>The file header, in block 0.</summary>
+	/// <remarks>
+	/// <para>The first 48 bytes never change after the creation of the store. They have their own checksum, and a second copy at <see cref="CopyOffset"/>: a damaged sector does not make the store unreadable.</para>
+	/// <para>The session section follows. It says whether a session is writing to the store (or died), and which generation was the last one when the store was closed. It fits in the first 512 bytes with the rest of the header, so a power loss leaves the old section or the new one.</para>
+	/// </remarks>
 	public static class FdbLiteFileHeader
 	{
-
-		/// <summary>Byte offset of the session ("in use") flag: 0 = clean shutdown (also every pre-flag file), anything else = a writer session is (or died) in progress and recovery must validate the newest commit manifest. The fail-safe polarity: unreadable or ambiguous reads as in-use.</summary>
-		public const int SessionFlagOffset = 40;
-
-		/// <summary>True when the file records a live (or crashed) writer session.</summary>
-		public static bool ReadInUse(ReadOnlySpan<byte> block) => block[SessionFlagOffset] != 0;
-
-		/// <summary>Stamps the session flag into a block-0 image (the caller writes the whole block back; every other byte must be carried verbatim).</summary>
-		public static void WriteInUse(Span<byte> block, bool inUse) => block[SessionFlagOffset] = inUse ? (byte) 1 : (byte) 0;
 
 		/// <summary>ASCII <c>SBKV01\r\n</c>: the newline canary catches ASCII-mode mangling (no working-name bake-in, per the format ruling)</summary>
 		public static ReadOnlySpan<byte> Magic => "SBKV01\r\n"u8;
 
-		/// <summary>Format 2 widened the universal page header to 128 bytes (the aggregate block plus its reserve); format 3 claimed reserve bytes 72..80 for the subtree extent-blocks aggregate (an older file would read 0 there and let a range clear silently leak its extents, which is why there is no migration path); format 4 moved the free list into the commit slot when it fits (an older reader would see <c>FreeListRoot = 0</c> and silently leak the whole free set, so the floor rises too). The format is Experimental: older files fail loudly at open.</summary>
-		public const ushort FormatVersion = 4;
+		/// <summary>Version of the file format. There is no migration path: a file with an older version cannot be opened.</summary>
+		/// <remarks>
+		/// <para>2: page header of 128 bytes. 3: extent blocks of each subtree. 4: free list in the commit slot.</para>
+		/// <para>5: one checksum for the whole commit slot, a hash of everything that a single-flush commit wrote, and a protected file header.</para>
+		/// </remarks>
+		public const ushort FormatVersion = 5;
 
-		public const ushort MinReaderVersion = 4;
+		public const ushort MinReaderVersion = 5;
 
-		/// <summary>Bytes actually used at the head of block 0 (the rest is reserved, zero)</summary>
-		public const int Size = 48;
+		/// <summary>Bytes to read at the head of the file to decode the header: the smallest block</summary>
+		public const int Size = 1 << FdbLiteGeometry.MinBlockSizeLog2;
 
-		/// <summary>Writes a fresh file header (block 0 image); the caller supplies the whole zeroed block.</summary>
+		/// <summary>Offset of the second copy of the fixed part</summary>
+		public const int CopyOffset = Size / 2;
+
+		private const int FixedLength = 48;
+		private const int FixedChecksumOffset = 40;
+
+		private const int SessionFlagOffset = 48;
+		private const int LastGenerationOffset = 56;
+		private const int SessionChecksumOffset = 64;
+
+		/// <summary>Content of a file header</summary>
+		/// <param name="Geometry">Geometry of the store</param>
+		/// <param name="FileId">Unique id of the store</param>
+		/// <param name="InUse">A session is writing to the store, or died before it could close it</param>
+		/// <param name="LastGeneration">Generation of the last commit, when the store was closed (0 when no session wrote to it yet). Without meaning when <paramref name="InUse"/> is set.</param>
+		public readonly record struct Content(FdbLiteGeometry Geometry, Guid FileId, bool InUse, ulong LastGeneration);
+
+		/// <summary>Writes the header of a new store into the image of block 0.</summary>
 		public static void Write(Span<byte> block, FdbLiteGeometry geometry, Guid fileId, long creationUnixMillis)
 		{
 			block.Clear();
@@ -63,34 +80,158 @@ namespace FoundationDB.FdbLite
 			block[13] = geometry.PageSizeInBlocksLog2;
 			fileId.TryWriteBytes(block[16..32]);
 			BinaryPrimitives.WriteInt64LittleEndian(block[32..], creationUnixMillis);
+			BinaryPrimitives.WriteUInt64LittleEndian(block[FixedChecksumOffset..], XxHash3.HashToUInt64(block[..FixedChecksumOffset]));
+			block[..FixedLength].CopyTo(block[CopyOffset..]);
+			WriteSession(block, inUse: false, lastGeneration: 0);
 		}
 
-		/// <summary>Parses and validates a file header; throws on anything unreadable.</summary>
-		public static (FdbLiteGeometry Geometry, Guid FileId) Read(ReadOnlySpan<byte> block)
+		/// <summary>Changes the session section in the image of block 0, and repairs a damaged copy of the fixed part.</summary>
+		public static void WriteSession(Span<byte> block, bool inUse, ulong lastGeneration)
 		{
-			if (!block[..8].SequenceEqual(Magic))
+			if (!IsIntact(block)) { block.Slice(CopyOffset, FixedLength).CopyTo(block); }
+			else if (!IsIntact(block[CopyOffset..])) { block[..FixedLength].CopyTo(block[CopyOffset..]); }
+
+			BinaryPrimitives.WriteUInt64LittleEndian(block[SessionFlagOffset..], inUse ? 1UL : 0UL);
+			BinaryPrimitives.WriteUInt64LittleEndian(block[LastGenerationOffset..], lastGeneration);
+			BinaryPrimitives.WriteUInt64LittleEndian(block[SessionChecksumOffset..], XxHash3.HashToUInt64(block[SessionFlagOffset..SessionChecksumOffset]));
+		}
+
+		/// <summary>Decodes the header of a store.</summary>
+		/// <exception cref="InvalidDataException">This is not a store, or its format is not supported, or both copies of the header are damaged.</exception>
+		public static Content Read(ReadOnlySpan<byte> block)
+		{
+			bool first = IsIntact(block);
+			var head = first || !IsIntact(block[CopyOffset..]) ? block : block[CopyOffset..];
+			if (!head[..8].SequenceEqual(Magic))
 			{
 				throw new InvalidDataException("Not a store file (bad magic)");
 			}
-			ushort version = BinaryPrimitives.ReadUInt16LittleEndian(block[8..]);
-			ushort minReader = BinaryPrimitives.ReadUInt16LittleEndian(block[10..]);
+			ushort version = BinaryPrimitives.ReadUInt16LittleEndian(head[8..]);
+			ushort minReader = BinaryPrimitives.ReadUInt16LittleEndian(head[10..]);
 			if (minReader > FormatVersion)
 			{
 				throw new InvalidDataException($"Store file requires a newer reader (format {minReader})");
 			}
 			if (version < FormatVersion)
-			{ // the format is Experimental: an older file has no migration path and must fail here, loudly,
-			  // rather than have format-2 accessors read garbage out of its narrower page headers
+			{
 				throw new InvalidDataException($"Store file was written at format {version}; this reader supports format {FormatVersion} and the Experimental format has no migration path");
 			}
-			var geometry = new FdbLiteGeometry(block[12], block[13]);
-			var fileId = new Guid(block[16..32]);
-			return (geometry, fileId);
+			if (!IsIntact(head))
+			{
+				throw new InvalidDataException("The header of the store file is damaged, and so is its copy");
+			}
+
+			// a damaged session section reads as "in use": the next open then verifies the last commit
+			bool inUse = true;
+			ulong lastGeneration = 0;
+			if (first && BinaryPrimitives.ReadUInt64LittleEndian(block[SessionChecksumOffset..]) == XxHash3.HashToUInt64(block[SessionFlagOffset..SessionChecksumOffset]))
+			{
+				inUse = BinaryPrimitives.ReadUInt64LittleEndian(block[SessionFlagOffset..]) != 0;
+				lastGeneration = BinaryPrimitives.ReadUInt64LittleEndian(block[LastGenerationOffset..]);
+			}
+			return new(new FdbLiteGeometry(head[12], head[13]), new Guid(head[16..32]), inUse, lastGeneration);
+		}
+
+		private static bool IsIntact(ReadOnlySpan<byte> head)
+			=> head[..8].SequenceEqual(Magic) && BinaryPrimitives.ReadUInt64LittleEndian(head[FixedChecksumOffset..]) == XxHash3.HashToUInt64(head[..FixedChecksumOffset]);
+
+	}
+
+	/// <summary>List of everything that a single-flush commit wrote, with a hash of its content.</summary>
+	/// <remarks>
+	/// <para>Such a commit sends its data and its slot to the disk together, and a power loss can keep the slot and lose some of the data. The next open compares what is on the disk with this list.</para>
+	/// <para>The ids are not enough: a commit that failed, or a session that died, can leave a page with the same id, the same generation and a valid checksum. The hash covers the checksum of each page, of each extent and of each block of the free list, so only the pages of this commit match.</para>
+	/// </remarks>
+	internal sealed class FdbLiteCommitManifest
+	{
+
+		/// <summary>First block of each tree page</summary>
+		public List<uint> Pages { get; } = [ ];
+
+		/// <summary>First block and length in bytes of each extent</summary>
+		public List<(uint Start, uint Length)> Extents { get; } = [ ];
+
+		private List<ulong> Checksums { get; } = [ ];
+
+		/// <summary>The commit flushed its data before its slot: there is nothing to verify.</summary>
+		public bool IsEmpty => this.Pages.Count == 0 && this.Extents.Count == 0 && this.Checksums.Count == 0;
+
+		/// <summary>Hash of the content that was on the disk, as read from the slot</summary>
+		public ulong ExpectedHash { get; set; }
+
+		public void Clear()
+		{
+			this.Pages.Clear();
+			this.Extents.Clear();
+			this.Checksums.Clear();
+			this.ExpectedHash = 0;
+		}
+
+		public void AddPage(uint pageId, ulong checksum)
+		{
+			this.Pages.Add(pageId);
+			this.Checksums.Add(checksum);
+		}
+
+		public void AddExtent(uint start, uint length, ulong checksum)
+		{
+			this.Extents.Add((start, length));
+			this.Checksums.Add(checksum);
+		}
+
+		/// <summary>Adds a block of the free list, which the slot doesn't list: the chain starts at <see cref="FdbLiteSnapshotHeader.FreeListRoot"/>.</summary>
+		public void AddChainBlock(ulong checksum) => this.Checksums.Add(checksum);
+
+		/// <summary>Hash of the checksums added so far, or 0 when there are none</summary>
+		public ulong ComputeHash() => this.Checksums.Count == 0 ? 0 : XxHash3.HashToUInt64(MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(this.Checksums)));
+
+		/// <summary>Bytes that a list takes in the slot</summary>
+		public static int SizeOf(int pages, int extents) => (pages * 4) + (extents * 8);
+
+		/// <summary>True when everything that the commit wrote is on the disk.</summary>
+		public bool IsOnDisk(IFdbLitePager pager, in FdbLiteSnapshotHeader header, ref long verifiedBlocks)
+		{
+			if (this.ExpectedHash == 0)
+			{ // the data was flushed before the slot
+				return true;
+			}
+
+			var actual = new FdbLiteCommitManifest();
+			int blocksPerPage = pager.Geometry.BlocksPerPage;
+			foreach (var id in this.Pages)
+			{
+				if ((long) id + blocksPerPage > pager.BlockCount) { return false; }
+				var page = pager.ReadBlocks(id, blocksPerPage);
+				if (!FdbLitePageHeader.Verify(page, id)) { return false; }
+				actual.AddPage(id, FdbLitePageHeader.GetChecksum(page));
+				verifiedBlocks++;
+			}
+			foreach (var (start, length) in this.Extents)
+			{
+				int count = (int) ((length + (uint) pager.Geometry.BlockSize - 1) >> pager.Geometry.BlockSizeLog2);
+				if ((long) start + count > pager.BlockCount) { return false; }
+				actual.AddExtent(start, length, FdbLiteTreePage.ComputeExtentChecksum(pager.ReadBlocks(start, count)[..(int) length], start));
+				verifiedBlocks += count;
+			}
+			for (uint block = header.FreeListRoot, visited = 0; block != 0; visited++)
+			{
+				if (block >= pager.BlockCount || visited >= pager.BlockCount) { return false; }
+				var page = pager.ReadBlocks(block, 1);
+				if (!FdbLitePageHeader.Verify(page, block) || FdbLitePageHeader.GetPageType(page) != FdbLitePageType.FreeList) { return false; }
+				actual.AddChainBlock(FdbLitePageHeader.GetChecksum(page));
+				verifiedBlocks++;
+				block = FdbLiteFreeListChain.GetNext(page);
+			}
+			return actual.ComputeHash() == this.ExpectedHash;
 		}
 
 	}
 
-	/// <summary>One decoded snapshot header (blocks 1 and 2 alternate; a torn write fails its checksum, so the newest VALID header wins and no half-committed state marks exist).</summary>
+	/// <summary>One commit, as stored in a commit slot. Blocks 1 and 2 are the two slots, and each commit replaces the older one.</summary>
+	/// <remarks>
+	/// <para>A slot holds this header, then the list of what a single-flush commit wrote (<see cref="FdbLiteCommitManifest"/>), then the free list when it fits.</para>
+	/// <para>One checksum covers all of it, so a slot is valid or it is not: a power loss in the middle of the write of a slot leaves an invalid slot, whatever the part that reached the disk.</para>
+	/// </remarks>
 	public readonly record struct FdbLiteSnapshotHeader(
 		ulong Generation,
 		ulong DatabaseVersion,
@@ -102,14 +243,29 @@ namespace FoundationDB.FdbLite
 		ulong Horizon)
 	{
 
-		/// <summary>Bytes covered by the checksum at the head of the header block (the rest of the block is reserved, zero)</summary>
+		/// <summary>Bytes of the slot before the lists</summary>
 		public const int Size = 128;
 
-		/// <summary>Serializes into the first 128 bytes of a header block and seals the checksum.</summary>
-		public void Write(Span<byte> block, uint blockId)
+		private const int LengthOffset = 56;
+		private const int PageCountOffset = 60;
+		private const int ExtentCountOffset = 64;
+		private const int RangeCountOffset = 68;
+		private const int ContentHashOffset = 72;
+
+		private const int RangeSize = 16; // start u32, count u32, generation u64 (0 = reusable now)
+
+		/// <summary>Ranges of free blocks that fit in a slot, next to a list of <paramref name="manifestSize"/> bytes.</summary>
+		internal static int FreeRangeCapacity(int blockSize, int manifestSize) => (blockSize - Size - manifestSize) / RangeSize;
+
+		/// <summary>Writes the image of a slot.</summary>
+		/// <param name="block">Image of the whole block</param>
+		/// <param name="slot">Block id of the slot (1 or 2)</param>
+		/// <param name="manifest">What this commit wrote, or <c>null</c> when its data was flushed before the slot</param>
+		/// <param name="freeSpace">The free list, or <c>null</c> when it is in a chain of blocks (<see cref="FreeListRoot"/>)</param>
+		internal void Write(Span<byte> block, uint slot, FdbLiteCommitManifest? manifest, FdbLiteFreeSpaceMap? freeSpace)
 		{
-			Contract.Debug.Requires(blockId is 1 or 2);
-			block[..Size].Clear();
+			Contract.Debug.Requires(slot is 1 or 2);
+			block.Clear();
 			BinaryPrimitives.WriteUInt64LittleEndian(block[8..], this.Generation);
 			BinaryPrimitives.WriteUInt64LittleEndian(block[16..], this.DatabaseVersion);
 			BinaryPrimitives.WriteUInt32LittleEndian(block[24..], this.RootPageId);
@@ -118,18 +274,48 @@ namespace FoundationDB.FdbLite
 			BinaryPrimitives.WriteUInt32LittleEndian(block[36..], this.AllocationFrontier);
 			BinaryPrimitives.WriteUInt64LittleEndian(block[40..], this.KeyCount);
 			BinaryPrimitives.WriteUInt64LittleEndian(block[48..], this.Horizon);
-			BinaryPrimitives.WriteUInt64LittleEndian(block, ComputeChecksum(block, blockId));
+
+			int offset = Size;
+			if (manifest is not null)
+			{
+				foreach (var id in manifest.Pages)
+				{
+					BinaryPrimitives.WriteUInt32LittleEndian(block[offset..], id);
+					offset += 4;
+				}
+				foreach (var (start, length) in manifest.Extents)
+				{
+					BinaryPrimitives.WriteUInt32LittleEndian(block[offset..], start);
+					BinaryPrimitives.WriteUInt32LittleEndian(block[(offset + 4)..], length);
+					offset += 8;
+				}
+				BinaryPrimitives.WriteUInt32LittleEndian(block[PageCountOffset..], (uint) manifest.Pages.Count);
+				BinaryPrimitives.WriteUInt32LittleEndian(block[ExtentCountOffset..], (uint) manifest.Extents.Count);
+				BinaryPrimitives.WriteUInt64LittleEndian(block[ContentHashOffset..], manifest.ComputeHash());
+			}
+			if (freeSpace is not null)
+			{
+				uint ranges = 0;
+				foreach (var (generation, start, count) in freeSpace.Enumerate())
+				{
+					BinaryPrimitives.WriteUInt32LittleEndian(block[offset..], start);
+					BinaryPrimitives.WriteUInt32LittleEndian(block[(offset + 4)..], count);
+					BinaryPrimitives.WriteUInt64LittleEndian(block[(offset + 8)..], generation);
+					offset += RangeSize;
+					ranges++;
+				}
+				BinaryPrimitives.WriteUInt32LittleEndian(block[RangeCountOffset..], ranges);
+			}
+			BinaryPrimitives.WriteUInt32LittleEndian(block[LengthOffset..], (uint) offset);
+			BinaryPrimitives.WriteUInt64LittleEndian(block, XxHash3.HashToUInt64(block[8..offset], slot));
 		}
 
-		/// <summary>Decodes and verifies one header slot; false when the slot is torn, foreign, or blank.</summary>
-		public static bool TryRead(ReadOnlySpan<byte> block, uint blockId, out FdbLiteSnapshotHeader header)
+		/// <summary>Decodes the header of a slot. Returns <c>false</c> when the slot is blank, torn, damaged, or a copy of the other slot.</summary>
+		public static bool TryRead(ReadOnlySpan<byte> block, uint slot, out FdbLiteSnapshotHeader header)
 		{
 			header = default;
-			if (block.Length < Size)
-			{
-				return false;
-			}
-			if (BinaryPrimitives.ReadUInt64LittleEndian(block) != ComputeChecksum(block, blockId))
+			uint length = BinaryPrimitives.ReadUInt32LittleEndian(block[LengthOffset..]);
+			if (length < Size || length > (uint) block.Length || BinaryPrimitives.ReadUInt64LittleEndian(block) != XxHash3.HashToUInt64(block[8..(int) length], slot))
 			{
 				return false;
 			}
@@ -145,194 +331,29 @@ namespace FoundationDB.FdbLite
 			return true;
 		}
 
-		private static ulong ComputeChecksum(ReadOnlySpan<byte> block, uint blockId)
+		/// <summary>Decodes the lists of a slot that <see cref="TryRead"/> found valid.</summary>
+		internal static (FdbLiteCommitManifest Manifest, FdbLiteFreeSpaceMap FreeSpace) ReadLists(ReadOnlySpan<byte> block)
 		{
-			var hash = new XxHash3(unchecked((long) blockId));
-			Span<byte> zeroed = stackalloc byte[8];
-			hash.Append(zeroed);
-			hash.Append(block[8..Size]);
-			return hash.GetCurrentHashAsUInt64();
+			var manifest = new FdbLiteCommitManifest { ExpectedHash = BinaryPrimitives.ReadUInt64LittleEndian(block[ContentHashOffset..]) };
+			int offset = Size;
+			for (uint i = BinaryPrimitives.ReadUInt32LittleEndian(block[PageCountOffset..]); i > 0; i--)
+			{
+				manifest.Pages.Add(BinaryPrimitives.ReadUInt32LittleEndian(block[offset..]));
+				offset += 4;
+			}
+			for (uint i = BinaryPrimitives.ReadUInt32LittleEndian(block[ExtentCountOffset..]); i > 0; i--)
+			{
+				manifest.Extents.Add((BinaryPrimitives.ReadUInt32LittleEndian(block[offset..]), BinaryPrimitives.ReadUInt32LittleEndian(block[(offset + 4)..])));
+				offset += 8;
+			}
+			var freeSpace = new FdbLiteFreeSpaceMap();
+			for (uint i = BinaryPrimitives.ReadUInt32LittleEndian(block[RangeCountOffset..]); i > 0; i--)
+			{
+				freeSpace.Restore(BinaryPrimitives.ReadUInt64LittleEndian(block[(offset + 8)..]), BinaryPrimitives.ReadUInt32LittleEndian(block[offset..]), BinaryPrimitives.ReadUInt32LittleEndian(block[(offset + 4)..]));
+				offset += RangeSize;
+			}
+			return (manifest, freeSpace);
 		}
-
-		#region Commit manifest (single-fsync commits)...
-
-		// The manifest lives AFTER the fixed header ([Size..]) in the same slot block: the block ids a
-		// single-fsync generation wrote, split into tree pages (BlocksPerPage each) and free-list chain
-		// blocks (one block each), so recovery can verify every one by its own seal. It carries its OWN
-		// checksum, BOUND TO THE GENERATION: Write() only clears the fixed header region, so without the
-		// binding a stale manifest from an earlier tenant of the slot could pair with a fresh header.
-
-		private const int ManifestOffset = Size;
-		private const int ManifestHeaderSize = 16; // u64 checksum, u32 page count, u32 chain count
-
-		/// <summary>Ids a manifest can carry in one slot block (pages plus chain blocks combined).</summary>
-		public static int ManifestCapacity(int blockSize) => (blockSize - ManifestOffset - ManifestHeaderSize) / 4;
-
-		/// <summary>Writes the manifest section (an empty one for a two-phase commit, so no stale tenant survives).</summary>
-		public static void WriteManifest(Span<byte> block, uint blockId, ulong generation, ReadOnlySpan<uint> pageIds, ReadOnlySpan<uint> chainIds)
-		{
-			Contract.Debug.Requires(pageIds.Length + chainIds.Length <= ManifestCapacity(block.Length));
-			var section = block[ManifestOffset..];
-			BinaryPrimitives.WriteUInt32LittleEndian(section[8..], (uint) pageIds.Length);
-			BinaryPrimitives.WriteUInt32LittleEndian(section[12..], (uint) chainIds.Length);
-			var ids = section[ManifestHeaderSize..];
-			for (int i = 0; i < pageIds.Length; i++)
-			{
-				BinaryPrimitives.WriteUInt32LittleEndian(ids[(i * 4)..], pageIds[i]);
-			}
-			ids = ids[(pageIds.Length * 4)..];
-			for (int i = 0; i < chainIds.Length; i++)
-			{
-				BinaryPrimitives.WriteUInt32LittleEndian(ids[(i * 4)..], chainIds[i]);
-			}
-			BinaryPrimitives.WriteUInt64LittleEndian(section, ComputeManifestChecksum(section, blockId, generation, pageIds.Length + chainIds.Length));
-		}
-
-		/// <summary>Reads and verifies the manifest section for the given generation; false when it is torn, stale, or foreign - in which case the slot CANNOT be trusted by a crashed-session recovery.</summary>
-		public static bool TryReadManifest(ReadOnlySpan<byte> block, uint blockId, ulong generation, List<uint> pageIds, List<uint> chainIds)
-		{
-			var section = block[ManifestOffset..];
-			int pages = (int) BinaryPrimitives.ReadUInt32LittleEndian(section[8..]);
-			int chain = (int) BinaryPrimitives.ReadUInt32LittleEndian(section[12..]);
-			if (pages < 0 || chain < 0 || pages + chain > ManifestCapacity(block.Length))
-			{
-				return false;
-			}
-			if (BinaryPrimitives.ReadUInt64LittleEndian(section) != ComputeManifestChecksum(section, blockId, generation, pages + chain))
-			{
-				return false;
-			}
-			var ids = section[ManifestHeaderSize..];
-			for (int i = 0; i < pages; i++)
-			{
-				pageIds.Add(BinaryPrimitives.ReadUInt32LittleEndian(ids[(i * 4)..]));
-			}
-			ids = ids[(pages * 4)..];
-			for (int i = 0; i < chain; i++)
-			{
-				chainIds.Add(BinaryPrimitives.ReadUInt32LittleEndian(ids[(i * 4)..]));
-			}
-			return true;
-		}
-
-		private static ulong ComputeManifestChecksum(ReadOnlySpan<byte> section, uint blockId, ulong generation, int totalIds)
-		{
-			var hash = new XxHash3(unchecked((long) blockId));
-			Span<byte> seed = stackalloc byte[16];
-			BinaryPrimitives.WriteUInt64LittleEndian(seed, generation);
-			hash.Append(seed[..8]);
-			hash.Append(section.Slice(8, 8 + totalIds * 4));
-			return hash.GetCurrentHashAsUInt64();
-		}
-
-		#endregion
-
-		#region Inline free list (freelist-in-slot, format 4)...
-
-		// The free list ALSO lives in the slot when it fits: a third section after the manifest ids, in
-		// the chain-block entry format, with its own generation-bound checksum (same scheme and same
-		// stale-tenant reason as the manifest's). FreeListRoot == 0 means THIS section is the list (a
-		// count of 0 is the empty map); != 0 means the list is chained and this section is sealed empty.
-		// The section is part of the slot's validity: a slot whose inline section fails its checksum is
-		// invalid AS A WHOLE, and a crashed-session recovery falls back to the other slot, so a torn slot
-		// write costs one generation and can never load a wrong free list.
-
-		private const int FreeListHeaderSize = 16; // u64 checksum, u32 range count, u32 reserved
-
-		private const int FreeListEntrySize = 16; // start u32, count u32, freed-at generation u64 (0 = immediately reusable)
-
-		/// <summary>Ranges the inline free-list section can carry next to a manifest of <paramref name="manifestIds"/> ids.</summary>
-		public static int InlineFreeListCapacity(int blockSize, int manifestIds)
-			=> (blockSize - ManifestOffset - ManifestHeaderSize - (manifestIds * 4) - FreeListHeaderSize) / FreeListEntrySize;
-
-		/// <summary>Writes the inline free-list section (sealed EMPTY when <paramref name="map"/> is null: the list is chained, or the store is fresh).</summary>
-		/// <remarks>Must run after <see cref="WriteManifest"/> with the id count that call wrote: the section sits directly after the manifest ids of the same slot image.</remarks>
-		public static void WriteInlineFreeList(Span<byte> block, uint blockId, ulong generation, int manifestIds, FdbLiteFreeSpaceMap? map)
-		{
-			Contract.Debug.Requires(map is null || map.TotalRangeCount <= InlineFreeListCapacity(block.Length, manifestIds));
-			var section = block[(ManifestOffset + ManifestHeaderSize + (manifestIds * 4))..];
-			int written = 0;
-			if (map is not null)
-			{
-				var cursor = section[FreeListHeaderSize..];
-				foreach (var (gen, start, count) in map.Enumerate())
-				{
-					BinaryPrimitives.WriteUInt32LittleEndian(cursor, start);
-					BinaryPrimitives.WriteUInt32LittleEndian(cursor[4..], count);
-					BinaryPrimitives.WriteUInt64LittleEndian(cursor[8..], gen);
-					cursor = cursor[FreeListEntrySize..];
-					written++;
-				}
-			}
-			BinaryPrimitives.WriteUInt32LittleEndian(section[8..], (uint) written);
-			BinaryPrimitives.WriteUInt32LittleEndian(section[12..], 0);
-			BinaryPrimitives.WriteUInt64LittleEndian(section, ComputeFreeListChecksum(section, blockId, generation, written));
-		}
-
-		/// <summary>Reads and verifies the inline free-list section; false when it (or the manifest header that locates it) is torn, stale, or foreign - the slot is then invalid as a whole.</summary>
-		public static bool TryReadInlineFreeList(ReadOnlySpan<byte> block, uint blockId, ulong generation, [NotNullWhen(true)] out FdbLiteFreeSpaceMap? map)
-		{
-			map = null;
-
-			// the manifest counts locate the section, so they verify first - on EVERY open, not only
-			// crashed ones: garbage counts would point the read anywhere in the block
-			var manifest = block[ManifestOffset..];
-			int pages = (int) BinaryPrimitives.ReadUInt32LittleEndian(manifest[8..]);
-			int chain = (int) BinaryPrimitives.ReadUInt32LittleEndian(manifest[12..]);
-			if (pages < 0 || chain < 0 || pages + chain > ManifestCapacity(block.Length))
-			{
-				return false;
-			}
-			if (BinaryPrimitives.ReadUInt64LittleEndian(manifest) != ComputeManifestChecksum(manifest, blockId, generation, pages + chain))
-			{
-				return false;
-			}
-
-			int manifestIds = pages + chain;
-			var section = block[(ManifestOffset + ManifestHeaderSize + (manifestIds * 4))..];
-			int ranges = (int) BinaryPrimitives.ReadUInt32LittleEndian(section[8..]);
-			if (ranges < 0 || ranges > InlineFreeListCapacity(block.Length, manifestIds))
-			{
-				return false;
-			}
-			if (BinaryPrimitives.ReadUInt64LittleEndian(section) != ComputeFreeListChecksum(section, blockId, generation, ranges))
-			{
-				return false;
-			}
-
-			var result = new FdbLiteFreeSpaceMap();
-			var cursor = section[FreeListHeaderSize..];
-			for (int i = 0; i < ranges; i++)
-			{
-				uint start = BinaryPrimitives.ReadUInt32LittleEndian(cursor);
-				uint count = BinaryPrimitives.ReadUInt32LittleEndian(cursor[4..]);
-				ulong gen = BinaryPrimitives.ReadUInt64LittleEndian(cursor[8..]);
-				if (gen == 0)
-				{
-					result.FreeImmediately(start, count);
-				}
-				else
-				{
-					result.Free(start, count, gen);
-				}
-				cursor = cursor[FreeListEntrySize..];
-			}
-			map = result;
-			return true;
-		}
-
-		private static ulong ComputeFreeListChecksum(ReadOnlySpan<byte> section, uint blockId, ulong generation, int ranges)
-		{
-			// ~blockId keeps this domain distinct from the manifest checksum of the same slot and generation
-			var hash = new XxHash3(unchecked((long) ~blockId));
-			Span<byte> seed = stackalloc byte[8];
-			BinaryPrimitives.WriteUInt64LittleEndian(seed, generation);
-			hash.Append(seed);
-			hash.Append(section.Slice(8, 8 + ranges * FreeListEntrySize));
-			return hash.GetCurrentHashAsUInt64();
-		}
-
-		#endregion
 
 	}
 

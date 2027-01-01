@@ -283,6 +283,9 @@ namespace FoundationDB.FdbLite
 		/// <summary>Size of the extent descriptor, which occupies the value heap in place of inline bytes</summary>
 		public const int ExtentDescriptorSize = 18;
 
+		/// <summary>Checksum of an extent: its value, without the padding of the last block, seeded with its first block.</summary>
+		public static ulong ComputeExtentChecksum(ReadOnlySpan<byte> value, uint startBlock) => System.IO.Hashing.XxHash3.HashToUInt64(value, startBlock);
+
 		/// <summary>Extent descriptor of leaf cell <paramref name="cellIndex"/> (the caller checked the extent flag)</summary>
 		public static (uint StartBlock, ushort BlockCount, uint TotalLength, ulong Checksum) GetLeafExtentDescriptor(ReadOnlySpan<byte> page, int cellIndex)
 		{
