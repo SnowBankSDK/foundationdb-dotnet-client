@@ -609,6 +609,11 @@ namespace FoundationDB.Client
 
 				if (EnsureCanCache(trans))
 				{
+					if (this.Pending?.TryGetSubspace(trans, this, path, out var pending, out _) == true)
+					{
+						return pending;
+					}
+
 					if (ctx.TryGetSubspace(trans, this, path, out var subspace, out var validationChain))
 					{
 						Contract.Debug.Assert(validationChain != null);
@@ -640,7 +645,14 @@ namespace FoundationDB.Client
 					var subspace = ContentsOfNode(existingNode.Path, existingNode.Prefix, existingNode.Layer, existingNode.ValidationChain, existingNode.Partition, existingNode.ParentPartition, context);
 
 					if (AnnotateTransactions) readTrans.Annotate($"Add {path} to the cache with prefix {existingNode.Prefix}");
-					context.AddSubspace(subspace, existingNode.ValidationChain);
+					if (this.TreeChanged)
+					{ // the directory may come from a write of this transaction: the other transactions only see it after the commit
+						(this.Pending ??= new(context.DirectoryLayer, context.ReadVersion)).AddSubspace(subspace, existingNode.ValidationChain);
+					}
+					else
+					{
+						context.AddSubspace(subspace, existingNode.ValidationChain);
+					}
 					return subspace.WithContext(this);
 				}
 				else
@@ -667,7 +679,11 @@ namespace FoundationDB.Client
 					{
 						var path = paths.Span[i];
 						EnsureAbsolutePath(in path);
-						if (ctx.TryGetSubspace(trans, this, path, out var subspace, out var validationChain))
+						if (this.Pending?.TryGetSubspace(trans, this, path, out var pending, out _) == true)
+						{
+							results[i] = pending;
+						}
+						else if (ctx.TryGetSubspace(trans, this, path, out var subspace, out var validationChain))
 						{
 							Contract.Debug.Assert(validationChain != null);
 							if (validationChain.Count != 0)
@@ -752,6 +768,7 @@ namespace FoundationDB.Client
 								// => we will simply fill it now (since we are called via CreateOrOpenAsync, we would have set the layer anyway if the folder was not found
 
 								if (AnnotateTransactions) trans.Annotate($"Patching missing layer '{layer}' for existing directory {path}.");
+								this.TreeChanged = true;
 								SetLayer(trans, existingNode.Partition, existingNode.Prefix, layer);
 								fail = false;
 							}
@@ -1068,6 +1085,9 @@ namespace FoundationDB.Client
 
 			private async Task CheckWriteVersionAsync(IFdbTransaction trans)
 			{
+				// every change of the tree starts here
+				this.TreeChanged = true;
+
 				var version = await CheckReadVersionAsync(trans).ConfigureAwait(false);
 
 				if (version.IsNullOrEmpty)
@@ -1083,9 +1103,12 @@ namespace FoundationDB.Client
 				trans.Set(partition.GetStampKey(), FdbValue.Zero32);
 			}
 
-			private static void TouchPartitionMetadataKey(IFdbTransaction trans, PartitionDescriptor partition)
+			private void TouchPartitionMetadataKey(IFdbTransaction trans, PartitionDescriptor partition)
 			{
 				trans.Annotate($"Bump the stamp key of partition {partition.Path}");
+				// the entries found so far have the previous value of the stamp
+				this.StampChanged = true;
+				this.Pending = null;
 				trans.AtomicIncrement32(partition.GetStampKey());
 			}
 
@@ -1381,9 +1404,30 @@ namespace FoundationDB.Client
 
 			private volatile int CallbackRegistered;
 
+			/// <summary>This transaction attempt has changed the directory tree</summary>
+			private volatile bool TreeChanged;
+
+			/// <summary>This transaction attempt has changed the stamp of a partition</summary>
+			private volatile bool StampChanged;
+
+			/// <summary>Directories resolved after this transaction attempt has changed the tree</summary>
+			/// <remarks>They are copied to the shared cache when the transaction commits, and dropped when it fails.</remarks>
+			private volatile CacheContext? Pending;
+
 			/// <summary>Called when the transaction succeeds or fails, in order to valid/invalidate the cache</summary>
 			void IHandleTransactionLifecycle.OnTransactionStateChanged(FdbOperationContext ctx, FdbTransactionState state)
 			{
+				var pending = this.Pending;
+				this.Pending = null;
+				if (pending != null && state == FdbTransactionState.Commit && !this.StampChanged && ctx.TryGetLocalData(this.Layer, out State? current) && ReferenceEquals(current, this))
+				{ // these directories are now in the database (a reset of the transaction discards them, and detaches this state)
+					var shared = this.Context ?? this.Layer.Cache;
+					if (shared != null) pending.CopyTo(shared);
+				}
+				this.TreeChanged = false;
+				this.StampChanged = false;
+				this.CallbackRegistered = 0;
+
 				if (state is not (FdbTransactionState.Commit or FdbTransactionState.Completed))
 				{ // reset the context in the initial state
 					Interlocked.Exchange(ref this.Status, STATUS_NEUTRAL);
@@ -1525,6 +1569,18 @@ namespace FoundationDB.Client
 				using (this.Lock.GetWriteLock())
 				{
 					this.CachedSubspaces[subspace.Path] = (subspace, validationChain);
+				}
+			}
+
+			/// <summary>Adds all the subspaces of this cache to another cache</summary>
+			public void CopyTo(CacheContext other)
+			{
+				using (this.Lock.GetReadLock())
+				{
+					foreach (var (subspace, validationChain) in this.CachedSubspaces.Values)
+					{
+						other.AddSubspace(subspace, validationChain);
+					}
 				}
 			}
 
