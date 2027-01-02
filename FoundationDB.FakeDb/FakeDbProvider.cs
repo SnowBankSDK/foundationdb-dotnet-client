@@ -178,6 +178,11 @@ namespace FoundationDB.Testing
 			{
 				var db = store.OpenDatabase(this.ProviderOptions.ConnectionOptions.Root, this.ProviderOptions.ConnectionOptions.ReadOnly, ownsStore);
 
+				var connection = this.ProviderOptions.ConnectionOptions;
+				if (connection.DefaultTimeout != TimeSpan.Zero) db.Options.WithDefaultTimeout(connection.DefaultTimeout);
+				if (connection.DefaultRetryLimit != 0) db.Options.WithDefaultRetryLimit(connection.DefaultRetryLimit);
+				if (connection.DefaultMaxRetryDelay != 0) db.Options.WithDefaultMaxRetryDelay(connection.DefaultMaxRetryDelay);
+
 				if (this.ProviderOptions.DefaultLogHandler != null)
 				{ // enable transaction capture and logging!
 					db.SetDefaultLogHandler(this.ProviderOptions.DefaultLogHandler, this.ProviderOptions.DefaultLogOptions);
