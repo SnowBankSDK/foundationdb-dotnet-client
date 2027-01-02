@@ -2465,6 +2465,8 @@ namespace SnowBank.Data.Json
 		/// <inheritdoc />
 		public override JsonValue Read(ref System.Text.Json.Utf8JsonReader reader, Type typeToConvert, System.Text.Json.JsonSerializerOptions options)
 		{
+			// The reader is on the first token of the value, and stays on the last token of the value at the end.
+
 			// skip comments
 			while(reader.TokenType is System.Text.Json.JsonTokenType.Comment && reader.Read())
 			{ }
@@ -2473,17 +2475,14 @@ namespace SnowBank.Data.Json
 			{
 				case System.Text.Json.JsonTokenType.Null:
 				{
-					reader.Read();
 					return JsonNull.Null;
 				}
 				case System.Text.Json.JsonTokenType.False:
 				{
-					reader.Read();
 					return JsonBoolean.False;
 				}
 				case System.Text.Json.JsonTokenType.True:
 				{
-					reader.Read();
 					return JsonBoolean.True;
 				}
 				case System.Text.Json.JsonTokenType.String:
@@ -2492,24 +2491,15 @@ namespace SnowBank.Data.Json
 				}
 				case System.Text.Json.JsonTokenType.Number:
 				{
-					// is it an int? a decimal?
-					if (reader.TryGetInt64(out var l))
+					// the number is parsed from its text, so that it has the same kind, literal and key as the number that CrystalJson.Parse reads from the same text
+					try
 					{
-						return JsonNumber.Return(l);
+						return reader.HasValueSequence ? JsonNumber.Parse(System.Buffers.BuffersExtensions.ToArray(reader.ValueSequence)) : JsonNumber.Parse(reader.ValueSpan);
 					}
-					if (reader.TryGetUInt64(out var ul))
+					catch (FormatException e)
 					{
-						return JsonNumber.Return(ul);
+						throw new System.Text.Json.JsonException(e.Message, e);
 					}
-					if (reader.TryGetDouble(out var d))
-					{
-						return JsonNumber.Return(d);
-					}
-					if (reader.TryGetDecimal(out var m))
-					{
-						return JsonNumber.Return(m);
-					}
-					throw new System.Text.Json.JsonException();
 				}
 				case System.Text.Json.JsonTokenType.StartObject:
 				{
@@ -2518,29 +2508,27 @@ namespace SnowBank.Data.Json
 					{
 						if (reader.TokenType == System.Text.Json.JsonTokenType.EndObject)
 						{
-							break;
+							return obj;
 						}
 
 						if (reader.TokenType == System.Text.Json.JsonTokenType.PropertyName)
 						{
 							var name = reader.GetString()!;
-							reader.Read();
+							if (!reader.Read()) break;
 							var value = Read(ref reader, typeof(object), options);
 							obj.Add(name, value);
 						}
 					}
-					reader.Read();
-					return obj;
+					throw new System.Text.Json.JsonException();
 				}
 				case System.Text.Json.JsonTokenType.StartArray:
 				{
 					var arr = new JsonArray();
-					reader.Read();
-					while (true)
+					while (reader.Read())
 					{
 						if (reader.TokenType == System.Text.Json.JsonTokenType.EndArray)
 						{
-							break;
+							return arr;
 						}
 						if (reader.TokenType is System.Text.Json.JsonTokenType.Comment)
 						{
@@ -2548,8 +2536,7 @@ namespace SnowBank.Data.Json
 						}
 						arr.Add(Read(ref reader, typeof(object), options));
 					}
-					reader.Read();
-					return arr;
+					throw new System.Text.Json.JsonException();
 				}
 				default:
 				{

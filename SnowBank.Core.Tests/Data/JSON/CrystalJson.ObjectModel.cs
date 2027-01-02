@@ -6409,6 +6409,85 @@ namespace SnowBank.Data.Json.Tests
 			// Assert.That(obj["null"], Is.EqualTo(null)); //FAIL!
 		}
 
+#if !NETFRAMEWORK
+
+		[Test]
+		public void Test_SystemTextJson_Reads_The_Same_Number_As_The_Parser()
+		{
+			string[] literals =
+			[
+				"0", "-0", "1", "-1", "19", "19.0", "19.00", "19.5", "19.99", "0.1", "5e-1", "1e3", "1E+3", "1.5e2", "123456789012345678",
+				"9223372036854775807", "-9223372036854775808", "9223372036854775808", "-9223372036854775809", "18446744073709551615", "18446744073709551616",
+				"9007199254740993", "9007199254740993.0", "0.1234567890123456789012345678", "1234567.891234567891", "79228162514264337593543950335", "1e30", "1e300", "-1e300", "1e400", "-1e400", "1e-400",
+			];
+
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var literal in literals)
+				{
+					JsonValue expected;
+					try
+					{
+						expected = CrystalJson.Parse(literal);
+					}
+					catch (Exception e)
+					{
+						Assert.That(() => System.Text.Json.JsonSerializer.Deserialize<JsonValue>(literal), Throws.Exception, $"{literal}: the parser throws {e.GetType().Name}");
+						continue;
+					}
+
+					var actual = System.Text.Json.JsonSerializer.Deserialize<JsonValue>(literal)!;
+					Log($"{literal} => {actual.ToJsonText()} ({((JsonNumber) actual).IsDecimal}) vs {expected.ToJsonText()} ({((JsonNumber) expected).IsDecimal})");
+					Assert.That(actual.ToJsonText(), Is.EqualTo(expected.ToJsonText()), literal + ": text");
+					Assert.That(((JsonNumber) actual).IsDecimal, Is.EqualTo(((JsonNumber) expected).IsDecimal), literal + ": IsDecimal");
+					Assert.That(TuPack.Pack(SnowBank.Data.Json.Binary.JsonValueCodec.Append(STuple.Empty, actual)), Is.EqualTo(TuPack.Pack(SnowBank.Data.Json.Binary.JsonValueCodec.Append(STuple.Empty, expected))), literal + ": key");
+					Assert.That(actual.Equals(expected), Is.True, literal + ": equality");
+
+					// the same number inside a document
+					var doc = System.Text.Json.JsonSerializer.Deserialize<JsonObject>("{\"a\":[" + literal + "],\"b\":" + literal + "}")!;
+					Assert.That(doc.ToJsonText(), Is.EqualTo(CrystalJson.Parse("{\"a\":[" + literal + "],\"b\":" + literal + "}").ToJsonText()), literal + ": in a document");
+				}
+
+				// a decimal keeps its key through a write and a read
+				foreach (var value in (decimal[]) [ 19m, 19.00m, 19.5m, 0.1234567890123456789012345678m, 9007199254740993m ])
+				{
+					var number = JsonNumber.Create(value);
+					var back = System.Text.Json.JsonSerializer.Deserialize<JsonValue>(System.Text.Json.JsonSerializer.Serialize<JsonValue>(number))!;
+					Assert.That(TuPack.Pack(SnowBank.Data.Json.Binary.JsonValueCodec.Append(STuple.Empty, back)), Is.EqualTo(TuPack.Pack(SnowBank.Data.Json.Binary.JsonValueCodec.Append(STuple.Empty, number))), $"{value}: key");
+					Assert.That(back.ToDecimal(), Is.EqualTo(value), $"{value}: value");
+				}
+			}
+		}
+
+		[Test]
+		public void Test_SystemTextJson_Reads_Every_Member_Of_A_Document()
+		{
+			static JsonValue Read(string json) => System.Text.Json.JsonSerializer.Deserialize<JsonValue>(json)!;
+
+			Assert.That(Read("""{"a":null,"b":1}"""), IsJson.EqualTo(JsonObject.Create([ ("a", JsonNull.Null), ("b", 1) ])));
+			Assert.That(Read("""{"a":true,"b":1,"c":2}"""), IsJson.EqualTo(JsonObject.Create([ ("a", true), ("b", 1), ("c", 2) ])));
+			Assert.That(Read("""{"a":false,"b":"x","c":[null,true,{"d":null,"e":1.5}],"f":{}}"""), IsJson.EqualTo(CrystalJson.Parse("""{"a":false,"b":"x","c":[null,true,{"d":null,"e":1.5}],"f":{}}""")));
+			Assert.That(System.Text.Json.JsonSerializer.Deserialize<JsonObject>("""{"a":null,"b":2}"""), IsJson.EqualTo(JsonObject.Create([ ("a", JsonNull.Null), ("b", 2) ])));
+		}
+
+		[Test]
+		public void Test_SystemTextJson_Reads_An_Array()
+		{
+			static JsonValue Read(string json) => System.Text.Json.JsonSerializer.Deserialize<JsonValue>(json)!;
+
+			Assert.That(Read("[1,2]"), IsJson.EqualTo(JsonArray.Create(1, 2)));
+			Assert.That(Read("""["a","b",3,[],[4,[5]]]"""), IsJson.EqualTo(CrystalJson.Parse("""["a","b",3,[],[4,[5]]]""")));
+			Assert.That(Read("""{"tags":[1],"n":2}"""), IsJson.EqualTo(CrystalJson.Parse("""{"tags":[1],"n":2}""")));
+			Assert.That(System.Text.Json.JsonSerializer.Deserialize<JsonArray>("[1,2]"), IsJson.EqualTo(JsonArray.Create(1, 2)));
+
+			// a value of our model inside a type that System.Text.Json reads itself
+			var holder = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, JsonValue>>("""{"x":[1,2],"y":null,"z":{"k":true}}""")!;
+			Assert.That(holder["x"], IsJson.EqualTo(JsonArray.Create(1, 2)));
+			Assert.That(holder["z"], IsJson.EqualTo(JsonObject.Create("k", true)));
+		}
+
+#endif
+
 	}
 
 }
