@@ -5612,6 +5612,51 @@ namespace FoundationDB.Client.Tests
 			}, this.Cancellation);
 		}
 
+		[Test]
+		public async Task Test_Several_Threads_Can_Use_One_Transaction()
+		{
+			const int THREADS = 8;
+			const int KEYS = 250;
+			const int ROUNDS = 4;
+
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+
+			static Slice MakeValue(int round, int thread, int i) => Slice.FromStringAscii($"{round}/{thread}/{i}/" + new string((char) ('a' + thread), 20));
+
+			for (int round = 0; round < ROUNDS; round++)
+			{
+				using (var tr = db.BeginTransaction(this.Cancellation))
+				{
+					var subspace = await db.Root.Resolve(tr);
+					await Task.WhenAll(Enumerable.Range(0, THREADS).Select(thread => Task.Run(() =>
+					{
+						for (int i = 0; i < KEYS; i++)
+						{
+							tr.Set(subspace.Key(round, thread, i), MakeValue(round, thread, i));
+						}
+					}, this.Cancellation)));
+					await tr.CommitAsync();
+				}
+
+				using (var tr = db.BeginTransaction(this.Cancellation))
+				{
+					var subspace = await db.Root.Resolve(tr);
+					int wrong = 0;
+					await Task.WhenAll(Enumerable.Range(0, THREADS).Select(thread => Task.Run(async () =>
+					{
+						for (int i = 0; i < KEYS; i++)
+						{
+							if (!(await tr.GetAsync(subspace.Key(round, thread, i))).Equals(MakeValue(round, thread, i))) Interlocked.Increment(ref wrong);
+							var (check, _) = await tr.CheckValueAsync(subspace.Key(round, thread, i), MakeValue(round, thread, i));
+							if (check != FdbValueCheckResult.Success) Interlocked.Increment(ref wrong);
+						}
+					}, this.Cancellation)));
+					Assert.That(wrong, Is.Zero, $"Missing or wrong values in round {round}");
+				}
+			}
+		}
+
 		// Inlined from FoundationDB.Tests/TestHelpers.cs (not available outside that assembly).
 		private static async Task AssertThrowsFdbErrorAsync(Func<Task> asyncTest, FdbError expectedCode, string message)
 		{

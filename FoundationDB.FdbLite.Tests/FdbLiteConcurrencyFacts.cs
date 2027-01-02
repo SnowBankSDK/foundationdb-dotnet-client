@@ -29,6 +29,7 @@ namespace FoundationDB.FdbLite.Tests
 	using FoundationDB.Storage;
 	using System.Buffers.Binary;
 	using System.Collections.Concurrent;
+	using FoundationDB.Client;
 	using FoundationDB.FdbLite;
 
 	/// <summary>Bounded smoke for the documented contract: read pins may be taken from ANY thread, concurrently with commits and with cold region mappings.</summary>
@@ -55,6 +56,46 @@ namespace FoundationDB.FdbLite.Tests
 			var key = new byte[8];
 			BinaryPrimitives.WriteInt64BigEndian(key, i);
 			return key;
+		}
+
+		[Test]
+		public async Task Test_Reset_Waits_For_The_Read_In_Progress()
+		{
+			using var store = FdbLiteStore.CreateInMemory(FdbLiteGeometry.Uniform(14));
+			using var db = store.OpenDatabase(FdbPath.Root, readOnly: false);
+			using (var seed = db.BeginTransaction(this.Cancellation))
+			{
+				for (int i = 0; i < 100; i++)
+				{
+					seed.Set(Slice.FromFixed32BE(i), Slice.FromFixed32BE(i));
+				}
+				await seed.CommitAsync();
+			}
+
+			using var tr = db.BeginTransaction(this.Cancellation);
+			using var started = new ManualResetEventSlim();
+			using var resume = new ManualResetEventSlim();
+			var read = Task.Run(() => tr.GetAsync(Slice.FromFixed32BE(42), (value, _) =>
+			{ // the value points to the page: the page must stay pinned during this call
+				started.Set();
+				resume.Wait(this.Cancellation);
+				return value.ToArray();
+			}), this.Cancellation);
+			started.Wait(this.Cancellation);
+
+			var reset = Task.Run(() => tr.Reset(), this.Cancellation);
+			try
+			{
+				Assert.That(async () => await reset.WaitAsync(TimeSpan.FromMilliseconds(200), this.Cancellation), Throws.InstanceOf<TimeoutException>(), "Reset() released the page under the read");
+				Assert.That(store.Engine.GetStats().PinCount, Is.EqualTo(1));
+			}
+			finally
+			{
+				resume.Set();
+			}
+			Assert.That(await read, Is.EqualTo(Slice.FromFixed32BE(42).ToArray()));
+			await reset;
+			Assert.That(store.Engine.GetStats().PinCount, Is.Zero);
 		}
 
 		[Test]

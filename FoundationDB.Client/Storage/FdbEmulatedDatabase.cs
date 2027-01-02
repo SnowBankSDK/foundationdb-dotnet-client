@@ -2072,12 +2072,31 @@ namespace FoundationDB.Storage
 				this.IsClosed = true;
 				// watches never armed by a successful commit die with the transaction
 				FailPendingWatches(FdbError.TransactionCancelled);
+				lock (this.Lock)
+				{ // a read in progress on another thread uses the pinned pages and the buffers of this transaction
+					EndSnapshot();
+					this.LifeTime.Dispose();
+					this.Scratch.Dispose();
+				}
+			}
+
+			/// <summary>Gives up the snapshot of this transaction. The caller holds the lock.</summary>
+			private void EndSnapshot()
+			{
 				if (TryGetSnapshot(out var snapshot))
 				{ // the backend may hold a read pin for the snapshot's generation
 					this.Store.OnTransactionEnd(snapshot);
 				}
-				this.LifeTime.Dispose();
-				this.Scratch.Dispose();
+				this.SnapshotTask = null;
+			}
+
+			/// <summary>Throws when the transaction was reset or disposed since it returned this snapshot. The caller holds the lock.</summary>
+			private void EnsureCurrent(ReadYourWritesSnapshot snapshot)
+			{
+				if (!TryGetSnapshot(out var current) || !ReferenceEquals(current, snapshot))
+				{
+					throw CreateError(FdbError.TransactionCancelled);
+				}
 			}
 
 			private long CommittedVersion { get; set; } = -1;
@@ -2243,6 +2262,7 @@ namespace FoundationDB.Storage
 			{
 				lock (this.Lock)
 				{
+					if (this.IsClosed) return Task.FromException<ReadYourWritesSnapshot>(CreateError(FdbError.TransactionCancelled));
 					return this.SnapshotTask ??= this.Store.StartNewSnapshot(this.Scratch, ct);
 				}
 			}
@@ -2304,24 +2324,25 @@ namespace FoundationDB.Storage
 				ThrowIfPoisoned();
 				// note: the native client does not account reads the RYW layer serves locally; always accounting is a deliberate overestimate
 				AccountApproximateSize(25 + (2 * key.Length));
-				var k = this.Scratch.InternKeyRange(key);
-				if (TryGetSnapshot(out var snap))
+				lock (this.Lock)
 				{
-					if (ct.IsCancellationRequested) return Task.FromCanceled<Slice>(ct);
-					lock (this.Lock)
+					var k = this.Scratch.InternKeyRange(key);
+					if (TryGetSnapshot(out var snap))
 					{
+						if (ct.IsCancellationRequested) return Task.FromCanceled<Slice>(ct);
 						var v = snap.Detach(snap.Read(k, GetEffectiveRyw(snapshot), snapshot, this.OptionReadSystemKeys));
 						AccountReadOperation(1, v.Count);
 						return Task.FromResult(v);
 					}
+					return Deferred(this, k, snapshot, ct);
 				}
-				return Deferred(this, k, snapshot, ct);
 
 				static async Task<Slice> Deferred(TransactionHandler<TCursor> self, KeyRange key, bool isSnapshotRead, CancellationToken ct)
 				{
 					var snap = await self.GetSnapshot(ct).ConfigureAwait(false);
 					lock (self.Lock)
 					{
+						self.EnsureCurrent(snap);
 						ct.ThrowIfCancellationRequested();
 						var v = snap.Detach(snap.Read(key, self.GetEffectiveRyw(isSnapshotRead), isSnapshotRead, self.OptionReadSystemKeys));
 						self.AccountReadOperation(1, v.Count);
@@ -2332,19 +2353,19 @@ namespace FoundationDB.Storage
 
 			public Task<TResult> GetAsync<TResult>(ReadOnlySpan<byte> key, bool snapshot, FdbValueDecoder<TResult> decoder, CancellationToken ct)
 			{
-				var k = this.Scratch.InternKeyRange(key);
-				if (TryGetSnapshot(out var snap))
+				lock (this.Lock)
 				{
-					if (ct.IsCancellationRequested) return Task.FromCanceled<TResult>(ct);
-					Value value;
-					lock (this.Lock)
+					var k = this.Scratch.InternKeyRange(key);
+					if (TryGetSnapshot(out var snap))
 					{
+						if (ct.IsCancellationRequested) return Task.FromCanceled<TResult>(ct);
+						Value value;
 						value = snap.Read(k, GetEffectiveRyw(snapshot), snapshot, this.OptionReadSystemKeys);
 						AccountReadOperation(1, value.Count);
+						return Task.FromResult(decoder(value.Span, !value.IsNull));
 					}
-					return Task.FromResult(decoder(value.Span, !value.IsNull));
+					return Deferred(this, k, snapshot, decoder, ct);
 				}
-				return Deferred(this, k, snapshot, decoder, ct);
 
 				static async Task<TResult> Deferred(TransactionHandler<TCursor> self, KeyRange key, bool isSnapshotRead, FdbValueDecoder<TResult> decoder, CancellationToken ct)
 				{
@@ -2352,29 +2373,30 @@ namespace FoundationDB.Storage
 					Value value;
 					lock (self.Lock)
 					{
+						self.EnsureCurrent(snap);
 						ct.ThrowIfCancellationRequested();
 						value = snap.Read(key, self.GetEffectiveRyw(isSnapshotRead), isSnapshotRead, self.OptionReadSystemKeys);
 						self.AccountReadOperation(1, value.Count);
+						return decoder(value.Span, !value.IsNull);
 					}
-					return decoder(value.Span, !value.IsNull);
 				}
 			}
 
 			public Task<TResult> GetAsync<TState, TResult>(ReadOnlySpan<byte> key, bool snapshot, TState state, FdbValueDecoder<TState, TResult> decoder, CancellationToken ct)
 			{
-				var k = this.Scratch.InternKeyRange(key);
-				if (TryGetSnapshot(out var snap))
+				lock (this.Lock)
 				{
-					if (ct.IsCancellationRequested) return Task.FromCanceled<TResult>(ct);
-					Value value;
-					lock (this.Lock)
+					var k = this.Scratch.InternKeyRange(key);
+					if (TryGetSnapshot(out var snap))
 					{
+						if (ct.IsCancellationRequested) return Task.FromCanceled<TResult>(ct);
+						Value value;
 						value = snap.Read(k, GetEffectiveRyw(snapshot), snapshot, this.OptionReadSystemKeys);
 						AccountReadOperation(1, value.Count);
+						return Task.FromResult(decoder(state, value.Span, !value.IsNull));
 					}
-					return Task.FromResult(decoder(state, value.Span, !value.IsNull));
+					return Deferred(this, k, snapshot, state, decoder, ct);
 				}
-				return Deferred(this, k, snapshot, state, decoder, ct);
 
 				static async Task<TResult> Deferred(TransactionHandler<TCursor> self, KeyRange key, bool isSnapshotRead, TState state, FdbValueDecoder<TState, TResult> decoder, CancellationToken ct)
 				{
@@ -2382,11 +2404,12 @@ namespace FoundationDB.Storage
 					Value value;
 					lock (self.Lock)
 					{
+						self.EnsureCurrent(snap);
 						ct.ThrowIfCancellationRequested();
 						value = snap.Read(key, self.GetEffectiveRyw(isSnapshotRead), isSnapshotRead, self.OptionReadSystemKeys);
 						self.AccountReadOperation(1, value.Count);
+						return decoder(state, value.Span, !value.IsNull);
 					}
-					return decoder(state, value.Span, !value.IsNull);
 				}
 			}
 
@@ -2399,28 +2422,28 @@ namespace FoundationDB.Storage
 				}
 				if (ct.IsCancellationRequested) return Task.FromCanceled<Slice[]>(ct);
 
-				var ks = this.Scratch.InternKeyRanges(keys);
-
-				// we can't 'await' and have Spans at the same time, but _usually_ the snapshot is already resolved, so we have two paths, with one extra step if we really have to await
-				if (TryGetSnapshot(out var snap))
+				lock (this.Lock)
 				{
-					var values = new Slice[ks.Length];
-					lock (this.Lock)
+					var ks = this.Scratch.InternKeyRanges(keys);
+
+					// we can't 'await' and have Spans at the same time, but _usually_ the snapshot is already resolved, so we have two paths, with one extra step if we really have to await
+					if (TryGetSnapshot(out var snap))
 					{
+						var values = new Slice[ks.Length];
 						snap.Read(ks, values, GetEffectiveRyw(snapshot), snapshot, this.OptionReadSystemKeys);
+
+						long total = 0;
+						foreach (var value in values)
+						{
+							total += value.Count;
+						}
+						AccountReadOperation(values.Length, total);
+
+						return Task.FromResult(values);
 					}
 
-					long total = 0;
-					foreach (var value in values)
-					{
-						total += value.Count;
-					}
-					AccountReadOperation(values.Length, total);
-
-					return Task.FromResult(values);
+					return GetValuesDeferred(this, ks, snapshot, ct);
 				}
-
-				return GetValuesDeferred(this, ks, snapshot, ct);
 
 				static async Task<Slice[]> GetValuesDeferred(TransactionHandler<TCursor> self, KeyRange[] ks, bool isSnapshotRead, CancellationToken ct)
 				{
@@ -2428,6 +2451,7 @@ namespace FoundationDB.Storage
 					var values = new Slice[ks.Length];
 					lock (self.Lock)
 					{
+						self.EnsureCurrent(snap);
 						ct.ThrowIfCancellationRequested();
 						snap.Read(ks, values, self.GetEffectiveRyw(isSnapshotRead), isSnapshotRead, self.OptionReadSystemKeys);
 
@@ -2448,26 +2472,27 @@ namespace FoundationDB.Storage
 			{
 				if (ct.IsCancellationRequested) return Task.FromCanceled<long>(ct);
 
-				var ks = this.Scratch.InternKeyRanges(keys);
-
-				// we can't 'await' and have Spans at the same time, but _usually_ the snapshot is already resolved, so we have two paths, with one extra step if we really have to await
-				if (TryGetSnapshot(out var snap))
+				lock (this.Lock)
 				{
-					lock (this.Lock)
+					var ks = this.Scratch.InternKeyRanges(keys);
+
+					// we can't 'await' and have Spans at the same time, but _usually_ the snapshot is already resolved, so we have two paths, with one extra step if we really have to await
+					if (TryGetSnapshot(out var snap))
 					{
 						var total = snap.Read(ks, values.Span, decoder, GetEffectiveRyw(snapshot), snapshot, this.OptionReadSystemKeys);
 						AccountReadOperation(ks.Length, total);
 						return Task.FromResult(total);
 					}
-				}
 
-				return GetValuesDeferred(this, ks, values, decoder, snapshot, ct);
+					return GetValuesDeferred(this, ks, values, decoder, snapshot, ct);
+				}
 
 				static async Task<long> GetValuesDeferred(TransactionHandler<TCursor> self, KeyRange[] ks, Memory<TValue> values, FdbValueDecoder<TValue> decoder, bool isSnapshotRead, CancellationToken ct)
 				{
 					var snap = await self.GetSnapshot(ct).ConfigureAwait(false);
 					lock (self.Lock)
 					{
+						self.EnsureCurrent(snap);
 						ct.ThrowIfCancellationRequested();
 						long total = snap.Read(ks, values.Span, decoder, self.GetEffectiveRyw(isSnapshotRead), isSnapshotRead, self.OptionReadSystemKeys);
 						self.AccountReadOperation(ks.Length, total);
@@ -2480,26 +2505,27 @@ namespace FoundationDB.Storage
 			{
 				if (ct.IsCancellationRequested) return Task.FromCanceled<long>(ct);
 
-				var ks = this.Scratch.InternKeyRanges(keys);
-
-				// we can't 'await' and have Spans at the same time, but _usually_ the snapshot is already resolved, so we have two paths, with one extra step if we really have to await
-				if (TryGetSnapshot(out var snap))
+				lock (this.Lock)
 				{
-					lock (this.Lock)
+					var ks = this.Scratch.InternKeyRanges(keys);
+
+					// we can't 'await' and have Spans at the same time, but _usually_ the snapshot is already resolved, so we have two paths, with one extra step if we really have to await
+					if (TryGetSnapshot(out var snap))
 					{
 						long total = snap.Read(ks, values.Span, state, decoder, GetEffectiveRyw(snapshot), snapshot, this.OptionReadSystemKeys);
 						AccountReadOperation(ks.Length, total);
 						return Task.FromResult(total);
 					}
-				}
 
-				return GetValuesDeferred(this, ks, values, state, decoder, snapshot, ct);
+					return GetValuesDeferred(this, ks, values, state, decoder, snapshot, ct);
+				}
 
 				static async Task<long> GetValuesDeferred(TransactionHandler<TCursor> self, KeyRange[] ks, Memory<TValue> values, TState state, FdbValueDecoder<TState, TValue> decoder, bool isSnapshotRead, CancellationToken ct)
 				{
 					var snap = await self.GetSnapshot(ct).ConfigureAwait(false);
 					lock (self.Lock)
 					{
+						self.EnsureCurrent(snap);
 						ct.ThrowIfCancellationRequested();
 						long total = snap.Read(ks, values.Span, state, decoder, self.GetEffectiveRyw(isSnapshotRead), isSnapshotRead, self.OptionReadSystemKeys);
 						self.AccountReadOperation(ks.Length, total);
@@ -2512,24 +2538,25 @@ namespace FoundationDB.Storage
 			{
 				ThrowIfPoisoned();
 				AccountApproximateSize(25 + (2 * selector.Key.Count)); // unprobed formula: same shape as a point read
-				var selectorCopy = this.Scratch.InternSelector(selector);
-				if (TryGetSnapshot(out var snap))
+				lock (this.Lock)
 				{
-					lock (this.Lock)
+					var selectorCopy = this.Scratch.InternSelector(selector);
+					if (TryGetSnapshot(out var snap))
 					{
 						var result = snap.Detach(snap.Resolve<TCursor>(selectorCopy, GetEffectiveRyw(snapshot), snapshot, this.OptionReadSystemKeys));
 						AccountReadOperation(1, result.Count);
 						return Task.FromResult<Slice>(result);
 					}
-				}
 
-				return GetKeyDeferred(this, selectorCopy, snapshot, ct);
+					return GetKeyDeferred(this, selectorCopy, snapshot, ct);
+				}
 
 				static async Task<Slice> GetKeyDeferred(TransactionHandler<TCursor> self, Selector selector, bool isSnapshotRead, CancellationToken ct)
 				{
 					var snap = await self.GetSnapshot(ct);
 					lock (self.Lock)
 					{
+						self.EnsureCurrent(snap);
 						ct.ThrowIfCancellationRequested();
 						var result = snap.Detach(snap.Resolve<TCursor>(selector, self.GetEffectiveRyw(isSnapshotRead), isSnapshotRead, self.OptionReadSystemKeys));
 						self.AccountReadOperation(1, result.Count);
@@ -2542,24 +2569,25 @@ namespace FoundationDB.Storage
 			{
 				ThrowIfPoisoned();
 				AccountApproximateSize(25 + (2 * selector.Key.Length)); // unprobed formula: same shape as a point read
-				var selectorCopy = this.Scratch.InternSelector(selector);
-				if (TryGetSnapshot(out var snap))
+				lock (this.Lock)
 				{
-					lock (this.Lock)
+					var selectorCopy = this.Scratch.InternSelector(selector);
+					if (TryGetSnapshot(out var snap))
 					{
 						var result = snap.Detach(snap.Resolve<TCursor>(selectorCopy, GetEffectiveRyw(snapshot), snapshot, this.OptionReadSystemKeys));
 						AccountReadOperation(1, result.Count);
 						return Task.FromResult<Slice>(result);
 					}
-				}
 
-				return GetKeyDeferred(this, selectorCopy, snapshot, ct);
+					return GetKeyDeferred(this, selectorCopy, snapshot, ct);
+				}
 
 				static async Task<Slice> GetKeyDeferred(TransactionHandler<TCursor> self, Selector selector, bool isSnapshotRead, CancellationToken ct)
 				{
 					var snap = await self.GetSnapshot(ct);
 					lock (self.Lock)
 					{
+						self.EnsureCurrent(snap);
 						ct.ThrowIfCancellationRequested();
 						var result = snap.Detach(snap.Resolve<TCursor>(selector, self.GetEffectiveRyw(isSnapshotRead), isSnapshotRead, self.OptionReadSystemKeys));
 						self.AccountReadOperation(1, result.Count);
@@ -2573,12 +2601,12 @@ namespace FoundationDB.Storage
 				ThrowIfPoisoned();
 				if (ct.IsCancellationRequested) return Task.FromCanceled<Slice[]>(ct);
 
-				// we can't 'await' and have Spans at the same time, but _usually_ the snapshot is already resolved, so we have two paths, with one extra step if we really have to await
-				if (TryGetSnapshot(out var s))
+				lock (this.Lock)
 				{
-					var res = new Slice[selectors.Length];
-					lock (this.Lock)
+					// we can't 'await' and have Spans at the same time, but _usually_ the snapshot is already resolved, so we have two paths, with one extra step if we really have to await
+					if (TryGetSnapshot(out var s))
 					{
+						var res = new Slice[selectors.Length];
 						long total = 0;
 						for (int i = 0; i < selectors.Length; i++)
 						{
@@ -2587,11 +2615,11 @@ namespace FoundationDB.Storage
 							res[i] = r;
 						}
 						AccountReadOperation(selectors.Length, total);
+						return Task.FromResult(res);
 					}
-					return Task.FromResult(res);
-				}
 
-				return GetKeysDeferred(this, this.Scratch.InternSelectors(selectors), snapshot, ct);
+					return GetKeysDeferred(this, this.Scratch.InternSelectors(selectors), snapshot, ct);
+				}
 
 				static async Task<Slice[]> GetKeysDeferred(TransactionHandler<TCursor> self, Selector[] selectors, bool isSnapshotRead, CancellationToken ct)
 				{
@@ -2600,6 +2628,7 @@ namespace FoundationDB.Storage
 					var res = new Slice[selectors.Length];
 					lock (self.Lock)
 					{
+						self.EnsureCurrent(s);
 						ct.ThrowIfCancellationRequested();
 						long total = 0;
 						for (int i = 0; i < selectors.Length; i++)
@@ -2636,24 +2665,27 @@ namespace FoundationDB.Storage
 
 				AccountApproximateSize(25 + (2 * (beginInclusive.Key.Length + endExclusive.Key.Length))); // unprobed formula: same shape as a point read over both bounds
 
-				//TODO: PERF: OPTIMIZE: implement natively instead of first allocated to KV<Slice, Slice> and then converting!
-				var beginSelector = this.Scratch.InternSelector(in beginInclusive);
-				var endSelector = this.Scratch.InternSelector(in endExclusive);
+				lock (this.Lock)
+				{
+					//TODO: PERF: OPTIMIZE: implement natively instead of first allocated to KV<Slice, Slice> and then converting!
+					var beginSelector = this.Scratch.InternSelector(in beginInclusive);
+					var endSelector = this.Scratch.InternSelector(in endExclusive);
 
-				if (!TryGetSnapshot(out var s))
-				{
-					return GetRangeDeferred(this, beginSelector, endSelector, options, iteration, snapshot, ct);
-				}
+					if (!TryGetSnapshot(out var s))
+					{
+						return GetRangeDeferred(this, beginSelector, endSelector, options, iteration, snapshot, ct);
+					}
 
-				try
-				{
-					var chunk = GetRangeCore(s, beginSelector, endSelector, options, iteration, snapshot, ct);
-					AccountReadOperation(chunk.Count, chunk.TotalBytes);
-					return Task.FromResult(chunk);
-				}
-				catch (Exception e)
-				{
-					return Task.FromException<FdbRangeChunk>(e);
+					try
+					{
+						var chunk = GetRangeCore(s, beginSelector, endSelector, options, iteration, snapshot, ct);
+						AccountReadOperation(chunk.Count, chunk.TotalBytes);
+						return Task.FromResult(chunk);
+					}
+					catch (Exception e)
+					{
+						return Task.FromException<FdbRangeChunk>(e);
+					}
 				}
 
 				static async Task<FdbRangeChunk> GetRangeDeferred(TransactionHandler<TCursor> self, Selector beginInclusive, Selector endExclusive, FdbRangeOptions options, int iteration, bool snapshot, CancellationToken ct)
@@ -2677,6 +2709,7 @@ namespace FoundationDB.Storage
 			{
 				lock (this.Lock)
 				{
+					EnsureCurrent(s);
 					return s.GetRange<TCursor>(beginInclusive, endExclusive, options, iteration, GetEffectiveRyw(isSnapshotRead), isSnapshotRead, this.OptionReadSystemKeys);
 				}
 			}
@@ -2709,24 +2742,27 @@ namespace FoundationDB.Storage
 					return Task.FromResult(new FdbRangeChunk<TResult>(decoded, special.HasMore, special.Iteration, special.Options, special.First, special.Last, special.TotalBytes));
 				}
 
-				//TODO: PERF: OPTIMIZE: implement natively instead of first allocated to KV<Slice, Slice> and then converting!
-				var beginSelector = this.Scratch.InternSelector(in beginInclusive);
-				var endSelector = this.Scratch.InternSelector(in endExclusive);
+				lock (this.Lock)
+				{
+					//TODO: PERF: OPTIMIZE: implement natively instead of first allocated to KV<Slice, Slice> and then converting!
+					var beginSelector = this.Scratch.InternSelector(in beginInclusive);
+					var endSelector = this.Scratch.InternSelector(in endExclusive);
 
-				if (!TryGetSnapshot(out var s))
-				{
-					return GetRangeDeferred(this, beginSelector, endSelector, snapshot, state, decoder, options, iteration, ct);
-				}
+					if (!TryGetSnapshot(out var s))
+					{
+						return GetRangeDeferred(this, beginSelector, endSelector, snapshot, state, decoder, options, iteration, ct);
+					}
 
-				try
-				{
-					var chunk = GetRangeCore(s, beginSelector, endSelector, snapshot, state, decoder, options, iteration, ct);
-					AccountReadOperation(chunk.Count, chunk.TotalBytes);
-					return Task.FromResult(chunk);
-				}
-				catch (Exception e)
-				{
-					return Task.FromException<FdbRangeChunk<TResult>>(e);
+					try
+					{
+						var chunk = GetRangeCore(s, beginSelector, endSelector, snapshot, state, decoder, options, iteration, ct);
+						AccountReadOperation(chunk.Count, chunk.TotalBytes);
+						return Task.FromResult(chunk);
+					}
+					catch (Exception e)
+					{
+						return Task.FromException<FdbRangeChunk<TResult>>(e);
+					}
 				}
 
 				static async Task<FdbRangeChunk<TResult>> GetRangeDeferred(TransactionHandler<TCursor> self, Selector beginInclusive, Selector endExclusive, bool isSnapshotRead, TState state, FdbKeyValueDecoder<TState, TResult> decoder, FdbRangeOptions options, int iteration, CancellationToken ct)
@@ -2753,6 +2789,7 @@ namespace FoundationDB.Storage
 				FdbRangeChunk chunk;
 				lock (this.Lock)
 				{
+					EnsureCurrent(s);
 					chunk = s.GetRange<TCursor>(beginInclusive, endExclusive, options, iteration, GetEffectiveRyw(isSnapshotRead), isSnapshotRead, this.OptionReadSystemKeys);
 				}
 
@@ -2794,23 +2831,26 @@ namespace FoundationDB.Storage
 					return Task.FromResult(new FdbRangeResult(chunk.Count, chunk.HasMore, chunk.Iteration, chunk.Options, chunk.First, chunk.Last, chunk.TotalBytes));
 				}
 
-				var beginSelector = this.Scratch.InternSelector(in beginInclusive);
-				var endSelector = this.Scratch.InternSelector(in endExclusive);
+				lock (this.Lock)
+				{
+					var beginSelector = this.Scratch.InternSelector(in beginInclusive);
+					var endSelector = this.Scratch.InternSelector(in endExclusive);
 
-				if (!TryGetSnapshot(out var s))
-				{
-					return VisitRangeDeferred(this, beginSelector, endSelector, snapshot, state, visitor, options, iteration, ct);
-				}
+					if (!TryGetSnapshot(out var s))
+					{
+						return VisitRangeDeferred(this, beginSelector, endSelector, snapshot, state, visitor, options, iteration, ct);
+					}
 
-				try
-				{
-					var result = VisitRangeCore(s, beginSelector, endSelector, snapshot, state, visitor, options, iteration, ct);
-					AccountReadOperation(result.Count, result.TotalBytes);
-					return Task.FromResult(result);
-				}
-				catch (Exception e)
-				{
-					return Task.FromException<FdbRangeResult>(e);
+					try
+					{
+						var result = VisitRangeCore(s, beginSelector, endSelector, snapshot, state, visitor, options, iteration, ct);
+						AccountReadOperation(result.Count, result.TotalBytes);
+						return Task.FromResult(result);
+					}
+					catch (Exception e)
+					{
+						return Task.FromException<FdbRangeResult>(e);
+					}
 				}
 
 				static async Task<FdbRangeResult> VisitRangeDeferred(TransactionHandler<TCursor> self, Selector beginInclusive, Selector endExclusive, bool snapshot, TState state, FdbKeyValueAction<TState> visitor, FdbRangeOptions options, int iteration, CancellationToken ct)
@@ -2839,6 +2879,7 @@ namespace FoundationDB.Storage
 				var box = new RangeVisitorBox<TState>(state, visitor, ct);
 				lock (this.Lock)
 				{
+					EnsureCurrent(s);
 					return s.VisitRange<TCursor, RangeVisitorBox<TState>>(
 						beginInclusive, endExclusive, options, iteration,
 						GetEffectiveRyw(isSnapshotRead), isSnapshotRead, this.OptionReadSystemKeys,
@@ -2887,23 +2928,22 @@ namespace FoundationDB.Storage
 
 			public ValueTask<(FdbValueCheckResult Result, Slice Actual)> CheckValueAsync(ReadOnlySpan<byte> key, Slice expected, bool snapshot, CancellationToken ct)
 			{
-				var k = this.Scratch.InternKeyRange(key);
-				return new(Deferred(this, GetSnapshot(ct), k, expected, snapshot, ct));
+				lock (this.Lock)
+				{
+					return new(Deferred(this, GetSnapshot(ct), this.Scratch.InternKeyRange(key), expected, snapshot, ct));
+				}
 
 				static async Task<(FdbValueCheckResult Result, Slice Actual)> Deferred(TransactionHandler<TCursor> self, Task<ReadYourWritesSnapshot> st, KeyRange key, Slice expected, bool isSnapshotRead, CancellationToken ct)
 				{
 					var s = await st.ConfigureAwait(false);
-					ct.ThrowIfCancellationRequested();
+					lock (self.Lock)
+					{
+						self.EnsureCurrent(s);
+						ct.ThrowIfCancellationRequested();
 
-					var actual = s.Read(key, self.GetEffectiveRyw(isSnapshotRead), isSnapshotRead, self.OptionReadSystemKeys);
-					self.AccountReadOperation(1, actual.Count);
-					if (actual.Equals(expected))
-					{
-						return (FdbValueCheckResult.Success, s.Detach(actual));
-					}
-					else
-					{
-						return (FdbValueCheckResult.Failed, s.Detach(actual));
+						var actual = s.Read(key, self.GetEffectiveRyw(isSnapshotRead), isSnapshotRead, self.OptionReadSystemKeys);
+						self.AccountReadOperation(1, actual.Count);
+						return (actual.Equals(expected) ? FdbValueCheckResult.Success : FdbValueCheckResult.Failed, s.Detach(actual));
 					}
 				}
 			}
@@ -2926,20 +2966,27 @@ namespace FoundationDB.Storage
 				if (chunkSize <= 0) throw new ArgumentOutOfRangeException(nameof(chunkSize), chunkSize, "Chunk size must be greater than zero");
 				if (ct.IsCancellationRequested) return Task.FromCanceled<Slice[]>(ct);
 
-				var begin = this.Scratch.InternKeyRange(beginKey).Begin;
-				var end = this.Scratch.InternKeyRange(endKey).Begin;
-
-				if (TryGetSnapshot(out var snap))
+				lock (this.Lock)
 				{
-					return Task.FromResult(snap.ComputeSplitPoints(begin, end, chunkSize));
+					var begin = this.Scratch.InternKeyRange(beginKey).Begin;
+					var end = this.Scratch.InternKeyRange(endKey).Begin;
+
+					if (TryGetSnapshot(out var snap))
+					{
+						return Task.FromResult(snap.ComputeSplitPoints(begin, end, chunkSize));
+					}
+					return Deferred(this, begin, end, chunkSize, ct);
 				}
-				return Deferred(this, begin, end, chunkSize, ct);
 
 				static async Task<Slice[]> Deferred(TransactionHandler<TCursor> self, Key begin, Key end, long chunkSize, CancellationToken ct)
 				{
 					var snap = await self.GetSnapshot(ct).ConfigureAwait(false);
-					ct.ThrowIfCancellationRequested();
-					return snap.ComputeSplitPoints(begin, end, chunkSize);
+					lock (self.Lock)
+					{
+						self.EnsureCurrent(snap);
+						ct.ThrowIfCancellationRequested();
+						return snap.ComputeSplitPoints(begin, end, chunkSize);
+					}
 				}
 			}
 
@@ -2950,20 +2997,27 @@ namespace FoundationDB.Storage
 				// must not assert tight bounds on this value
 				if (ct.IsCancellationRequested) return Task.FromCanceled<long>(ct);
 
-				var begin = this.Scratch.InternKeyRange(beginKey).Begin;
-				var end = this.Scratch.InternKeyRange(endKey).Begin;
-
-				if (TryGetSnapshot(out var snap))
+				lock (this.Lock)
 				{
-					return Task.FromResult(snap.ComputeExactRangeSize(begin, end));
+					var begin = this.Scratch.InternKeyRange(beginKey).Begin;
+					var end = this.Scratch.InternKeyRange(endKey).Begin;
+
+					if (TryGetSnapshot(out var snap))
+					{
+						return Task.FromResult(snap.ComputeExactRangeSize(begin, end));
+					}
+					return Deferred(this, begin, end, ct);
 				}
-				return Deferred(this, begin, end, ct);
 
 				static async Task<long> Deferred(TransactionHandler<TCursor> self, Key begin, Key end, CancellationToken ct)
 				{
 					var snap = await self.GetSnapshot(ct).ConfigureAwait(false);
-					ct.ThrowIfCancellationRequested();
-					return snap.ComputeExactRangeSize(begin, end);
+					lock (self.Lock)
+					{
+						self.EnsureCurrent(snap);
+						ct.ThrowIfCancellationRequested();
+						return snap.ComputeExactRangeSize(begin, end);
+					}
 				}
 			}
 
@@ -2975,11 +3029,11 @@ namespace FoundationDB.Storage
 
 			public void Set(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value)
 			{
-				var k = this.Scratch.InternKeyRange(key);
-				var v = this.Scratch.InternValue(value);
-				var snapshot = GetSnapshotBlocking();
 				lock (this.Lock)
 				{
+					var k = this.Scratch.InternKeyRange(key);
+					var v = this.Scratch.InternValue(value);
+					var snapshot = GetSnapshotBlocking();
 					snapshot.Set(k, v, this.OptionWriteSystemKeys);
 				}
 				AccountWriteOperation(key.Length + value.Length + 28);
@@ -2998,11 +3052,11 @@ namespace FoundationDB.Storage
 					throw new FdbException(FdbError.InvalidMutationType, $"Invalid mutation type '{mutation}'");
 				}
 
-				var k = this.Scratch.InternKeyRange(key);
-				var v = this.Scratch.InternValue(param);
-				var snapshot = GetSnapshotBlocking();
 				lock (this.Lock)
 				{
+					var k = this.Scratch.InternKeyRange(key);
+					var v = this.Scratch.InternValue(param);
+					var snapshot = GetSnapshotBlocking();
 					snapshot.Atomic(k, v, mutation, this.OptionWriteSystemKeys);
 				}
 				AccountWriteOperation(key.Length + param.Length);
@@ -3011,10 +3065,10 @@ namespace FoundationDB.Storage
 
 			public void Clear(ReadOnlySpan<byte> key)
 			{
-				var k = this.Scratch.InternKeyRange(key);
-				var snapshot = GetSnapshotBlocking();
 				lock (this.Lock)
 				{
+					var k = this.Scratch.InternKeyRange(key);
+					var snapshot = GetSnapshotBlocking();
 					snapshot.Clear(k, this.OptionWriteSystemKeys);
 				}
 				// The key is converted to range [key, key.'\0'), and there is an overhead of 28-byte per operation
@@ -3024,11 +3078,11 @@ namespace FoundationDB.Storage
 
 			public void ClearRange(ReadOnlySpan<byte> beginKeyInclusive, ReadOnlySpan<byte> endKeyExclusive)
 			{
-				var beginCopy = this.Scratch.InternKey(beginKeyInclusive);
-				var endCopy = this.Scratch.InternKey(endKeyExclusive);
-				var snapshot = GetSnapshotBlocking();
 				lock (this.Lock)
 				{
+					var beginCopy = this.Scratch.InternKey(beginKeyInclusive);
+					var endCopy = this.Scratch.InternKey(endKeyExclusive);
+					var snapshot = GetSnapshotBlocking();
 					snapshot.ClearRange(beginCopy, endCopy, this.OptionWriteSystemKeys);
 				}
 				// There is an overhead of 28-byte per operation
@@ -3038,11 +3092,11 @@ namespace FoundationDB.Storage
 
 			public void AddConflictRange(ReadOnlySpan<byte> beginKeyInclusive, ReadOnlySpan<byte> endKeyExclusive, FdbConflictRangeType type)
 			{
-				var beginCopy = this.Scratch.InternKey(beginKeyInclusive);
-				var endCopy = this.Scratch.InternKey(endKeyExclusive);
-				var snapshot = GetSnapshotBlocking();
 				lock (this.Lock)
 				{
+					var beginCopy = this.Scratch.InternKey(beginKeyInclusive);
+					var endCopy = this.Scratch.InternKey(endKeyExclusive);
+					var snapshot = GetSnapshotBlocking();
 					if (type == FdbConflictRangeType.Write)
 					{
 						snapshot.WriteConflict(beginCopy, endCopy);
@@ -3083,28 +3137,22 @@ namespace FoundationDB.Storage
 				// note: it is highly unlikely that this would be the first call,
 				// since the caller will probably use the Directory Layer,
 				// as well as read some state before deciding to watch the key...
-				var snap = GetSnapshotBlocking();
-
-				Value v;
-				var kr = this.Scratch.InternKeyRange(key);
 				lock (this.Lock)
 				{
-					v = snap.Read(kr, GetEffectiveRyw(true), snapshotRead: true, this.OptionReadSystemKeys);
+					var snap = GetSnapshotBlocking();
+					var v = snap.Read(this.Scratch.InternKeyRange(key), GetEffectiveRyw(true), snapshotRead: true, this.OptionReadSystemKeys);
 					//note: this is a "shadow read", so we will not account for it.
-				}
 
-				var node = new WatchNode()
-				{
-					Key = key.Copy(),
-					Value = v.Slice.Copy(),
-					//Version: will be set when the transaction commits!
-					Future = FdbFuture.Create<Slice>(ct, TaskCreationOptions.RunContinuationsAsynchronously),
-				};
-				lock (this.Lock)
-				{
+					var node = new WatchNode()
+					{
+						Key = key.Copy(),
+						Value = v.Slice.Copy(),
+						//Version: will be set when the transaction commits!
+						Future = FdbFuture.Create<Slice>(ct, TaskCreationOptions.RunContinuationsAsynchronously),
+					};
 					(this.Watches ??= [ ]).Add(node);
+					return new FdbWatch(node.Future, node.Key);
 				}
-				return new FdbWatch(node.Future, node.Key);
 			}
 
 			/// <summary>Creates an <see cref="FdbException"/> without the native message lookup: the code-only constructor resolves its text through <c>fdb_get_error</c>, and the emulator must work on machines where the <c>fdb_c</c> library is not installed.</summary>
@@ -3134,7 +3182,12 @@ namespace FoundationDB.Storage
 				ThrowIfPoisoned();
 				try
 				{
-					this.CommittedVersion = await this.Store.Commit(this, ct);
+					Task<long> commit;
+					lock (this.Lock)
+					{ // the snapshot is already there, so the whole commit runs here: no other thread can change the write set during that time
+						commit = this.Store.Commit(this, ct);
+					}
+					this.CommittedVersion = await commit;
 				}
 				catch (FdbException e)
 				{ // a failed commit (e.g. a conflict) kills the futures it would have settled:
@@ -3209,13 +3262,9 @@ namespace FoundationDB.Storage
 			{
 				// resetting wipes the transaction state: watches created before the reset are cancelled
 				FailPendingWatches(FdbError.TransactionCancelled);
-				if (TryGetSnapshot(out var snapshot))
-				{ // the backend may hold a read pin for the snapshot's generation
-					this.Store.OnTransactionEnd(snapshot);
-				}
 				lock (this.Lock)
 				{
-					this.SnapshotTask = null;
+					EndSnapshot();
 					this.CommittedVersion = -1;
 					this.LifeTime.Cancel();
 					this.LifeTime = new();
