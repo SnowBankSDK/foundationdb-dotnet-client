@@ -193,6 +193,148 @@ namespace SnowBank.Data.Json.Tests
 #endif
 
 		[Test]
+		public void Test_JsonNumber_Operators_Match_Decimal_Arithmetic()
+		{
+			// one value of each kind of storage: signed, unsigned, double, decimal
+			JsonNumber[] values =
+			[
+				JsonNumber.Create(10), JsonNumber.Create(-3), JsonNumber.Create(1), JsonNumber.Create(4),
+				JsonNumber.Create(5000UL), JsonNumber.Create(70000UL),
+				JsonNumber.Create(0.5), JsonNumber.Create(4.0), JsonNumber.Create(-2.5),
+				JsonNumber.Create(1.5m), JsonNumber.Create(5m), JsonNumber.Create(6.5m), JsonNumber.Create(2m),
+			];
+
+			static bool IsInteger(JsonNumber n) => !n.IsDecimal;
+
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var x in values)
+				{
+					foreach (var y in values)
+					{
+						decimal a = x.ToDecimal();
+						decimal b = y.ToDecimal();
+						Assert.That((x + y).ToDecimal(), Is.EqualTo(a + b), $"{x} + {y}");
+						Assert.That((x - y).ToDecimal(), Is.EqualTo(a - b), $"{x} - {y}");
+						if (Math.Abs(a) < 1_000_000_000_000m && Math.Abs(b) < 1_000_000_000_000m)
+						{
+							Assert.That((x * y).ToDecimal(), Is.EqualTo(a * b), $"{x} * {y}");
+						}
+						// two integers divide as integers
+						decimal quotient = IsInteger(x) && IsInteger(y) ? decimal.Truncate(a / b) : a / b;
+						Assert.That((double) (x / y).ToDecimal(), Is.EqualTo((double) quotient).Within(1e-12), $"{x} / {y}");
+					}
+				}
+			}
+		}
+
+		[Test]
+		public void Test_JsonNumber_Operators_With_A_Decimal_And_A_Double_Outside_The_Decimal_Range()
+		{
+			// a double that a decimal cannot hold gives the result of the double arithmetic
+			double[] doubles = [ 1e300, -1e300, 1e29, double.NaN, double.PositiveInfinity, double.NegativeInfinity ];
+			decimal[] decimals = [ 1m, -2.5m, 19.99m ];
+
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var d in doubles)
+				{
+					foreach (var m in decimals)
+					{
+						var x = JsonNumber.Create(d);
+						var y = JsonNumber.Create(m);
+						double md = (double) m;
+						Assert.That((x + y).ToDouble(), Is.EqualTo(d + md), $"{d} + {m}m");
+						Assert.That((y + x).ToDouble(), Is.EqualTo(md + d), $"{m}m + {d}");
+						Assert.That((x - y).ToDouble(), Is.EqualTo(d - md), $"{d} - {m}m");
+						Assert.That((y - x).ToDouble(), Is.EqualTo(md - d), $"{m}m - {d}");
+						Assert.That((x * y).ToDouble(), Is.EqualTo(d * md), $"{d} * {m}m");
+						Assert.That((y * x).ToDouble(), Is.EqualTo(md * d), $"{m}m * {d}");
+						Assert.That((x / y).ToDouble(), Is.EqualTo(d / md), $"{d} / {m}m");
+						Assert.That((y / x).ToDouble(), Is.EqualTo(md / d), $"{m}m / {d}");
+						Assert.That((y - d).ToDouble(), Is.EqualTo(md - d), $"{m}m - {d} (double operand)");
+						Assert.That((y / d).ToDouble(), Is.EqualTo(md / d), $"{m}m / {d} (double operand)");
+						Assert.That((x - m).ToDouble(), Is.EqualTo(d - md), $"{d} - {m}m (decimal operand)");
+					}
+				}
+
+				// a double inside the range keeps the decimal arithmetic
+				Assert.That((JsonNumber.Create(0.5) + JsonNumber.Create(19.99m)).ToDecimal(), Is.EqualTo(20.49m));
+				Assert.That((JsonNumber.Create(19.99m) - JsonNumber.Create(0.5)).ToDecimal(), Is.EqualTo(19.49m));
+			}
+		}
+
+		[Test]
+		public void Test_JsonNumber_Operators_Keep_The_Order_Of_The_Operands()
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				var ten = JsonNumber.Create(10);
+				Assert.That((ten - 3L).ToDecimal(), Is.EqualTo(7m));
+				Assert.That((ten - 3UL).ToDecimal(), Is.EqualTo(7m));
+				Assert.That((ten - 0.5).ToDecimal(), Is.EqualTo(9.5m));
+				Assert.That((ten - 0.5f).ToDecimal(), Is.EqualTo(9.5m));
+				Assert.That((ten - 0.5m).ToDecimal(), Is.EqualTo(9.5m));
+				Assert.That((ten / 2L).ToDecimal(), Is.EqualTo(5m));
+				Assert.That((ten / 2UL).ToDecimal(), Is.EqualTo(5m));
+				Assert.That((ten / 4.0).ToDecimal(), Is.EqualTo(2.5m));
+				Assert.That((ten / 4.0f).ToDecimal(), Is.EqualTo(2.5m));
+				Assert.That((ten / 4m).ToDecimal(), Is.EqualTo(2.5m));
+
+				Assert.That((JsonNumber.Create(10.0) / JsonNumber.Create(4)).ToDecimal(), Is.EqualTo(2.5m));
+				Assert.That((JsonNumber.Create(10.5m) / JsonNumber.Create(2)).ToDecimal(), Is.EqualTo(5.25m));
+				Assert.That((JsonNumber.One / JsonNumber.Create(4)).ToDecimal(), Is.EqualTo(0m), "two integers divide as integers");
+				Assert.That(JsonNumber.Create(4) / JsonNumber.One, Is.EqualTo(JsonNumber.Create(4)));
+
+				Assert.That((ten + JsonNumber.Create(5m)).ToDecimal(), Is.EqualTo(15m));
+				Assert.That((ten - JsonNumber.Create(5m)).ToDecimal(), Is.EqualTo(5m));
+				Assert.That((JsonNumber.Create(5000UL) + JsonNumber.Create(1.5m)).ToDecimal(), Is.EqualTo(5001.5m));
+				Assert.That((JsonNumber.Create(5000UL) * JsonNumber.Create(1.5m)).ToDecimal(), Is.EqualTo(7500m));
+				Assert.That((JsonNumber.Create(1.5m) - JsonNumber.Create(6.5m)).ToDecimal(), Is.EqualTo(-5m));
+
+				var big = JsonNumber.Create(9223372036854775900UL);
+				Assert.That((big / JsonNumber.Create(-2)).ToDecimal(), Is.EqualTo(-4611686018427387950m));
+				Assert.That((big / JsonNumber.Create(2)).ToDecimal(), Is.EqualTo(4611686018427387950m));
+				Assert.That((big - JsonNumber.Create(100)).ToDecimal(), Is.EqualTo(9223372036854775800m));
+			}
+		}
+
+		[Test]
+		public void Test_JsonValue_Logical_And_Or()
+		{
+			var obj = JsonObject.Create([ ("T", true), ("F", false), ("T2", true), ("F2", false) ]);
+
+			static bool And(JsonValue a, JsonValue b) => a && b ? true : false;
+			static bool Or(JsonValue a, JsonValue b) => a || b ? true : false;
+
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(And(obj["T"], obj["T2"]), Is.True);
+				Assert.That(And(obj["T"], obj["F"]), Is.False);
+				Assert.That(And(obj["F"], obj["T"]), Is.False);
+				Assert.That(And(obj["F"], obj["F2"]), Is.False);
+				Assert.That(And(obj["T"], obj["missing"]), Is.False);
+				Assert.That(Or(obj["T"], obj["T2"]), Is.True);
+				Assert.That(Or(obj["T"], obj["F"]), Is.True);
+				Assert.That(Or(obj["F"], obj["T"]), Is.True);
+				Assert.That(Or(obj["F"], obj["F2"]), Is.False);
+			}
+		}
+
+		public enum LongEnum : long { None = 0, Big = 5_000_000_000 }
+
+		public enum ByteEnum : byte { None = 0, Two = 2 }
+
+		[Test]
+		public void Test_JsonNumber_ToEnum()
+		{
+			Assert.That(JsonNumber.Create(1).ToEnum<DayOfWeek>(), Is.EqualTo(DayOfWeek.Monday));
+			Assert.That(JsonNumber.Create(2).ToEnum<ByteEnum>(), Is.EqualTo(ByteEnum.Two));
+			Assert.That(JsonNumber.Create(5_000_000_000).ToEnum<LongEnum>(), Is.EqualTo(LongEnum.Big));
+			Assert.That(JsonNumber.Create(1).ToEnum<DayOfWeek>(), Is.EqualTo(JsonNumber.Create(1).As<DayOfWeek>()));
+		}
+
+		[Test]
 		public void Test_JsonNumber_INumber_Additions()
 		{
 			// Validate the INumber<T> arithmetic for addition

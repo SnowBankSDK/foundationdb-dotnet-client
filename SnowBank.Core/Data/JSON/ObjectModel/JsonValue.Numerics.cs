@@ -47,7 +47,7 @@ namespace SnowBank.Data.Json
 		public static bool operator true(JsonValue? obj) => obj is not null && obj.ToBoolean();
 
 		/// <summary>Test if this value is logically equivalent to <see langword="false"/></summary>
-		public static bool operator false(JsonValue? obj) => obj is null || obj.ToBoolean();
+		public static bool operator false(JsonValue? obj) => obj is null || !obj.ToBoolean();
 
 		/// <summary>Perform a logical AND operation between two JSON values</summary>
 		public static JsonValue operator &(JsonValue? left, JsonValue? right)

@@ -311,6 +311,10 @@ namespace SnowBank.Data.Json
 				return (x.Signed == y.Signed) & (x.Signed >= 0); // x unsigned, y signed
 			}
 
+			/// <summary>Tests if a double cannot be converted into a decimal (too large, infinite, or not a number)</summary>
+			[Pure]
+			public static bool ExceedsDecimal(double value) => !(Math.Abs(value) < 7.9228162514264338E28);
+
 			public static int CompareTo(in Number x, Kind xKind, in Number y, Kind yKind) => yKind switch
 			{
 				Kind.Decimal => x.CompareTo(xKind, y.ToDecimal(yKind)),
@@ -672,7 +676,7 @@ namespace SnowBank.Data.Json
 				[MethodImpl(MethodImplOptions.AggressiveInlining)]
 				static void AddUnsignedDecimal(ulong x, decimal y, out Kind rKind, out Number result)
 				{
-					rKind = Kind.Double;
+					rKind = Kind.Decimal;
 					result = new Number(x + y);
 				}
 
@@ -685,6 +689,12 @@ namespace SnowBank.Data.Json
 
 				static void AddDoubleDecimal(double x, decimal y, out Kind rKind, out Number result)
 				{
+					if (ExceedsDecimal(x))
+					{ // a decimal cannot hold this double (also NaN and the infinities): the result is the result of the double arithmetic
+						rKind = Kind.Double;
+						result = new Number(x + decimal.ToDouble(y));
+						return;
+					}
 					rKind = Kind.Decimal;
 					result = new Number((Decimal) x + y);
 				}
@@ -734,7 +744,12 @@ namespace SnowBank.Data.Json
 							case Kind.Signed:   SubtractDoubleDouble (xValue.Double, yValue.Signed,   out xKind, out xValue); return;
 							case Kind.Unsigned: SubtractDoubleDouble (xValue.Double, yValue.Unsigned, out xKind, out xValue); return;
 							case Kind.Double:   SubtractDoubleDouble (xValue.Double, yValue.Double,   out xKind, out xValue); return;
-							case Kind.Decimal:  SubtractDecimalDecimal((decimal) xValue.Double, yValue.Decimal,  out xKind, out xValue); return;
+							case Kind.Decimal:
+							{ // a decimal cannot hold every double (also NaN and the infinities): the result is then the result of the double arithmetic
+								if (ExceedsDecimal(xValue.Double)) SubtractDoubleDouble(xValue.Double, decimal.ToDouble(yValue.Decimal), out xKind, out xValue);
+								else SubtractDecimalDecimal((decimal) xValue.Double, yValue.Decimal, out xKind, out xValue);
+								return;
+							}
 						}
 						break;
 					}
@@ -744,7 +759,12 @@ namespace SnowBank.Data.Json
 						{
 							case Kind.Signed:   SubtractDecimalDecimal(xValue.Decimal, yValue.Signed,   out xKind, out xValue); return;
 							case Kind.Unsigned: SubtractDecimalDecimal(xValue.Decimal, yValue.Unsigned, out xKind, out xValue); return;
-							case Kind.Double:   SubtractDecimalDecimal(xValue.Decimal, (decimal) yValue.Double, out xKind, out xValue); return;
+							case Kind.Double:
+							{
+								if (ExceedsDecimal(yValue.Double)) SubtractDoubleDouble(decimal.ToDouble(xValue.Decimal), yValue.Double, out xKind, out xValue);
+								else SubtractDecimalDecimal(xValue.Decimal, (decimal) yValue.Double, out xKind, out xValue);
+								return;
+							}
 							case Kind.Decimal:  SubtractDecimalDecimal(xValue.Decimal, yValue.Decimal,  out xKind, out xValue); return;
 						}
 						break;
@@ -872,7 +892,7 @@ namespace SnowBank.Data.Json
 					if (decimal.IsInteger(r) && r >= long.MinValue)
 					{ // attempt to convert it to a signed/unsigned integer
 
-						if (r <= long.MinValue)
+						if (r <= long.MaxValue)
 						{ // signed
 							rKind = Kind.Signed;
 							result = new Number((long) r);
@@ -1038,7 +1058,7 @@ namespace SnowBank.Data.Json
 				[MethodImpl(MethodImplOptions.AggressiveInlining)]
 				static void MultiplyUnsignedDecimal(ulong x, decimal y, out Kind rKind, out Number result)
 				{
-					rKind = Kind.Double;
+					rKind = Kind.Decimal;
 					result = new Number(x * y);
 				}
 
@@ -1051,6 +1071,12 @@ namespace SnowBank.Data.Json
 
 				static void MultiplyDoubleDecimal(double x, decimal y, out Kind rKind, out Number result)
 				{
+					if (ExceedsDecimal(x))
+					{ // a decimal cannot hold this double (also NaN and the infinities): the result is the result of the double arithmetic
+						rKind = Kind.Double;
+						result = new Number(x * decimal.ToDouble(y));
+						return;
+					}
 					rKind = Kind.Decimal;
 					result = new Number((decimal) x * y);
 				}
@@ -1086,7 +1112,7 @@ namespace SnowBank.Data.Json
 					{
 						switch (yKind)
 						{
-							case Kind.Signed:   DivideSignedUnsigned  (yValue.Signed,   xValue.Unsigned, out xKind, out xValue); return;
+							case Kind.Signed:   DivideUnsignedSigned  (xValue.Unsigned, yValue.Signed,   out xKind, out xValue); return;
 							case Kind.Unsigned: DivideUnsignedUnsigned(xValue.Unsigned, yValue.Unsigned, out xKind, out xValue); return;
 							case Kind.Double:   DivideUnsignedDouble  (xValue.Unsigned, yValue.Double,   out xKind, out xValue); return;
 							case Kind.Decimal:  DivideUnsignedDecimal (xValue.Unsigned, yValue.Decimal,  out xKind, out xValue); return;
@@ -1097,8 +1123,8 @@ namespace SnowBank.Data.Json
 					{
 						switch (yKind)
 						{
-							case Kind.Signed:   DivideSignedDouble  (yValue.Signed,   xValue.Double,  out xKind, out xValue); return;
-							case Kind.Unsigned: DivideUnsignedDouble(yValue.Unsigned, xValue.Double,  out xKind, out xValue); return;
+							case Kind.Signed:   DivideDoubleDouble  (xValue.Double,   yValue.Signed,   out xKind, out xValue); return;
+							case Kind.Unsigned: DivideDoubleDouble  (xValue.Double,   yValue.Unsigned, out xKind, out xValue); return;
 							case Kind.Double:   DivideDoubleDouble  (xValue.Double,   yValue.Double,  out xKind, out xValue); return;
 							case Kind.Decimal:  DivideDoubleDecimal (xValue.Double,   yValue.Decimal, out xKind, out xValue); return;
 						}
@@ -1108,9 +1134,14 @@ namespace SnowBank.Data.Json
 					{
 						switch (yKind)
 						{
-							case Kind.Signed:   DivideSignedDecimal  (yValue.Signed,   xValue.Decimal, out xKind, out xValue); return;
-							case Kind.Unsigned: DivideUnsignedDecimal(yValue.Unsigned, xValue.Decimal, out xKind, out xValue); return;
-							case Kind.Double:   DivideDoubleDecimal  (yValue.Double,   xValue.Decimal, out xKind, out xValue); return;
+							case Kind.Signed:   DivideDecimalDecimal (xValue.Decimal,  yValue.Signed,   out xKind, out xValue); return;
+							case Kind.Unsigned: DivideDecimalDecimal (xValue.Decimal,  yValue.Unsigned, out xKind, out xValue); return;
+							case Kind.Double:
+							{ // a decimal cannot hold every double (also NaN and the infinities): the result is then the result of the double arithmetic
+								if (ExceedsDecimal(yValue.Double)) DivideDoubleDouble(decimal.ToDouble(xValue.Decimal), yValue.Double, out xKind, out xValue);
+								else DivideDecimalDecimal(xValue.Decimal, (decimal) yValue.Double, out xKind, out xValue);
+								return;
+							}
 							case Kind.Decimal:  DivideDecimalDecimal (xValue.Decimal,  yValue.Decimal, out xKind, out xValue); return;
 						}
 						break;
@@ -1150,6 +1181,19 @@ namespace SnowBank.Data.Json
 					}
 				}
 
+				static void DivideUnsignedSigned(ulong x, long y, out Kind kind, out Number result)
+				{
+					if (y < 0)
+					{ // the result is negative or zero
+						ulong q = x / (y == long.MinValue ? 9223372036854775808UL : (ulong) (-y));
+						kind = Kind.Signed;
+						result = new Number(q == 9223372036854775808UL ? long.MinValue : checked(-(long) q));
+						return;
+					}
+					kind = Kind.Unsigned;
+					result = new Number(x / (ulong) y);
+				}
+
 				[MethodImpl(MethodImplOptions.AggressiveInlining)]
 				static void DivideSignedDouble(long x, double y, out Kind kind, out Number result)
 				{
@@ -1181,7 +1225,7 @@ namespace SnowBank.Data.Json
 				[MethodImpl(MethodImplOptions.AggressiveInlining)]
 				static void DivideUnsignedDecimal(ulong x, decimal y, out Kind rKind, out Number result)
 				{
-					rKind = Kind.Double;
+					rKind = Kind.Decimal;
 					result = new Number(x / y);
 				}
 
@@ -1194,6 +1238,12 @@ namespace SnowBank.Data.Json
 
 				static void DivideDoubleDecimal(double x, decimal y, out Kind rKind, out Number result)
 				{
+					if (ExceedsDecimal(x))
+					{ // a decimal cannot hold this double (also NaN and the infinities): the result is the result of the double arithmetic
+						rKind = Kind.Double;
+						result = new Number(x / decimal.ToDouble(y));
+						return;
+					}
 					rKind = Kind.Decimal;
 					result = new Number((decimal) x / y);
 				}
@@ -2898,10 +2948,7 @@ namespace SnowBank.Data.Json
 		/// <inheritdoc />
 		public override TEnum ToEnum<TEnum>(TEnum _ = default)
 		{
-			//BUGBUG: this only works for enums that are backed by int (or smaller) !
-			int value = ToInt32();
-			var o = Convert.ChangeType(value, typeof(TEnum));
-			return (TEnum) o;
+			return m_kind == Kind.Unsigned ? (TEnum) Enum.ToObject(typeof(TEnum), ToUInt64()) : (TEnum) Enum.ToObject(typeof(TEnum), ToInt64());
 		}
 
 		#endregion
@@ -3461,7 +3508,7 @@ namespace SnowBank.Data.Json
 		public JsonNumber Plus(JsonNumber number)
 		{
 			// x + 0 == x
-			if (number.m_value.IsZero(m_kind)) return this;
+			if (number.m_value.IsZero(number.m_kind)) return this;
 
 			var kind = m_kind;
 			var value = m_value;
@@ -3477,7 +3524,7 @@ namespace SnowBank.Data.Json
 		public JsonNumber Minus(JsonNumber number)
 		{
 			// x - 0 == x
-			if (number.m_value.IsZero(m_kind)) return this;
+			if (number.m_value.IsZero(number.m_kind)) return this;
 
 			var kind = m_kind;
 			var value = m_value;
@@ -3558,9 +3605,9 @@ namespace SnowBank.Data.Json
 		public static JsonNumber operator -(JsonNumber left, long right)
 		{
 			if (right == 0) return left;
-			var kind = Kind.Signed;
-			var value = new Number(right);
-			Number.Subtract(ref value, ref kind, left.m_value, left.m_kind);
+			var kind = left.m_kind;
+			var value = left.m_value;
+			Number.Subtract(ref value, ref kind, new Number(right), Kind.Signed);
 			return Create(value, kind);
 		}
 
@@ -3569,9 +3616,9 @@ namespace SnowBank.Data.Json
 		public static JsonNumber operator -(JsonNumber left, ulong right)
 		{
 			if (right == 0) return left;
-			var kind = Kind.Unsigned;
-			var value = new Number(right);
-			Number.Subtract(ref value, ref kind, left.m_value, left.m_kind);
+			var kind = left.m_kind;
+			var value = left.m_value;
+			Number.Subtract(ref value, ref kind, new Number(right), Kind.Unsigned);
 			return Create(value, kind);
 		}
 
@@ -3580,9 +3627,9 @@ namespace SnowBank.Data.Json
 		public static JsonNumber operator -(JsonNumber left, double right)
 		{
 			if (right == 0) return left;
-			var kind = Kind.Double;
-			var value = new Number(right);
-			Number.Subtract(ref value, ref kind, left.m_value, left.m_kind);
+			var kind = left.m_kind;
+			var value = left.m_value;
+			Number.Subtract(ref value, ref kind, new Number(right), Kind.Double);
 			return Create(value, kind);
 		}
 
@@ -3591,9 +3638,9 @@ namespace SnowBank.Data.Json
 		public static JsonNumber operator -(JsonNumber left, float right)
 		{
 			if (right == 0) return left;
-			var kind = Kind.Double;
-			var value = new Number(right);
-			Number.Subtract(ref value, ref kind, left.m_value, left.m_kind);
+			var kind = left.m_kind;
+			var value = left.m_value;
+			Number.Subtract(ref value, ref kind, new Number(right), Kind.Double);
 			return Create(value, kind);
 		}
 
@@ -3602,9 +3649,9 @@ namespace SnowBank.Data.Json
 		public static JsonNumber operator -(JsonNumber left, decimal right)
 		{
 			if (right == 0) return left;
-			var kind = Kind.Decimal;
-			var value = new Number(right);
-			Number.Subtract(ref value, ref kind, left.m_value, left.m_kind);
+			var kind = left.m_kind;
+			var value = left.m_value;
+			Number.Subtract(ref value, ref kind, new Number(right), Kind.Decimal);
 			return Create(value, kind);
 		}
 
@@ -3690,7 +3737,7 @@ namespace SnowBank.Data.Json
 		public JsonNumber Divide(JsonNumber number)
 		{
 			// x / 1 == x
-			if (m_value.IsOne(m_kind)) return number;
+			if (number.m_value.IsOne(number.m_kind)) return this;
 
 			var kind = m_kind;
 			var value = m_value;
@@ -3708,9 +3755,9 @@ namespace SnowBank.Data.Json
 		public static JsonNumber operator /(JsonNumber left, long right)
 		{
 			if (right == 1) return left;
-			var kind = Kind.Signed;
-			var value = new Number(right);
-			Number.Divide(ref value, ref kind, left.m_value, left.m_kind);
+			var kind = left.m_kind;
+			var value = left.m_value;
+			Number.Divide(ref value, ref kind, new Number(right), Kind.Signed);
 			return Create(value, kind);
 		}
 
@@ -3719,9 +3766,9 @@ namespace SnowBank.Data.Json
 		public static JsonNumber operator /(JsonNumber left, ulong right)
 		{
 			if (right == 1) return left;
-			var kind = Kind.Unsigned;
-			var value = new Number(right);
-			Number.Divide(ref value, ref kind, left.m_value, left.m_kind);
+			var kind = left.m_kind;
+			var value = left.m_value;
+			Number.Divide(ref value, ref kind, new Number(right), Kind.Unsigned);
 			return Create(value, kind);
 		}
 
@@ -3730,9 +3777,9 @@ namespace SnowBank.Data.Json
 		public static JsonNumber operator /(JsonNumber left, double right)
 		{
 			if (right == 1) return left;
-			var kind = Kind.Double;
-			var value = new Number(right);
-			Number.Divide(ref value, ref kind, left.m_value, left.m_kind);
+			var kind = left.m_kind;
+			var value = left.m_value;
+			Number.Divide(ref value, ref kind, new Number(right), Kind.Double);
 			return Create(value, kind);
 		}
 
@@ -3741,9 +3788,9 @@ namespace SnowBank.Data.Json
 		public static JsonNumber operator /(JsonNumber left, float right)
 		{
 			if (right == 1) return left;
-			var kind = Kind.Double;
-			var value = new Number(right);
-			Number.Divide(ref value, ref kind, left.m_value, left.m_kind);
+			var kind = left.m_kind;
+			var value = left.m_value;
+			Number.Divide(ref value, ref kind, new Number(right), Kind.Double);
 			return Create(value, kind);
 		}
 
@@ -3752,9 +3799,9 @@ namespace SnowBank.Data.Json
 		public static JsonNumber operator /(JsonNumber left, decimal right)
 		{
 			if (right == 1) return left;
-			var kind = Kind.Decimal;
-			var value = new Number(right);
-			Number.Divide(ref value, ref kind, left.m_value, left.m_kind);
+			var kind = left.m_kind;
+			var value = left.m_value;
+			Number.Divide(ref value, ref kind, new Number(right), Kind.Decimal);
 			return Create(value, kind);
 		}
 
