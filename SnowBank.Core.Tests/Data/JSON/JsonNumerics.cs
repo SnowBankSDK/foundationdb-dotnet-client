@@ -31,6 +31,8 @@
 
 namespace SnowBank.Data.Json.Tests
 {
+	using SnowBank.Data.Json.Binary;
+	using SnowBank.Data.Tuples;
 #if NET8_0_OR_GREATER
 	using System.Numerics;
 #endif
@@ -64,6 +66,131 @@ namespace SnowBank.Data.Json.Tests
 			[JsonProperty("price")]
 			public decimal Price { get; set; }
 		}
+
+		[Test]
+		public void Test_JsonNumber_IsDecimal_By_Kind()
+		{
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(JsonNumber.Create(19L).IsDecimal, Is.False, "long");
+				Assert.That(JsonNumber.Create(ulong.MaxValue).IsDecimal, Is.False, "ulong");
+				Assert.That(JsonNumber.Create(19.99).IsDecimal, Is.True, "double");
+				Assert.That(JsonNumber.Create(19.0).IsDecimal, Is.True, "whole double");
+				Assert.That(JsonNumber.Create(19.99m).IsDecimal, Is.True, "decimal");
+				Assert.That(JsonNumber.Create(19m).IsDecimal, Is.True, "whole decimal");
+				Assert.That(((JsonNumber) JsonValue.FromValue(19.99m)).IsDecimal, Is.True, "FromValue(decimal)");
+				Assert.That(((JsonNumber) CrystalJson.Parse("5e-1")).IsDecimal, Is.True, "5e-1");
+			}
+		}
+
+		[Test]
+		public void Test_Decimal_Has_The_Key_Of_The_Same_Double()
+		{
+			static Slice Key(JsonValue value) => TuPack.Pack(JsonValueCodec.Append(STuple.Empty, value));
+
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(Key(19.99m), Is.EqualTo(TuPack.EncodeKey(19.99d)));
+				Assert.That(Key(19.50m), Is.EqualTo(TuPack.EncodeKey(19.5d)));
+				Assert.That(Key(19.50m), Is.Not.EqualTo(Key(19.99m)));
+				Assert.That(Key(19.5m), Is.EqualTo(Key(19.5d)), "one JSON number has one key");
+				Assert.That(Key(19m), Is.EqualTo(Key(19)), "a whole decimal keeps the integer key");
+				Assert.That(Key(19.00m), Is.EqualTo(Key(19)));
+				Assert.That(Key(-0.25m), Is.EqualTo(Key(-0.25d)));
+				Assert.That(JsonValueCodec.Append(STuple.Empty, 19.99m).Get<double>(0), Is.EqualTo(19.99d));
+
+				// a decimal with more digits than a double holds has the key of the double that the same text parses to
+				var rnd = new Random(1234);
+				for (int i = 0; i < 1000; i++)
+				{
+					var d = new decimal(rnd.Next(), rnd.Next(), rnd.Next(0, 1 << 20), rnd.Next(2) == 0, (byte) rnd.Next(0, 29));
+					var text = d.ToString(System.Globalization.CultureInfo.InvariantCulture);
+					var parsed = CrystalJson.Parse(text);
+					if (parsed is JsonNumber { IsDecimal: true })
+					{
+						Assert.That(Key(d), Is.EqualTo(Key(parsed)), text);
+					}
+				}
+
+				// the keys of doubles and integers stay as they were
+				Assert.That(Key(19.5d), Is.EqualTo(TuPack.EncodeKey(19.5d)));
+				Assert.That(Key(19), Is.EqualTo(TuPack.EncodeKey(19)));
+			}
+		}
+
+		[Test]
+		public void Test_Decimal_Has_The_Same_Key_After_Store_And_Read()
+		{
+			static Slice Key(JsonValue value) => TuPack.Pack(JsonValueCodec.Append(STuple.Empty, value));
+
+			decimal[] values =
+			[
+				0m, -0.0m, 1m, -1m, 19m, 19.0m, 19.00m, 19.5m, 19.50m, 19.99m, -0.25m, 0.1m, 1e-10m, 100m, 1_000_000.000m,
+				int.MaxValue, long.MaxValue, long.MinValue, (decimal) long.MaxValue + 1, ulong.MaxValue, (decimal) ulong.MaxValue + 1, (decimal) long.MinValue - 1,
+				(decimal) long.MaxValue + 0.5m, 9007199254740993m, 9007199254740993.5m, 1234567.891234567891m, decimal.MaxValue, decimal.MinValue,
+				// whole values with a scale: the text has a fraction of zeros, and reads back as an integer only when a double holds the value
+				9007199254740992.0m, 9007199254740993.0m, 9007199254740994.0m, -9007199254740993.00m, 4611686018427387904.00m, 9223372036854775807.0m, -9223372036854775808.0m, 9223372036854775808.0m, 18446744073709551615.0m, 123456789012345678.0m,
+			];
+
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var value in values)
+				{
+					var number = JsonNumber.Create(value);
+					var key = Key(number);
+					var text = number.ToJsonText();
+					Log($"{value,32} => {text,32} => {key:X}");
+					Assert.That(Key(JsonValue.Parse(text)), Is.EqualTo(key), $"{value} as text {text}");
+					Assert.That(Key(JsonValue.Parse(CrystalJson.Serialize(value))), Is.EqualTo(key), $"{value} serialized");
+					Assert.That(Key(JsonObject.Parse(JsonObject.Create("v", number).ToJsonText(CrystalJsonSettings.JsonCompact))["v"]), Is.EqualTo(key), $"{value} in a document");
+					if (Math.Abs(value) <= 999_999_999_999_999m)
+					{ // a binary document holds a decimal of more than 15 digits as a double
+						Assert.That(Key(Jsonb.Decode(Jsonb.Encode(JsonObject.Create("v", number)))["v"]), Is.EqualTo(key), $"{value} in a jsonb document");
+						Assert.That(Key(JsonPack.Decode(JsonPack.Encode(JsonObject.Create("v", number)))["v"]), Is.EqualTo(key), $"{value} in a packed document");
+					}
+				}
+
+				Assert.That(Key(19m), Is.EqualTo(TuPack.EncodeKey(19)));
+				Assert.That(Key(-1m), Is.EqualTo(TuPack.EncodeKey(-1)));
+				Assert.That(Key((decimal) ulong.MaxValue), Is.EqualTo(TuPack.EncodeKey(ulong.MaxValue)));
+				Assert.That(Key(19.5m), Is.EqualTo(TuPack.EncodeKey(19.5d)));
+			}
+		}
+
+		[Test]
+		public void Test_Decimal_Survives_JsonPack()
+		{
+			var obj = JsonObject.Create([ ("price", 19.99m), ("rate", 1.5m), ("whole", 7m) ]);
+			var decoded = JsonPack.Decode(JsonPack.Encode(obj));
+			Assert.That(decoded["price"].ToDecimal(), Is.EqualTo(19.99m));
+			Assert.That(decoded["rate"].ToDecimal(), Is.EqualTo(1.5m));
+			Assert.That(decoded["whole"].ToDecimal(), Is.EqualTo(7m));
+
+			// a whole decimal keeps every digit
+			foreach (var value in (decimal[]) [ 2147483647m, 9007199254740993m, 9007199254740993.0m, long.MaxValue, long.MinValue, 1000000.000m ])
+			{
+				Assert.That(JsonPack.Decode(JsonPack.Encode(JsonObject.Create("v", value)))["v"].ToDecimal(), Is.EqualTo(value), value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+			}
+		}
+
+		[Test]
+		public void Test_Decimal_Equals_Its_Jsonb_Form()
+		{
+			var buffer = Jsonb.Encode(JsonObject.Create("d", 5.5m));
+			Assert.That(Jsonb.Test(buffer, "d", JsonNumber.Create(5.5m)), Is.True);
+			Assert.That(Jsonb.Test(buffer, "d", JsonNumber.Create(5.25m)), Is.False);
+		}
+
+#if NET8_0_OR_GREATER
+
+		[Test]
+		public void Test_Decimal_Survives_SystemTextJson_Write()
+		{
+			var obj = JsonObject.Create([ ("price", 19.99m), ("big", 1234567.891234567891m), ("n", 19) ]);
+			Assert.That(System.Text.Json.JsonSerializer.Serialize<JsonValue>(obj), Is.EqualTo("""{"price":19.99,"big":1234567.891234567891,"n":19}"""));
+		}
+
+#endif
 
 		[Test]
 		public void Test_JsonNumber_INumber_Additions()
