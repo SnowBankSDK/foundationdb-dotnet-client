@@ -6670,6 +6670,112 @@ namespace SnowBank.Data.Json.Tests
 			Assert.That(arr, IsJson.EqualTo(source));
 		}
 
+
+		[Test]
+		public void Test_JsonArray_AddValues_Follows_The_Settings()
+		{
+			// the form of a duration, of a Guid and of a DateTimeOffset depends on the settings, also for the items of a collection
+			var compat = CrystalJsonSettings.DataContractCompat;
+			TimeSpan[] delays = [ TimeSpan.FromSeconds(90) ];
+			Guid[] ids = [ Guid.Empty, Guid.Parse("7ea0e4e2-5b7c-4b2a-9d5e-0e7c6e1b2a3f") ];
+			DateTimeOffset[] dates = [ DateTimeOffset.MinValue, new(2026, 3, 4, 5, 6, 7, TimeSpan.FromHours(2)) ];
+
+			using (Assert.EnterMultipleScope())
+			{
+				Check(delays, (TimeSpan?[]) [ delays[0], null ]);
+				Check(ids, (Guid?[]) [ ids[1], null ]);
+				Check(dates, (DateTimeOffset?[]) [ dates[1], null ]);
+			}
+
+			Assert.That(JsonArray.FromValues<TimeSpan>(delays.AsSpan(), compat).ToJsonText(compat), Is.EqualTo("""[ "PT1M30S" ]"""));
+			Assert.That(JsonArray.FromValues<TimeSpan>(delays.AsSpan()).ToJsonText(), Is.EqualTo("[ 90 ]"));
+
+			void Check<T, TNullable>(T[] items, TNullable[] nullables)
+			{
+				foreach (var settings in (CrystalJsonSettings[]) [ CrystalJsonSettings.Json, compat ])
+				{
+					string label = typeof(T).Name + (ReferenceEquals(settings, compat) ? " compat" : " default");
+					string expected = JsonValue.FromValue((object) items, settings).ToJsonText(settings);
+					Assert.That(CrystalJson.Serialize(items, settings), Is.EqualTo(JsonValue.Parse(expected).ToJsonText(settings)).Or.EqualTo(expected), label + " text");
+					Assert.That(JsonArray.FromValues<T>(items.AsSpan(), settings).ToJsonText(settings), Is.EqualTo(expected), label + " span");
+					Assert.That(JsonArray.FromValues<T>((IEnumerable<T>) items.ToList(), settings)!.ToJsonText(settings), Is.EqualTo(expected), label + " sequence");
+					Assert.That(JsonArray.FromValues<T>(items.Where(_ => true), settings)!.ToJsonText(settings), Is.EqualTo(expected), label + " lazy sequence");
+					Assert.That(JsonArray.FromValues<int, T>(Enumerable.Range(0, items.Length).ToArray().AsSpan(), i => items[i], settings).ToJsonText(settings), Is.EqualTo(expected), label + " span with a transform");
+					Assert.That(JsonArray.FromValues<int, T>(Enumerable.Range(0, items.Length), i => items[i], settings).ToJsonText(settings), Is.EqualTo(expected), label + " sequence with a transform");
+					Assert.That(JsonArray.ReadOnly.FromValues<T>(items.AsSpan(), settings).ToJsonText(settings), Is.EqualTo(expected), label + " read-only span");
+					Assert.That(JsonArray.ReadOnly.FromValues<T>(items.Where(_ => true), settings)!.ToJsonText(settings), Is.EqualTo(expected), label + " read-only sequence");
+					Assert.That(JsonArray.ReadOnly.FromValues<int, T>(Enumerable.Range(0, items.Length).ToArray().AsSpan(), i => items[i], settings).ToJsonText(settings), Is.EqualTo(expected), label + " read-only span with a transform");
+					Assert.That(JsonArray.ReadOnly.FromValues<int, T>(Enumerable.Range(0, items.Length), i => items[i], settings).ToJsonText(settings), Is.EqualTo(expected), label + " read-only sequence with a transform");
+
+					string expectedNullables = JsonValue.FromValue((object) nullables, settings).ToJsonText(settings);
+					Assert.That(JsonArray.FromValues<TNullable>(nullables.AsSpan(), settings).ToJsonText(settings), Is.EqualTo(expectedNullables), label + " nullable span");
+				}
+			}
+		}
+
+
+		[Test]
+		public void Test_Typed_Conversions_Follow_The_Settings()
+		{
+			var instant = NodaTime.Instant.FromUtc(2026, 3, 4, 5, 6, 7);
+			var settingsList = (CrystalJsonSettings[]) [ CrystalJsonSettings.Json, CrystalJsonSettings.DataContractCompat, CrystalJsonSettings.Json.WithIso8601Durations(), CrystalJsonSettings.JsonCompact.WithMicrosoftDates() ];
+
+			using (Assert.EnterMultipleScope())
+			{
+				Check(true, false);
+				Check('a', 'z');
+				Check((sbyte) -1, sbyte.MinValue);
+				Check((short) -1, short.MaxValue);
+				Check((ushort) 1, ushort.MaxValue);
+				Check(1, int.MinValue);
+				Check(1U, uint.MaxValue);
+				Check(1L, long.MinValue);
+				Check(1UL, ulong.MaxValue);
+				Check(1.5f, 0.1f);
+				Check(1.5d, 0.1d);
+				Check(1.5m, 19m);
+				Check(Guid.Empty, Guid.Parse("7ea0e4e2-5b7c-4b2a-9d5e-0e7c6e1b2a3f"));
+				Check(DateTime.MinValue, new DateTime(2026, 3, 4, 5, 6, 7, DateTimeKind.Utc));
+				Check(DateTimeOffset.MinValue, new DateTimeOffset(2026, 3, 4, 5, 6, 7, TimeSpan.FromHours(2)));
+				Check(TimeSpan.Zero, TimeSpan.FromSeconds(90));
+				Check(default(NodaTime.Instant), instant);
+				Check(NodaTime.Duration.Zero, NodaTime.Duration.FromSeconds(90));
+			}
+
+			void Check<T>(T first, T second) where T : struct
+			{
+				T[] items = [ first, second ];
+				T?[] nullables = [ first, null, second ];
+				foreach (var settings in settingsList)
+				{
+					string label = $"{typeof(T).Name} with {settings.Flags}";
+
+					// the typed conversion of a value gives the same JSON as the conversion of the same value as an object
+					Assert.That(JsonValue.FromValue<T>(second, settings).ToJsonText(settings), Is.EqualTo(JsonValue.FromValue((object) second, settings).ToJsonText(settings)), label + ": value");
+					Assert.That(JsonValue.FromValue<T?>(second, settings).ToJsonText(settings), Is.EqualTo(JsonValue.FromValue((object) second, settings).ToJsonText(settings)), label + ": nullable value");
+					Assert.That(JsonValue.ReadOnly.FromValue<T>(second, settings).ToJsonText(settings), Is.EqualTo(JsonValue.FromValue((object) second, settings).ToJsonText(settings)), label + ": read-only value");
+
+					// the typed conversion of a collection gives the same JSON as the conversion of the same array as an object
+					string expected = JsonValue.FromValue((object) items, settings).ToJsonText(settings);
+					Assert.That(JsonArray.FromValues<T>(items.AsSpan(), settings).ToJsonText(settings), Is.EqualTo(expected), label + ": span");
+					Assert.That(JsonArray.FromValues<T>(items.Where(_ => true), settings)!.ToJsonText(settings), Is.EqualTo(expected), label + ": sequence");
+					Assert.That(JsonValue.FromValue<T[]>(items, settings).ToJsonText(settings), Is.EqualTo(expected), label + ": typed array");
+					Assert.That(JsonValue.FromValue<List<T>>(items.ToList(), settings).ToJsonText(settings), Is.EqualTo(expected), label + ": typed list");
+					Assert.That(JsonArray.FromValues<T?>(nullables.AsSpan(), settings).ToJsonText(settings), Is.EqualTo(JsonValue.FromValue((object) nullables, settings).ToJsonText(settings)), label + ": nullable span");
+
+					// the typed read of an array gives the same values as the read of each item
+					var arr = JsonArray.Parse(expected);
+					var read = arr.Select(x => (T) x.Bind(typeof(T))!).ToArray();
+					Assert.That(arr.ToArray<T>(), Is.EqualTo(read), label + ": ToArray");
+					Assert.That(arr.ToList<T>(), Is.EqualTo(read), label + ": ToList");
+					Assert.That(arr.Select(x => x.As<T>()).ToArray(), Is.EqualTo(read), label + ": As");
+					Assert.That(read, Is.EqualTo(items), label + ": round trip");
+				}
+
+				Assert.That(JsonValue.FromValue<T>(second).ToJsonText(), Is.EqualTo(JsonValue.FromValue((object) second).ToJsonText()), typeof(T).Name + ": value without settings");
+			}
+		}
+
 	}
 
 }
