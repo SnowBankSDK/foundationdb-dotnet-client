@@ -117,6 +117,10 @@ namespace FoundationDB.FdbLite
 		public int RetainedVersions => this.RetainEveryVersion ? int.MaxValue : 1;
 
 		/// <inheritdoc />
+		/// <remarks>A small page size lowers the limit: an internal page must hold at least two keys.</remarks>
+		public int MaximumKeySize => this.Engine.Pager.Geometry.MaxKeyLength;
+
+		/// <inheritdoc />
 		public bool CopiesData => true;
 
 		/// <inheritdoc />

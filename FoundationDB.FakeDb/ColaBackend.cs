@@ -70,6 +70,9 @@ namespace FoundationDB.FakeDb
 		public int RetainedVersions => int.MaxValue;
 
 		/// <inheritdoc />
+		public int MaximumKeySize => 10_000;
+
+		/// <inheritdoc />
 		public bool CopiesData => false;
 
 		/// <inheritdoc />

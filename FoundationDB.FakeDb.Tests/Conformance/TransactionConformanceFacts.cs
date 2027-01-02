@@ -5973,6 +5973,48 @@ namespace FoundationDB.Client.Tests
 		}
 
 		[Test]
+		public async Task Test_BypassUnreadable_Applies_To_The_Read_Of_One_Key([Values] bool bypass, [Values] bool snapshot)
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+
+			var value = Slice.Repeat(0xFF, 10) + Text("tail");
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				var subspace = await db.Root.Resolve(tr);
+				tr.SetVersionStampedValue(subspace.Key("a").ToSlice(), value, 0);
+				if (bypass) tr.Options.SetOption(FdbTransactionOption.BypassUnreadable);
+				var reader = snapshot ? tr.Snapshot : tr;
+				if (!bypass)
+				{
+					await AssertThrowsFdbErrorAsync(() => reader.GetAsync(subspace.Key("a")), FdbError.AccessedUnreadable, "get");
+					return;
+				}
+				Assert.That(await reader.GetAsync(subspace.Key("a")), Is.EqualTo(value + Slice.FromFixed32(0)), "the value ends with the offset of the stamp");
+				await tr.CommitAsync();
+			}
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				var subspace = await db.Root.Resolve(tr);
+				var stored = await tr.GetAsync(subspace.Key("a"));
+				Assert.That(stored.Substring(10), Is.EqualTo(Text("tail")));
+				Assert.That(stored.Substring(0, 10), Is.Not.EqualTo(Slice.Repeat(0xFF, 10)), "stamp");
+
+				tr.Options.SetOption(FdbTransactionOption.BypassUnreadable);
+				tr.SetVersionStampedValue(subspace.Key("a").ToSlice(), value, 0);
+				await AssertThrowsFdbErrorAsync(() => tr.GetRange(subspace.ToRange()).ToListAsync(), FdbError.AccessedUnreadable, "the option does not apply to a range");
+			}
+		}
+
+		[Test]
+		public async Task Test_Unknown_Option_Throws()
+		{
+			using var db = await OpenTestPartitionAsync();
+			using var tr = db.BeginTransaction(this.Cancellation);
+			Assert.That(() => tr.Options.SetOption((FdbTransactionOption) 12345), Throws.ArgumentException);
+		}
+
+		[Test]
 		public async Task Test_Options_Without_Effect_On_The_Result_Are_Supported()
 		{
 			using var db = await OpenTestPartitionAsync();
@@ -5987,6 +6029,9 @@ namespace FoundationDB.Client.Tests
 				FdbTransactionOption.BypassStorageQuota, FdbTransactionOption.ServerRequestTracing, FdbTransactionOption.UsedDuringCommitProtectionDisable,
 				FdbTransactionOption.IncludePortInAddress, FdbTransactionOption.SpecialKeySpaceRelaxed, FdbTransactionOption.SpecialKeySpaceEnableWrites,
 				FdbTransactionOption.ReadServerSizeCacheEnable, FdbTransactionOption.ReadServerSizeCacheDisable,
+				FdbTransactionOption.CommitOnFirstProxy, FdbTransactionOption.CheckWritesEnable, FdbTransactionOption.DurabilityDataCenter,
+				FdbTransactionOption.DurabilityRisky, FdbTransactionOption.DebugDump, FdbTransactionOption.UseProvisionalProxies,
+				FdbTransactionOption.SkipGrvCache, FdbTransactionOption.EnableReplicaConsistencyCheck,
 			})
 			{
 				using var tr = db.BeginTransaction(this.Cancellation);

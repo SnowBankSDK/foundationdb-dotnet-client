@@ -76,6 +76,9 @@ namespace FoundationDB.Storage
 
 			internal ColaRangeSet<Key> ReadConflicts { get; } = new(Key.Comparer.Default);
 
+			/// <summary>Whether the read of one key returns a value that waits for its versionstamp (<see cref="FdbTransactionOption.BypassUnreadable"/>)</summary>
+			internal bool BypassUnreadable { get; set; }
+
 			/// <summary>What the reads add to the approximate size of the transaction: the size of each read conflict range, like the native client</summary>
 			internal long ReadConflictsSize => Volatile.Read(ref m_readConflictsSize);
 			private long m_readConflictsSize;
@@ -145,6 +148,11 @@ namespace FoundationDB.Storage
 
 						// a chain anchored on an own Set or Clear is fully determined locally; only an unanchored
 						// chain reads through to the committed value
+						if (this.BypassUnreadable && mutation is { Op: Operation.VersionStampedValue, Next: null })
+						{ // the native client returns the value as it was given, with the offset of the stamp at its end
+							return mutation.Parameter;
+						}
+
 						bool readThrough = mutation.Op is not (Operation.Set or Operation.Clear);
 						var prev = readThrough ? this.Inner.Read(key.Begin) : default;
 
@@ -1392,25 +1400,73 @@ namespace FoundationDB.Storage
 		/// <summary>Base delay before the first retry after a retryable error (when <see cref="RetryDelayMaximum"/> enables the backoff); defaults to 1 ms</summary>
 		public TimeSpan RetryDelayInitial { get; set; } = TimeSpan.FromMilliseconds(1);
 
+		/// <summary>Options and watch limit of one database: several databases can share this store, and each one has its own, like the connections to a cluster</summary>
+		internal sealed class DatabaseSettings
+		{
+
+			/// <summary>Options that the database gives to its transactions. A change replaces the dictionary, because other threads read it without a lock.</summary>
+			public Dictionary<FdbDatabaseOption, Slice> Options { get; private set; } = new();
+
+			/// <summary>Maximum number of pending watches</summary>
+			private int MaximumWatches = 10_000;
+
+			private int WatchCount;
+
+			public void SetOption(FdbDatabaseOption option, ReadOnlySpan<byte> data)
+			{
+				switch (option)
+				{ // the native client does not check these values, and the process can end at the next transaction
+					case FdbDatabaseOption.MaxWatches: this.MaximumWatches = (int) GetValue(data, 0, 1_000_000); break;
+					case FdbDatabaseOption.TransactionTimeout: GetValue(data, 0, int.MaxValue); break;
+					case FdbDatabaseOption.TransactionRetryLimit: GetValue(data, -1, int.MaxValue); break;
+					case FdbDatabaseOption.TransactionMaxRetryDelay: GetValue(data, 0, int.MaxValue); break;
+					case FdbDatabaseOption.TransactionSizeLimit: GetValue(data, 32, 10_000_000); break;
+				}
+				lock (this)
+				{
+					this.Options = new(this.Options) { [option] = Slice.FromBytes(data) };
+				}
+
+				long GetValue(ReadOnlySpan<byte> bytes, long minimum, long maximum)
+				{
+					long value = bytes.Length == 8 ? BinaryPrimitives.ReadInt64LittleEndian(bytes) : long.MinValue;
+					if (value < minimum || value > maximum) throw new FdbException(FdbError.InvalidOptionValue, $"{option} option value must be between {minimum:N0} and {maximum:N0}");
+					return value;
+				}
+			}
+
+			/// <summary>Counts a new watch, or returns <see langword="false"/> if there are too many already</summary>
+			public bool TryAddWatch()
+			{
+				if (Interlocked.Increment(ref this.WatchCount) <= Volatile.Read(ref this.MaximumWatches)) return true;
+				Interlocked.Decrement(ref this.WatchCount);
+				return false;
+			}
+
+			public void RemoveWatch() => Interlocked.Decrement(ref this.WatchCount);
+
+		}
+
+		/// <summary>Settings of the database that owns this store</summary>
+		private DatabaseSettings Settings { get; } = new();
+
 		private int m_watchCount;
 
 		/// <summary>Number of watches that ended since the last removal of the ended watches from <see cref="ActiveWatches"/></summary>
 		private int m_endedWatchCount;
 
-		/// <summary>Maximum number of pending watches of this store</summary>
-		private int MaximumWatches { get; set; } = 10_000;
-
-		/// <summary>Counts a new watch, or returns <see langword="false"/> if there are too many already</summary>
-		internal bool TryAddWatch()
+		/// <summary>Counts a new watch, or returns <see langword="false"/> if its database has too many already</summary>
+		private bool TryAddWatch(DatabaseSettings settings)
 		{
-			if (Interlocked.Increment(ref m_watchCount) <= this.MaximumWatches) return true;
-			Interlocked.Decrement(ref m_watchCount);
-			return false;
+			if (!settings.TryAddWatch()) return false;
+			Interlocked.Increment(ref m_watchCount);
+			return true;
 		}
 
 		/// <summary>A watch was triggered, failed or canceled</summary>
-		internal void RemoveWatch()
+		private void RemoveWatch(DatabaseSettings settings)
 		{
+			settings.RemoveWatch();
 			Interlocked.Decrement(ref m_watchCount);
 			Interlocked.Increment(ref m_endedWatchCount);
 		}
@@ -2202,7 +2258,7 @@ namespace FoundationDB.Storage
 			return FdbDatabase.Create(handler, directory, root, readOnly, this.LifeTime.Token, this.Time);
 		}
 
-		/// <summary>Handler that shares a <see cref="FakeDbStore"/> without owning it: its <see cref="Dispose"/> is a no-op, so one database's disposal leaves the shared store alive for the other databases. Every other member forwards to the store, so the shared store still fails all databases when its own owner disposes it (which cancels the shared lifetime), matching a real cluster where one database handle's disposal never severs another's connection.</summary>
+		/// <summary>Handler that shares a <see cref="FakeDbStore"/> without owning it: its <see cref="Dispose"/> is a no-op, so one database's disposal leaves the shared store alive for the other databases. It has its own options. Every other member forwards to the store, so the shared store still fails all databases when its own owner disposes it (which cancels the shared lifetime), matching a real cluster where one database handle's disposal never severs another's connection.</summary>
 		private sealed class NonOwningHandler : IFdbDatabaseHandler
 		{
 			public NonOwningHandler(IFdbDatabaseHandler inner) => this.Inner = inner;
@@ -2213,8 +2269,17 @@ namespace FoundationDB.Storage
 			public string? ConnectionString => this.Inner.ConnectionString;
 			public bool IsInvalid => this.Inner.IsInvalid;
 			public bool IsClosed => this.Inner.IsClosed;
-			public void SetOption(FdbDatabaseOption option, ReadOnlySpan<byte> data) => this.Inner.SetOption(option, data);
-			public IFdbTransactionHandler CreateTransaction(FdbOperationContext context) => this.Inner.CreateTransaction(context);
+			private DatabaseSettings Settings { get; } = new();
+
+			public void SetOption(FdbDatabaseOption option, ReadOnlySpan<byte> data) => this.Settings.SetOption(option, data);
+
+			public IFdbTransactionHandler CreateTransaction(FdbOperationContext context)
+			{
+				var handler = this.Inner.CreateTransaction(context);
+				(handler as TransactionHandler)?.UseSettings(this.Settings);
+				return handler;
+			}
+
 			public IFdbTenantHandler OpenTenant(FdbTenantName name) => this.Inner.OpenTenant(name);
 			public Task RebootWorkerAsync(ReadOnlySpan<char> name, bool check, int duration, CancellationToken ct) => this.Inner.RebootWorkerAsync(name, check, duration, ct);
 			public Task ForceRecoveryWithDataLossAsync(ReadOnlySpan<char> dcId, CancellationToken ct) => this.Inner.ForceRecoveryWithDataLossAsync(dcId, ct);
@@ -2238,20 +2303,12 @@ namespace FoundationDB.Storage
 
 		public bool IsClosed { get; private set; }
 
-		public Dictionary<FdbDatabaseOption, Slice> Options { get; } = new();
+		/// <summary>Options of the database that owns this store</summary>
+		public Dictionary<FdbDatabaseOption, Slice> Options => this.Settings.Options;
 
 		private CancellationTokenSource LifeTime { get; } = new();
 
-		public void SetOption(FdbDatabaseOption option, ReadOnlySpan<byte> data)
-		{
-			if (option == FdbDatabaseOption.MaxWatches)
-			{
-				long count = data.Length == 8 ? BinaryPrimitives.ReadInt64LittleEndian(data) : -1;
-				if (count is < 0 or > 1_000_000) throw new FdbException(FdbError.InvalidOptionValue, "MaxWatches option value must be between 0 and 1,000,000");
-				this.MaximumWatches = (int) count;
-			}
-			this.Options[option] = Slice.FromBytes(data);
-		}
+		public void SetOption(FdbDatabaseOption option, ReadOnlySpan<byte> data) => this.Settings.SetOption(option, data);
 
 		public virtual IFdbTransactionHandler CreateTransaction(FdbOperationContext context) => this.Backend.CreateTransaction(this, context);
 
@@ -2265,7 +2322,14 @@ namespace FoundationDB.Storage
 			protected TransactionHandler(FdbEmulatedDatabase store)
 			{
 				this.Store = store;
+				this.Settings = store.Settings;
 			}
+
+			/// <summary>Settings of the database of this transaction</summary>
+			private protected DatabaseSettings Settings { get; set; }
+
+			/// <summary>Applies the settings of a database that shares the store. Called once, before the first use of the transaction.</summary>
+			internal abstract void UseSettings(DatabaseSettings settings);
 
 			/// <summary>Store this transaction runs against</summary>
 			public FdbEmulatedDatabase Store { get; }
@@ -2310,7 +2374,8 @@ namespace FoundationDB.Storage
 			/// <param name="created">The transaction is new or was reset by the caller. The timeout and the retry options stay after <see cref="OnErrorAsync"/>.</param>
 			private void ApplyDatabaseOptions(bool created)
 			{
-				if (this.Store.Options.Count == 0) return;
+				var options = this.Settings.Options;
+				if (options.Count == 0) return;
 
 				if (created)
 				{
@@ -2326,7 +2391,21 @@ namespace FoundationDB.Storage
 
 				void Apply(FdbDatabaseOption source, FdbTransactionOption target)
 				{
-					if (this.Store.Options.TryGetValue(source, out var value)) SetOption(target, value.Span);
+					if (options.TryGetValue(source, out var value)) SetOption(target, value.Span);
+				}
+			}
+
+			internal override void UseSettings(DatabaseSettings settings)
+			{
+				bool hasOptions = this.Settings.Options.Count != 0;
+				this.Settings = settings;
+				if (hasOptions)
+				{ // removes the options of the database that owns the store
+					Reset();
+				}
+				else
+				{
+					ApplyDatabaseOptions(created: true);
 				}
 			}
 
@@ -2352,14 +2431,38 @@ namespace FoundationDB.Storage
 			public void Dispose()
 			{
 				this.IsClosed = true;
-				// watches never armed by a successful commit die with the transaction
-				FailPendingWatches(FdbError.TransactionCancelled);
+				if (this.IsReading)
+				{ // called by the decoder of a read, which still uses the pages: another thread waits for the end of the read
+					ThreadPool.UnsafeQueueUserWorkItem(static state => ((TransactionHandler<TCursor>) state!).Release(), this);
+				}
+				else
+				{
+					Release();
+				}
+			}
+
+			private void Release()
+			{
 				lock (this.Lock)
 				{ // a read in progress on another thread uses the pinned pages and the buffers of this transaction
 					EndSnapshot();
 					this.LifeTime.Dispose();
 					this.Scratch.Dispose();
 				}
+				// watches never armed by a successful commit die with the transaction. After the lock, no other thread can add one.
+				FailPendingWatches(FdbError.TransactionCancelled);
+			}
+
+			/// <summary>Whether the caller is a decoder or a visitor of this transaction: the value that it receives points to memory that the transaction gives back when it ends</summary>
+#if NET9_0_OR_GREATER
+			private bool IsReading => this.Lock.IsHeldByCurrentThread;
+#else
+			private bool IsReading => Monitor.IsEntered(this.Lock);
+#endif
+
+			private void ThrowIfReading()
+			{
+				if (this.IsReading) throw new InvalidOperationException("A transaction cannot be reset by the decoder of one of its reads");
 			}
 
 			/// <summary>Gives up the snapshot of this transaction. The caller holds the lock.</summary>
@@ -2434,6 +2537,7 @@ namespace FoundationDB.Storage
 
 			internal override void Abort()
 			{
+				ThrowIfReading();
 				Cancel();
 				lock (this.Lock)
 				{
@@ -2585,6 +2689,14 @@ namespace FoundationDB.Storage
 						this.OptionSizeLimit = v;
 						break;
 					}
+					case FdbTransactionOption.BypassUnreadable:
+					{
+						lock (this.Lock)
+						{
+							GetWriteSnapshot().BypassUnreadable = true;
+						}
+						break;
+					}
 					case FdbTransactionOption.ReadLockAware:
 					{
 						this.OptionReadOnly = true;
@@ -2640,12 +2752,28 @@ namespace FoundationDB.Storage
 					case FdbTransactionOption.AutoThrottleTag:
 					case FdbTransactionOption.SpanParent:
 					case FdbTransactionOption.ExpensiveClearCostEstimationEnable:
+					case FdbTransactionOption.CommitOnFirstProxy:
+					case FdbTransactionOption.CheckWritesEnable:
+					case FdbTransactionOption.DurabilityDataCenter:
+					case FdbTransactionOption.DurabilityRisky:
+					case FdbTransactionOption.DebugDump:
+					case FdbTransactionOption.UseProvisionalProxies:
+					case FdbTransactionOption.UseGrvCache:
+					case FdbTransactionOption.SkipGrvCache:
+					case FdbTransactionOption.MaxGrvQueueDelay:
+					case FdbTransactionOption.AuthorizationToken:
+					case FdbTransactionOption.EnableReplicaConsistencyCheck:
+					case FdbTransactionOption.ConsistencyCheckRequiredReplicas:
+#pragma warning disable CS0618 // some applications still set them
+					case FdbTransactionOption.ReadAheadDisable:
+					case FdbTransactionOption.TransactionLoggingEnable:
+#pragma warning restore CS0618
 					{ // priorities, tracing, quotas, locks and special keys do not exist here: the result is the same without them
 						break;
 					}
 					default:
 					{
-						throw new InvalidOperationException("TODO: unsupported transaction option " + option);
+						throw new ArgumentException("Option not valid in this context"); // same as the native client
 					}
 				}
 			}
@@ -3507,8 +3635,15 @@ namespace FoundationDB.Storage
 				Interlocked.Add(ref m_payloadBytes, payload);
 			}
 
+			/// <summary>Throws when the store cannot hold this key. The storage can have a lower limit than a cluster.</summary>
+			private void CheckKeySize(int size)
+			{
+				if (size > this.Store.Backend.MaximumKeySize) throw CreateError(FdbError.KeyTooLarge);
+			}
+
 			public void Set(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value)
 			{
+				CheckKeySize(key.Length);
 				lock (this.Lock)
 				{
 					var k = this.Scratch.InternKeyRange(key);
@@ -3531,6 +3666,8 @@ namespace FoundationDB.Storage
 					throw new FdbException(FdbError.InvalidMutationType, $"Invalid mutation type '{mutation}'");
 				}
 
+				// a versionstamped key has the offset of its stamp after it
+				CheckKeySize(mutation == FdbMutationType.VersionStampedKey ? key.Length - 4 : key.Length);
 				lock (this.Lock)
 				{
 					var k = this.Scratch.InternKeyRange(key);
@@ -3630,9 +3767,10 @@ namespace FoundationDB.Storage
 				// as well as read some state before deciding to watch the key...
 				lock (this.Lock)
 				{
-					var error = !this.OptionReadYourWrites ? FdbError.WatchesDisabled
+					var error = this.IsClosed ? FdbError.TransactionCancelled
+						: !this.OptionReadYourWrites ? FdbError.WatchesDisabled
 						: !this.OptionReadSystemKeys && IsSystemReadableKey(key) ? FdbError.KeyOutsideLegalRange
-						: !this.Store.TryAddWatch() ? FdbError.TooManyWatches
+						: !this.Store.TryAddWatch(this.Settings) ? FdbError.TooManyWatches
 						: FdbError.Success;
 					if (error != FdbError.Success)
 					{
@@ -3646,7 +3784,7 @@ namespace FoundationDB.Storage
 					}
 					catch
 					{
-						this.Store.RemoveWatch();
+						this.Store.RemoveWatch(this.Settings);
 						throw;
 					}
 				}
@@ -3664,7 +3802,7 @@ namespace FoundationDB.Storage
 					Key = key.Copy(),
 					Value = v.Slice.Copy(),
 					//Version: will be set when the transaction commits!
-					Future = new WatchFuture(this.Store, ct),
+					Future = new WatchFuture(this.Store, this.Settings, ct),
 				};
 				(this.Watches ??= [ ]).Add(node);
 				return new FdbWatch(node.Future, node.Key);
@@ -3760,6 +3898,7 @@ namespace FoundationDB.Storage
 
 			public async Task OnErrorAsync(FdbError code, CancellationToken ct)
 			{
+				ThrowIfReading();
 				if (code == FdbError.Success) throw CreateError(FdbError.ClientInvalidOperation);
 				ct.ThrowIfCancellationRequested();
 				ThrowIfTimedOut();
@@ -3809,6 +3948,7 @@ namespace FoundationDB.Storage
 
 			public void Reset()
 			{
+				ThrowIfReading();
 				lock (this.Lock)
 				{
 					ResetAttempt(applyOptions: false);
@@ -4235,9 +4375,10 @@ namespace FoundationDB.Storage
 		internal sealed class WatchFuture : FdbFuture<Slice>
 		{
 
-			internal WatchFuture(FdbEmulatedDatabase store, CancellationToken ct) : base(TaskCreationOptions.RunContinuationsAsynchronously)
+			internal WatchFuture(FdbEmulatedDatabase store, DatabaseSettings settings, CancellationToken ct) : base(TaskCreationOptions.RunContinuationsAsynchronously)
 			{
 				this.Store = store;
+				this.Settings = settings;
 				if (ct.CanBeCanceled)
 				{
 					RegisterForCancellation(ct);
@@ -4245,6 +4386,8 @@ namespace FoundationDB.Storage
 			}
 
 			private FdbEmulatedDatabase Store { get; }
+
+			private DatabaseSettings Settings { get; }
 
 			internal void Complete(Slice key)
 			{
@@ -4260,7 +4403,7 @@ namespace FoundationDB.Storage
 
 			/// <inheritdoc />
 			/// <remarks>Called once, when the watch ends for any reason</remarks>
-			protected override void CloseHandles() => this.Store.RemoveWatch();
+			protected override void CloseHandles() => this.Store.RemoveWatch(this.Settings);
 
 			/// <inheritdoc />
 			protected override void CancelHandles() { }

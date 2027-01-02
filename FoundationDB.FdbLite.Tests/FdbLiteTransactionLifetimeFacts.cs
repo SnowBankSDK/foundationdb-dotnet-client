@@ -175,6 +175,131 @@ namespace FoundationDB.FdbLite.Tests
 		}
 
 		[Test]
+		public async Task Test_Databases_Of_The_Same_Store_Have_Their_Own_Options()
+		{
+			using var store = FdbLiteStore.CreateInMemory(FdbLiteGeometry.Uniform(14));
+			using var db1 = store.OpenDatabase(FdbPath.Root, readOnly: false, ownsStore: false);
+			using var db2 = store.OpenDatabase(FdbPath.Root, readOnly: false, ownsStore: false);
+			using var owner = store.OpenDatabase(FdbPath.Root, readOnly: false);
+			db1.Options.SetOption(FdbDatabaseOption.TransactionSizeLimit, 1_000);
+			db1.Options.SetOption(FdbDatabaseOption.MaxWatches, 1);
+			owner.Options.SetOption(FdbDatabaseOption.TransactionSizeLimit, 500);
+
+			foreach (var (db, size, fits) in new[] { (db1, 600, true), (db1, 5_000, false), (db2, 5_000, true), (owner, 600, false) })
+			{
+				using var tr = db.BeginTransaction(this.Cancellation);
+				tr.Set(Key("a"), Slice.Zero(size));
+				if (fits) await tr.CommitAsync(); else await AssertFails(() => tr.CommitAsync(), FdbError.TransactionTooLarge, $"{size} bytes");
+			}
+
+			using var tr1 = db1.BeginTransaction(this.Cancellation);
+			using var tr2 = db2.BeginTransaction(this.Cancellation);
+			var w1 = tr1.Watch(Key("w"), this.Cancellation);
+			var w2 = tr1.Watch(Key("w"), this.Cancellation);
+			var w3 = tr2.Watch(Key("w"), this.Cancellation);
+			await AssertFails(() => w2.Task, FdbError.TooManyWatches, "second watch of the first database");
+			Assert.That(w1.Task.IsCompleted, Is.False);
+			Assert.That(w3.Task.IsCompleted, Is.False, "the other database has its own limit");
+		}
+
+		[TestCase(FdbDatabaseOption.TransactionTimeout, -5)]
+		[TestCase(FdbDatabaseOption.TransactionRetryLimit, -5)]
+		[TestCase(FdbDatabaseOption.TransactionMaxRetryDelay, -5)]
+		[TestCase(FdbDatabaseOption.TransactionSizeLimit, 5)]
+		[TestCase(FdbDatabaseOption.MaxWatches, -5)]
+		public async Task Test_Invalid_Database_Option_Throws_And_Changes_Nothing(FdbDatabaseOption option, long value)
+		{
+			using var store = FdbLiteStore.CreateInMemory(FdbLiteGeometry.Uniform(14));
+			using var db = store.OpenDatabase(FdbPath.Root, readOnly: false);
+			var error = Assert.Throws<FdbException>(() => db.Options.SetOption(option, value));
+			Assert.That(error!.Code, Is.EqualTo(FdbError.InvalidOptionValue));
+			await Write(db, "a", 1, this.Cancellation);
+		}
+
+		[Test]
+		public async Task Test_Key_Longer_Than_The_Limit_Of_The_Store_Throws_At_The_Write()
+		{
+			using var store = FdbLiteStore.CreateInMemory(FdbLiteGeometry.Uniform(14));
+			using var db = store.OpenDatabase(FdbPath.Root, readOnly: false);
+			int limit = store.Engine.Pager.Geometry.MaxKeyLength;
+			Assert.That(limit, Is.LessThan(10_000));
+
+			using var tr = db.BeginTransaction(this.Cancellation);
+			var tooLong = Slice.Repeat('k', limit + 1);
+			Assert.That(Assert.Throws<FdbException>(() => tr.Set(tooLong, Slice.Empty))!.Code, Is.EqualTo(FdbError.KeyTooLarge));
+			Assert.That(Assert.Throws<FdbException>(() => tr.AtomicAdd32(tooLong, 1))!.Code, Is.EqualTo(FdbError.KeyTooLarge));
+			tr.Set(Slice.Repeat('k', limit), Key("value"));
+			tr.SetVersionStampedKey(Slice.Repeat(0xFE, limit), 0, Key("stamped"));
+			await tr.CommitAsync();
+
+			using var check = db.BeginTransaction(this.Cancellation);
+			Assert.That(await check.GetAsync(Slice.Repeat('k', limit)), Is.EqualTo(Key("value")));
+		}
+
+		[Test]
+		public async Task Test_A_Decoder_Cannot_Reset_Its_Transaction()
+		{
+			using var store = FdbLiteStore.CreateInMemory(FdbLiteGeometry.Uniform(14));
+			using var db = store.OpenDatabase(FdbPath.Root, readOnly: false);
+			await Write(db, "a", 1, this.Cancellation);
+
+			using var tr = db.BeginTransaction(this.Cancellation);
+			foreach (var end in new Action[] { () => tr.Reset(), () => tr.OnErrorAsync(FdbError.NotCommitted).GetAwaiter().GetResult() })
+			{
+				var value = await tr.GetAsync(Key("a"), (bytes, _) =>
+				{
+					Assert.That(() => end(), Throws.InvalidOperationException);
+					return bytes.ToArray();
+				});
+				Assert.That(value.AsSlice(), Is.EqualTo(Slice.FromFixed32BE(1)));
+			}
+			Assert.That(await tr.GetAsync(Key("a")), Is.EqualTo(Slice.FromFixed32BE(1)), "the transaction is still open");
+
+			var result = await tr.GetAsync(Key("a"), (bytes, _) =>
+			{
+				tr.Dispose();
+				Write(db, "a", 2, this.Cancellation).GetAwaiter().GetResult();
+				Write(db, "a", 3, this.Cancellation).GetAwaiter().GetResult();
+				Assert.That(store.Engine.GetStats().PinCount, Is.EqualTo(1), "the read still uses its pages");
+				return bytes.ToArray();
+			});
+			Assert.That(result.AsSlice(), Is.EqualTo(Slice.FromFixed32BE(1)));
+			Assert.That(() => store.Engine.GetStats().PinCount, Is.Zero.After(5_000, 10), "the pages are given back after the read");
+		}
+
+		[Test]
+		public async Task Test_Every_Watch_Ends_When_Its_Transaction_Is_Disposed()
+		{
+			using var store = FdbLiteStore.CreateInMemory(FdbLiteGeometry.Uniform(14));
+			using var db = store.OpenDatabase(FdbPath.Root, readOnly: false);
+			await Write(db, "a", 1, this.Cancellation);
+
+			for (int i = 0; i < 2_000; i++)
+			{
+				var tr = db.BeginTransaction(this.Cancellation);
+				_ = await tr.GetAsync(Key("a"));
+				var watches = new List<FdbWatch>();
+				using var start = new Barrier(2);
+				var watching = Task.Run(() =>
+				{
+					start.SignalAndWait();
+					try
+					{
+						for (int j = 0; j < 20; j++) watches.Add(tr.Watch(Key("a"), CancellationToken.None));
+					}
+					catch (Exception e) when (e is FdbException or ObjectDisposedException) { }
+				});
+				start.SignalAndWait();
+				tr.Dispose();
+				await watching;
+				foreach (var w in watches)
+				{
+					await AssertFails(() => w.Task.WaitAsync(TimeSpan.FromSeconds(5)), FdbError.TransactionCancelled, $"run {i}");
+				}
+			}
+		}
+
+		[Test]
 		public async Task Test_Commit_Cost_With_Many_Transactions_And_Watches()
 		{
 			using var store = FdbLiteStore.CreateInMemory(FdbLiteGeometry.Uniform(14));
