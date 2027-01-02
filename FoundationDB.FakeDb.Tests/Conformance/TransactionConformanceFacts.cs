@@ -5833,7 +5833,7 @@ namespace FoundationDB.Client.Tests
 					await read(tr, subspace, i);
 				}
 				sw.Stop();
-				Log($"* {name}: {sw.Elapsed.TotalMicroseconds / count:N0} us per write and read, {count} done");
+				Log($"* {name}: {sw.Elapsed.TotalMilliseconds * 1_000 / count:N0} us per write and read, {count} done");
 				Assert.That(count, Is.EqualTo(2_000), $"{name}: the reads are too slow");
 			}
 		}
