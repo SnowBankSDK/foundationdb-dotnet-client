@@ -374,15 +374,14 @@ namespace FoundationDB.Client
 			EnsureIsValid();
 
 			// If path is empty, we are removing ourselves!
-			var location = this.DirectoryLayer.VerifyPath(path, nameof(path));
-			if (location.Count == 0)
+			if (path.Count == 0)
 			{
 				await RemoveAsync(trans).ConfigureAwait(false);
 			}
 			else
 			{
 				var metadata = await this.DirectoryLayer.Resolve(trans).ConfigureAwait(false);
-				await metadata.RemoveInternalAsync(trans, ToAbsolutePath(location), throwIfMissing: true).ConfigureAwait(false);
+				await metadata.RemoveInternalAsync(trans, ToAbsolutePath(path), throwIfMissing: true).ConfigureAwait(false);
 			}
 		}
 
@@ -410,14 +409,13 @@ namespace FoundationDB.Client
 			EnsureIsValid();
 
 			// If path is empty, we are removing ourselves!
-			var location = this.DirectoryLayer.VerifyPath(path, nameof(path));
-			if (location.Count == 0)
+			if (path.Count == 0)
 			{
 				return await TryRemoveAsync(trans).ConfigureAwait(false);
 			}
 
 			var metadata = await this.DirectoryLayer.Resolve(trans).ConfigureAwait(false);
-			return await metadata.RemoveInternalAsync(trans, ToAbsolutePath(location), throwIfMissing: false).ConfigureAwait(false);
+			return await metadata.RemoveInternalAsync(trans, ToAbsolutePath(path), throwIfMissing: false).ConfigureAwait(false);
 		}
 
 		/// <summary>Checks if this directory exists</summary>
@@ -439,14 +437,13 @@ namespace FoundationDB.Client
 			EnsureIsValid();
 
 			// If path is empty, we are checking ourselves!
-			var location = this.DirectoryLayer.VerifyPath(path, nameof(path));
-			if (location.Count == 0)
+			if (path.Count == 0)
 			{
 				return await ExistsAsync(trans).ConfigureAwait(false);
 			}
 
 			var metadata = await this.DirectoryLayer.Resolve(trans).ConfigureAwait(false);
-			return await metadata.ExistsInternalAsync(trans, ToAbsolutePath(location)).ConfigureAwait(false);
+			return await metadata.ExistsInternalAsync(trans, ToAbsolutePath(path)).ConfigureAwait(false);
 		}
 
 		/// <summary>Returns the list of all the subdirectories of a subdirectory.</summary>

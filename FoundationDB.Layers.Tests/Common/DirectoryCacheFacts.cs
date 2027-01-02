@@ -304,6 +304,32 @@ namespace FoundationDB.Client.Tests
 		}
 
 		[Test]
+		public async Task Test_Relative_Paths_Are_Under_The_Opened_Directory()
+		{
+			using var db = await OpenTestDatabaseAsync();
+			var dl = FdbDirectoryLayer.Create(await CleanDirectoryLocation(db));
+			await Create(db, dl, Dir("App", "Sub"));
+			await Create(db, dl, Dir("App", "X"));
+			await Create(db, dl, Dir("App", "App", "X"));
+
+			await db.WriteAsync(async tr =>
+			{
+				var app = await dl.OpenAsync(tr, Dir("App"));
+				Assert.That(await app.ExistsAsync(tr, FdbPath.Relative("Sub")), Is.True);
+				Assert.That(await app.ExistsAsync(tr, Dir("App", "Sub")), Is.True);
+				Assert.That(await app.ExistsAsync(tr, FdbPath.Relative("Missing")), Is.False);
+
+				await app.RemoveAsync(tr, FdbPath.Relative("Sub"));
+				Assert.That(await app.TryRemoveAsync(tr, FdbPath.Relative("Sub")), Is.False);
+				Assert.That(await app.TryRemoveAsync(tr, FdbPath.Relative("App", "X")), Is.True);
+			}, this.Cancellation);
+
+			Assert.That(await Stored(db, dl, Dir("App", "Sub")), Is.EqualTo("missing"));
+			Assert.That(await Stored(db, dl, Dir("App", "App", "X")), Is.EqualTo("missing"));
+			Assert.That(await Stored(db, dl, Dir("App", "X")), Is.Not.EqualTo("missing"));
+		}
+
+		[Test]
 		public async Task Test_Two_Processes_That_Start_Together_Agree()
 		{
 			using var db = await OpenTestDatabaseAsync();
