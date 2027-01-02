@@ -469,6 +469,156 @@ namespace FoundationDB.Client.Tests
 			);
 		}
 
+		private sealed class RecordingObserver : IHandleTransactionLifecycle
+		{
+			public List<FdbTransactionState> States { get; } = [ ];
+
+			public void OnTransactionStateChanged(FdbOperationContext ctx, FdbTransactionState state) => this.States.Add(state);
+		}
+
+		[Test]
+		public async Task Test_Retryable_Calls_Every_Form_Of_Callback_After_Commit()
+		{
+			using var db = await OpenTestPartitionAsync();
+			var location = db.Root;
+			await CleanLocation(db, location);
+
+			var observer = new RecordingObserver();
+			var observed = new List<string>();
+
+			await db.WriteAsync(async tr =>
+			{
+				var subspace = await location.Resolve(tr);
+				tr.Set(subspace.Key("Hello"), Text("World"));
+
+				tr.Context.Observe(observer);
+				tr.Context.Observe((ctx, state) => observed.Add($"Observe(ctx, state):{state}:{ctx.Committed}"));
+				tr.Context.Observe((ctx, _) => { observed.Add($"Observe(ctx, ct):{ctx.Committed}"); return Task.CompletedTask; });
+				tr.Context.OnSuccess((_) => observed.Add("OnSuccess(tr)"));
+				tr.Context.OnSuccess((_, _) => { observed.Add("OnSuccess(tr, ct)"); return Task.CompletedTask; });
+				tr.Context.OnCommitFailed((_, error) => observed.Add($"OnCommitFailed(tr, error):{error}"));
+				tr.Context.OnCommitFailed((_, error, _) => { observed.Add($"OnCommitFailed(tr, error, ct):{error}"); return Task.CompletedTask; });
+				tr.Context.OnConflict((_) => observed.Add("OnConflict(tr)"));
+				tr.Context.OnConflict((_, _) => { observed.Add("OnConflict(tr, ct)"); return Task.CompletedTask; });
+			}, this.Cancellation);
+
+			Assert.That(observer.States, Is.EqualTo((FdbTransactionState[]) [ FdbTransactionState.Commit ]));
+			Assert.That(observed, Is.EqualTo((string[])
+			[
+				"Observe(ctx, state):Commit:True",
+				"Observe(ctx, ct):True",
+				"OnSuccess(tr)",
+				"OnSuccess(tr, ct)",
+			]));
+
+			Assert.That(
+				await db.ReadAsync(async tr => await tr.GetAsync((await location.Resolve(tr)).Key("Hello")), this.Cancellation),
+				Is.EqualTo(Text("World"))
+			);
+		}
+
+		[Test]
+		public async Task Test_Retryable_Rethrows_Fdb_Error_Thrown_After_Commit(
+			[Values(FdbError.NotCommitted, FdbError.TransactionTooOld, FdbError.OperationFailed)] FdbError code,
+			[Values("success", "success-async", "OnSuccess", "OnSuccess-async", "Observe", "Observe-async", "Observer")] string source
+		)
+		{
+			// NotCommitted and TransactionTooOld can be retried, OperationFailed cannot.
+			// The transaction is committed when the callback runs: the error must reach the caller, and the handler must not run again.
+
+			using var db = await OpenTestPartitionAsync();
+			var location = db.Root;
+			await CleanLocation(db, location);
+
+			int attempts = 0;
+			int callbacks = 0;
+
+			async Task Handler(IFdbTransaction tr)
+			{
+				++attempts;
+				var subspace = await location.Resolve(tr);
+				tr.Set(subspace.Key("Attempt"), Slice.FromInt32(attempts));
+
+				switch (source)
+				{
+					case "OnSuccess":
+					{
+						tr.Context.OnSuccess((_) => { ++callbacks; throw new FdbException(code, "Simulated error after the commit"); });
+						break;
+					}
+					case "OnSuccess-async":
+					{
+						tr.Context.OnSuccess(async (_, _) => { ++callbacks; await Task.Yield(); throw new FdbException(code, "Simulated error after the commit"); });
+						break;
+					}
+					case "Observe":
+					{
+						tr.Context.Observe((_, state) => { if (state == FdbTransactionState.Commit) { ++callbacks; throw new FdbException(code, "Simulated error after the commit"); } });
+						break;
+					}
+					case "Observe-async":
+					{
+						tr.Context.Observe(async (ctx, _) => { if (ctx.Committed) { ++callbacks; await Task.Yield(); throw new FdbException(code, "Simulated error after the commit"); } });
+						break;
+					}
+					case "Observer":
+					{
+						tr.Context.Observe(new ThrowingObserver(() => { ++callbacks; throw new FdbException(code, "Simulated error after the commit"); }));
+						break;
+					}
+				}
+			}
+
+			Task<string> Run() => source switch
+			{
+				"success" => db.ReadWriteAsync<string>(Handler, (Func<IFdbTransaction, string>) ((_) => { ++callbacks; throw new FdbException(code, "Simulated error after the commit"); }), this.Cancellation),
+				"success-async" => db.ReadWriteAsync<string>(Handler, async (_) => { ++callbacks; await Task.Yield(); throw new FdbException(code, "Simulated error after the commit"); }, this.Cancellation),
+				_ => db.ReadWriteAsync<string>(Handler, (_) => "done", this.Cancellation),
+			};
+
+			Assert.That(async () => await Run(), Throws.InstanceOf<FdbException>().With.Property(nameof(FdbException.Code)).EqualTo(code));
+
+			Assert.That(callbacks, Is.EqualTo(1), "The callback must run once");
+			Assert.That(attempts, Is.EqualTo(1), "The handler must not run again after the commit");
+			Assert.That(
+				await db.ReadAsync(async tr => await tr.GetAsync((await location.Resolve(tr)).Key("Attempt")), this.Cancellation),
+				Is.EqualTo(Slice.FromInt32(1)),
+				"The transaction is committed"
+			);
+		}
+
+		private sealed class ThrowingObserver(Action onCommit) : IHandleTransactionLifecycle
+		{
+			public void OnTransactionStateChanged(FdbOperationContext ctx, FdbTransactionState state)
+			{
+				if (state == FdbTransactionState.Commit) onCommit();
+			}
+		}
+
+		[Test]
+		public async Task Test_Retryable_Rethrows_Fdb_Error_Thrown_After_A_Read_Completes([Values(FdbError.NotCommitted, FdbError.OperationFailed)] FdbError code)
+		{
+			using var db = await OpenTestPartitionAsync();
+
+			int attempts = 0;
+			int callbacks = 0;
+
+			Assert.That(
+				async () => await db.ReadAsync(
+					async tr =>
+					{
+						++attempts;
+						tr.Context.OnSuccess((_) => { ++callbacks; throw new FdbException(code, "Simulated error after the read"); });
+						return await tr.GetReadVersionAsync();
+					},
+					this.Cancellation),
+				Throws.InstanceOf<FdbException>().With.Property(nameof(FdbException.Code)).EqualTo(code)
+			);
+
+			Assert.That(callbacks, Is.EqualTo(1), "The callback must run once");
+			Assert.That(attempts, Is.EqualTo(1), "The handler must not run again");
+		}
+
 		[Test]
 		public async Task Test_Retryable_GetVersionStamp_Pattern()
 		{
