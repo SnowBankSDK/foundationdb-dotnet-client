@@ -150,6 +150,17 @@ namespace FoundationDB.FdbLite
 
 		public void Start()
 		{
+			lock (this)
+			{
+				if (this.Db == null)
+				{ // a second start keeps the current database
+					StartCore();
+				}
+			}
+		}
+
+		private void StartCore()
+		{
 			var options = this.ProviderOptions;
 			var store = options.Store;
 			bool ownsStore;
@@ -157,7 +168,8 @@ namespace FoundationDB.FdbLite
 			{ // the store is shared with other providers and owned by its creator: stopping this provider must not dispose it
 				if (options.ApiVersion > store.ApiVersion)
 				{
-					throw new InvalidOperationException($"Cannot use the shared store because its API version ({store.ApiVersion}) is less than our expected version ({options.ApiVersion}).");
+					SetDatabase(null, null, new InvalidOperationException($"Cannot use the shared store because its API version ({store.ApiVersion}) is less than our expected version ({options.ApiVersion})."));
+					return;
 				}
 				ownsStore = false;
 			}

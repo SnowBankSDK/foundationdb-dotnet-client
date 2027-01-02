@@ -142,6 +142,17 @@ namespace FoundationDB.Testing
 
 		public void Start()
 		{
+			lock (this)
+			{
+				if (this.Db == null)
+				{ // a second start keeps the current database
+					StartCore();
+				}
+			}
+		}
+
+		private void StartCore()
+		{
 			// either we use a global store (shared by multiple components
 			var store = this.ProviderOptions.Store;
 			bool ownsStore;
@@ -150,7 +161,8 @@ namespace FoundationDB.Testing
 				//TODO: we still have to make sure that the API verison is compatible
 				if (this.ProviderOptions.ApiVersion > store.ApiVersion)
 				{
-					throw new InvalidOperationException($"Cannot use the global store because its API version ({store.ApiVersion}) is less than our expected version ({this.ProviderOptions.ApiVersion}).");
+					SetDatabase(null, null, new InvalidOperationException($"Cannot use the global store because its API version ({store.ApiVersion}) is less than our expected version ({this.ProviderOptions.ApiVersion})."));
+					return;
 				}
 				// the store is owned by the caller and shared across providers: stopping this provider must not dispose it
 				ownsStore = false;
@@ -175,6 +187,7 @@ namespace FoundationDB.Testing
 			}
 			catch (Exception e)
 			{
+				if (ownsStore) store.Dispose();
 				SetDatabase(null, null, e);
 			}
 		}

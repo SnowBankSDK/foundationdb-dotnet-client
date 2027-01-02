@@ -36,6 +36,20 @@ namespace FoundationDB.Testing.Tests
 	{
 
 		[Test]
+		public async Task Test_A_Second_Start_Keeps_The_Database()
+		{
+			var services = new ServiceCollection();
+			services.AddFakeDb(730);
+			using var sp = services.BuildServiceProvider();
+			var provider = (FakeDbProvider) sp.GetRequiredService<IFdbDatabaseProvider>();
+			var db = await provider.GetDatabase(this.Cancellation);
+			await db.WriteAsync(tr => tr.Set(Slice.FromString("hello"), Slice.FromString("world")), this.Cancellation);
+			provider.Start();
+			Assert.That(await provider.GetDatabase(this.Cancellation), Is.SameAs(db));
+			Assert.That(await db.ReadAsync(tr => tr.GetAsync(Slice.FromString("hello")), this.Cancellation), Is.EqualTo(Slice.FromString("world")));
+		}
+
+		[Test]
 		public async Task Test_AddFakeDb_With_No_Root_Opens_The_Cluster_Root()
 		{
 			// `services.AddFakeDb(730)` is the documented one-liner: the omitted root must mean the cluster root

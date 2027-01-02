@@ -127,6 +127,42 @@ namespace FoundationDB.Client.Tests
 		}
 
 		[Test]
+		public async Task Test_A_Second_Start_Keeps_The_Database([Values] bool onDisk)
+		{
+			var path = NewStorePath();
+			try
+			{
+				var services = new ServiceCollection();
+				if (onDisk) services.AddFdbLite(730, path); else services.AddFdbLite(730);
+				using var sp = services.BuildServiceProvider();
+				var provider = (FdbLiteProvider) sp.GetRequiredService<IFdbDatabaseProvider>();
+				var db = await provider.GetDatabase(this.Cancellation);
+				await db.WriteAsync(tr => tr.Set(Slice.FromString("hello"), Slice.FromString("world")), this.Cancellation);
+				provider.Start();
+				Assert.That(await provider.GetDatabase(this.Cancellation), Is.SameAs(db));
+				Assert.That(await ReadKeyAsync(db, "hello", this.Cancellation), Is.EqualTo(Slice.FromString("world")));
+			}
+			finally
+			{
+				DeleteQuietly(path);
+			}
+		}
+
+		[Test]
+		public async Task Test_A_Shared_Store_With_A_Lower_Api_Version_Fails_The_Task()
+		{
+			using var store = FdbLiteStore.CreateInMemory(FdbLiteGeometry.Default, apiVersion: 730);
+			var services = new ServiceCollection();
+			services.AddFdbLite(store, configure: c => c.ApiVersion = 740);
+			using var sp = services.BuildServiceProvider();
+			var provider = sp.GetRequiredService<IFdbDatabaseProvider>();
+			var task = provider.GetDatabase(this.Cancellation).AsTask();
+			Assert.That(async () => await task, Throws.InvalidOperationException);
+			Assert.That(provider.IsAvailable, Is.False);
+			await Task.CompletedTask;
+		}
+
+		[Test]
 		public async Task Test_Shared_Store_Outlives_Its_Providers()
 		{
 			// two "processes" over one store: each has its own container, both see the same data, and disposing one leaves the store alive
