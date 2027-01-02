@@ -489,6 +489,7 @@ namespace FdbShell
 				return;
 			}
 
+			bool all = false;
 			bool? empty = await db.ReadWriteAsync(async tr =>
 			{
 				var folder = await db.DirectoryLayer.TryOpenAsync(tr, path);
@@ -510,7 +511,8 @@ namespace FdbShell
 				}
 
 				KeyRange range;
-				if (extras[0] is "*")
+				all = extras[0] is "*";
+				if (all)
 				{ // clear all!
 					range = folder.ToRange().ToKeyRange();
 				}
@@ -536,7 +538,7 @@ namespace FdbShell
 
 				var any = await tr.GetRangeAsync(range, new FdbRangeOptions { Limit = 1 });
 				if (any.Count == 0) return true;
-				tr.ClearRange(folder);
+				tr.ClearRange(range);
 				return false;
 			}, ct);
 
@@ -544,11 +546,22 @@ namespace FdbShell
 
 			if (empty.Value)
 			{
-				terminal.StdOut($"Directory {path} was already empty.", ConsoleColor.Cyan);
+				if (all)
+				{
+					terminal.StdOut($"Directory {path} was already empty.", ConsoleColor.Cyan);
+				}
+				else
+				{
+					terminal.StdOut($"No key in this range of Directory {path}.", ConsoleColor.Cyan);
+				}
+			}
+			else if (all)
+			{
+				terminal.Success($"Cleared all content of Directory {path}.");
 			}
 			else
 			{
-				terminal.Success($"Cleared all content of Directory {path}.");
+				terminal.Success($"Cleared the keys of this range in Directory {path}.");
 			}
 		}
 
