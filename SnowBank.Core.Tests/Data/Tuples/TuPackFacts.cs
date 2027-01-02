@@ -3688,6 +3688,59 @@ namespace SnowBank.Data.Tuples.Tests
 
 		#endregion
 
+		#region Big integers of 256 bytes or more...
+
+		[Test]
+		public void Test_TuplePack_BigInteger_Of_255_Bytes_Is_The_Largest()
+		{
+			// largest positive value: 255 bytes FF
+			var max = (BigInteger.One << (255 * 8)) - 1;
+			var packed = TuPack.EncodeKey(max);
+			Assert.That(packed.Count, Is.EqualTo(2 + 255));
+			Assert.That(packed[0], Is.EqualTo(0x1D));
+			Assert.That(packed[1], Is.EqualTo(0xFF));
+			Assert.That(TuPack.DecodeKey<BigInteger>(packed), Is.EqualTo(max));
+			Assert.That(TuPack.Unpack(TuPack.EncodeKey(max, "x")).Count, Is.EqualTo(2));
+
+			// a negative value whose written form takes 255 bytes
+			var min = -(BigInteger.One << (254 * 8));
+			packed = TuPack.EncodeKey(min);
+			Assert.That(packed.Count, Is.EqualTo(2 + 255));
+			Assert.That(packed[0], Is.EqualTo(0x0B));
+			Assert.That(packed[1], Is.EqualTo(0x00));
+			Assert.That(TuPack.DecodeKey<BigInteger>(packed), Is.EqualTo(min));
+			Assert.That(TuPack.Unpack(TuPack.EncodeKey(min, "x")).Count, Is.EqualTo(2));
+
+			// one more byte does not fit in the length byte
+			var tooLarge = BigInteger.One << (255 * 8);
+			Assert.That(() => TuPack.EncodeKey(tooLarge), Throws.InstanceOf<ArgumentException>());
+			Assert.That(() => TuPack.EncodeKey(tooLarge, "x"), Throws.InstanceOf<ArgumentException>());
+			Assert.That(() => TuPack.Pack(STuple.Create(tooLarge)), Throws.InstanceOf<ArgumentException>());
+			Assert.That(() => TuPack.EncodeKey(-tooLarge), Throws.InstanceOf<ArgumentException>());
+			Assert.That(() => TuPack.EncodeKey(BigInteger.One << 5000), Throws.InstanceOf<ArgumentException>());
+
+			// span writer
+			Assert.That(
+				() =>
+				{
+					var writer = new TupleSpanWriter(new byte[1024], 0);
+					return TupleParser.TryWriteBigInteger(ref writer, in tooLarge);
+				},
+				Throws.InstanceOf<ArgumentException>()
+			);
+			Assert.That(
+				() =>
+				{
+					var negative = -tooLarge;
+					var writer = new TupleSpanWriter(new byte[1024], 0);
+					return TupleParser.TryWriteBigInteger(ref writer, in negative);
+				},
+				Throws.InstanceOf<ArgumentException>()
+			);
+		}
+
+		#endregion
+
 		#region Try methods and items that cannot be read as the requested type
 
 		private static void VerifyTryDecodeReturnsFalse<T>(Slice item, string label)

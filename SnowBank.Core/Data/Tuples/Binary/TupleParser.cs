@@ -1149,6 +1149,7 @@ namespace SnowBank.Data.Tuples.Binary
 				}
 #endif
 
+				if (written > 255) throw FailBigIntegerTooLarge();
 				buffer[0] = TupleTypes.PositiveBigInteger;
 				buffer[1] = (byte) written;
 
@@ -1187,11 +1188,19 @@ namespace SnowBank.Data.Tuples.Binary
 				}
 #endif
 
+				if (written > 255) throw FailBigIntegerTooLarge();
 				buffer[0] = TupleTypes.NegativeBigInteger;
 				buffer[1] = (byte) (written ^ 0xFF);
 
 				return writer.TryAdvance(2 + written);
 			}
+		}
+
+		[Pure, MethodImpl(MethodImplOptions.NoInlining)]
+		private static ArgumentException FailBigIntegerTooLarge()
+		{
+			// the length of a big integer is stored in one byte
+			return new ArgumentException("A big integer of more than 255 bytes cannot be stored in a tuple.", "value");
 		}
 
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1232,6 +1241,7 @@ namespace SnowBank.Data.Tuples.Binary
 				}
 #endif
 
+				if (written > 255) throw FailBigIntegerTooLarge();
 				buffer[0] = TupleTypes.PositiveBigInteger;
 				buffer[1] = (byte) written;
 
@@ -1265,6 +1275,7 @@ namespace SnowBank.Data.Tuples.Binary
 				}
 #endif
 
+				if (written > 255) throw FailBigIntegerTooLarge();
 				buffer[0] = TupleTypes.NegativeBigInteger;
 				buffer[1] = (byte) (written ^ 0xFF);
 

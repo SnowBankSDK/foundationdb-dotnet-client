@@ -183,9 +183,8 @@ namespace SnowBank.Data.Tuples.Binary
 
 			Contract.Debug.Assert(buffer[start] is TupleTypes.NegativeBigInteger);
 
-			int len = buffer[start + 1];
-			if (len == 0) goto too_small;
-			len ^= 0xFF;
+			// the length is stored as (length XOR FF), so 00 means 255 bytes
+			int len = buffer[start + 1] ^ 0xFF;
 
 			end = checked(start + 2 + len);
 			if (end > buffer.Length)
