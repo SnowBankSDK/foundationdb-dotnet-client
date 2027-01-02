@@ -531,12 +531,12 @@ namespace FoundationDB.Client
 				if (!string.IsNullOrWhiteSpace(connectionString))
 				{
 					if (Logging.On) Logging.Info(typeof(Fdb), nameof(OpenInternalAsync), $"Connecting to database using connection string '{connectionString}' and root '{root}' ...");
-					db = await CreateDatabaseFromConnectionStringInternalAsync(connectionString, directory, root, !hasPartition && readOnly, ct).ConfigureAwait(false);
+					db = await CreateDatabaseFromConnectionStringInternalAsync(connectionString, directory, root, readOnly, ct).ConfigureAwait(false);
 				}
 				else
 				{
 					if (Logging.On) Logging.Info(typeof(Fdb), nameof(OpenInternalAsync), $"Connecting to database using cluster file '{clusterFile ?? "<default>"}' and root '{root}' ...");
-					db = await CreateDatabaseInternalAsync(clusterFile, directory, root, !hasPartition && readOnly, ct).ConfigureAwait(false);
+					db = await CreateDatabaseInternalAsync(clusterFile, directory, root, readOnly, ct).ConfigureAwait(false);
 				}
 
 				// set the default options
@@ -548,7 +548,7 @@ namespace FoundationDB.Client
 				db.Options.WithTracing(options.DefaultTracing);
 
 				if (hasPartition)
-				{ // open the partition, and switch the root of the db
+				{ // open the root directory, which is created when it is missing, except for a read-only database
 					await Fdb.Directory.SwitchToNamedPartitionAsync(db, root.Path, ct).ConfigureAwait(false);
 				}
 

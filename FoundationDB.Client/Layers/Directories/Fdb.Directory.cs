@@ -35,7 +35,8 @@ namespace FoundationDB.Client
 		public static class Directory
 		{
 
-			/// <summary>Opens a named partition, and change the root subspace of the database to the corresponding prefix</summary>
+			/// <summary>Opens the root directory of a database, and creates it when it does not exist</summary>
+			/// <exception cref="InvalidOperationException">The database is read-only and the root directory does not exist.</exception>
 			internal static async Task SwitchToNamedPartitionAsync(FdbDatabase db, FdbPath root, CancellationToken ct)
 			{
 				Contract.Debug.Requires(db != null);
@@ -45,6 +46,17 @@ namespace FoundationDB.Client
 
 				if (root.Count != 0)
 				{
+					if (db.IsReadOnly)
+					{ // a read-only database only opens its root directory
+						var existing = await db.ReadAsync(tr => db.DirectoryLayer.TryOpenAsync(tr, root), ct).ConfigureAwait(false);
+						if (existing == null)
+						{
+							throw new InvalidOperationException($"The root directory '{root}' does not exist in the database, and a read-only database cannot create it.");
+						}
+						if (Logging.On) Logging.Info(typeof(Fdb.Directory), "OpenNamedPartitionAsync", $"Opened partition {existing.Path} at {existing.GetPrefixUnsafe()}");
+						return;
+					}
+
 					// create the root partition if it does not already exist
 					var descriptor = await db.ReadWriteAsync(tr => db.DirectoryLayer.CreateOrOpenAsync(tr, root), ct).ConfigureAwait(false);
 					if (Logging.On) Logging.Info(typeof(Fdb.Directory), "OpenNamedPartitionAsync", $"Opened partition {descriptor.Path} at {descriptor.GetPrefixUnsafe()}");

@@ -1988,9 +1988,29 @@ namespace FoundationDB.Testing
 
 		public IFdbTenantHandler OpenTenant(FdbTenantName name) => throw new NotImplementedException();
 
+		/// <summary>Opens the root directory of a database, and creates it when it does not exist</summary>
+		/// <exception cref="InvalidOperationException">The database is read-only and the root directory does not exist.</exception>
+		private static async Task OpenRootDirectoryAsync(FdbDatabase db, FdbPath root, CancellationToken ct)
+		{
+			if (!db.IsReadOnly)
+			{
+				await db.ReadWriteAsync(tr => db.DirectoryLayer.CreateOrOpenAsync(tr, root), ct).ConfigureAwait(false);
+				return;
+			}
+
+			// a read-only database only opens its root directory
+			var existing = await db.ReadAsync(tr => db.DirectoryLayer.TryOpenAsync(tr, root), ct).ConfigureAwait(false);
+			if (existing == null)
+			{
+				throw new InvalidOperationException($"The root directory '{root}' does not exist in the database, and a read-only database cannot create it.");
+			}
+		}
+
 		/// <summary>Opens a database on this store.</summary>
 		/// <param name="rootPath">Root path of the database, or <see langword="null"/> for the cluster root.</param>
-		/// <param name="readOnly">Whether the database is read-only.</param>
+		/// <param name="readOnly">Whether the database is read-only. A read-only database does not create its root directory.</param>
+		/// <exception cref="InvalidOperationException">If the database is read-only and its root directory does not exist.</exception>
+		/// <remarks>The root directory of a writable database is created when the database opens, as on a cluster. The root directory of a read-only database must already exist. The calling thread waits for this transaction.</remarks>
 		/// <param name="ownsStore">When <see langword="true"/> (the default, for a standalone store), disposing the returned database disposes this store. When <see langword="false"/>, the store is shared by several databases (a provider opened it from <see cref="FakeDbProviderOptions.Store"/>), and disposing one database must leave the store alive for the others; the store's owner disposes it.</param>
 		public FdbDatabase OpenDatabase(FdbPath? rootPath, bool readOnly, bool ownsStore = true)
 		{
@@ -2002,10 +2022,15 @@ namespace FoundationDB.Testing
 
 			var directory = FdbDirectoryLayer.Create(SubspaceLocation.Root);
 			var root = new FdbDirectorySubspaceLocation(rootPath ?? FdbPath.Root);
-			bool hasPartition = root.Path.Count != 0;
+
+			if (root.Path.Count != 0)
+			{ // open or create the root directory through a database that does not own the store, so that the store stays alive after an error
+				using var probe = FdbDatabase.Create(new NonOwningHandler(this), FdbDirectoryLayer.Create(SubspaceLocation.Root), root, readOnly, this.LifeTime.Token, this.Time);
+				OpenRootDirectoryAsync(probe, root.Path, this.LifeTime.Token).GetAwaiter().GetResult();
+			}
 
 			IFdbDatabaseHandler handler = ownsStore ? this : new NonOwningHandler(this);
-			return FdbDatabase.Create(handler, directory, root, !hasPartition && readOnly, this.LifeTime.Token, this.Time);
+			return FdbDatabase.Create(handler, directory, root, readOnly, this.LifeTime.Token, this.Time);
 		}
 
 		/// <summary>Handler that shares a <see cref="FakeDbStore"/> without owning it: its <see cref="Dispose"/> is a no-op, so one database's disposal leaves the shared store alive for the other databases. Every other member forwards to the store, so the shared store still fails all databases when its own owner disposes it (which cancels the shared lifetime), matching a real cluster where one database handle's disposal never severs another's connection.</summary>

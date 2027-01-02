@@ -566,6 +566,85 @@ namespace FoundationDB.Client.Tests
 			}
 		}
 
+		[Test]
+		public async Task Test_Open_ReadOnly_Database_With_A_Root_Path()
+		{
+			var path = GetTestPartitionPath(nameof(Test_Open_ReadOnly_Database_With_A_Root_Path));
+			var missing = path.GetParent()["missing"];
+			var key = Slice.FromStringUtf8("hello");
+			var value = Slice.FromStringUtf8("world");
+
+			// a writable database creates the root directory and one key
+			using (var db = await OpenTestPartitionAsync())
+			{
+				Assert.That(db.IsReadOnly, Is.False);
+				Assert.That(db.Root.Path, Is.EqualTo(path));
+				await db.WriteAsync(async tr =>
+				{
+					var subspace = await db.Root.Resolve(tr);
+					tr.Set(subspace.Key(key), value);
+					await db.DirectoryLayer.TryRemoveAsync(tr, missing);
+				}, this.Cancellation);
+			}
+
+			var options = new FdbConnectionOptions
+			{
+				ConnectionString = GetLocalServer().ConnectionString,
+				Root = path,
+				DefaultTimeout = TimeSpan.FromSeconds(15),
+				ReadOnly = true,
+			};
+
+			using (var db = await Fdb.OpenAsync(options, this.Cancellation))
+			{
+				Assert.That(db.IsReadOnly, Is.True);
+				Assert.That(db.Root.Path, Is.EqualTo(path));
+
+				// reads go through
+				var actual = await db.ReadAsync(async tr =>
+				{
+					var subspace = await db.Root.Resolve(tr);
+					return await tr.GetAsync(subspace.Key(key));
+				}, this.Cancellation);
+				Assert.That(actual, Is.EqualTo(value));
+
+				// the retry loops throw before the handler runs
+				bool called = false;
+				Assert.That(async () => await db.WriteAsync(tr => { called = true; }, this.Cancellation), Throws.InvalidOperationException);
+				Assert.That(async () => await db.ReadWriteAsync(tr => { called = true; return Task.FromResult(123); }, this.Cancellation), Throws.InvalidOperationException);
+				Assert.That(called, Is.False);
+
+				// a transaction is read-only even when the caller asks for a writable one
+				using (var tr = db.BeginTransaction(this.Cancellation))
+				{
+					Assert.That(tr.IsReadOnly, Is.True);
+					var subspace = await db.Root.Resolve(tr);
+					Assert.That(() => tr.Set(subspace.Key(key), Slice.FromStringUtf8("changed")), Throws.InvalidOperationException);
+					Assert.That(() => tr.ClearRange(subspace.ToRange()), Throws.InvalidOperationException);
+				}
+			}
+
+			// a read-only database does not create a missing root directory
+			options.Root = missing;
+			Assert.That(
+				async () => await Fdb.OpenAsync(options, this.Cancellation),
+				Throws.InvalidOperationException.With.Message.Contains("missing")
+			);
+
+			using (var db = await OpenTestPartitionAsync())
+			{
+				var actual = await db.ReadAsync(async tr =>
+				{
+					var subspace = await db.Root.Resolve(tr);
+					return await tr.GetAsync(subspace.Key(key));
+				}, this.Cancellation);
+				Assert.That(actual, Is.EqualTo(value), "The key is unchanged");
+
+				var folder = await db.ReadAsync(tr => db.DirectoryLayer.TryOpenAsync(tr, missing), this.Cancellation);
+				Assert.That(folder, Is.Null, "The missing root directory was not created");
+			}
+		}
+
 	}
 
 }
