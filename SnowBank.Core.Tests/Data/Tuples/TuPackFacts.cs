@@ -3741,6 +3741,49 @@ namespace SnowBank.Data.Tuples.Tests
 
 		#endregion
 
+		#region Null boolean in an embedded tuple...
+
+		[Test]
+		public void Test_TuplePack_TryPackTo_Null_Boolean_In_Embedded_Tuple()
+		{
+			{ // ((null,), 7)
+				var expected = TuPack.EncodeKey(STuple.Create((bool?) null), 7);
+				Assert.That(expected.ToHexString(' '), Is.EqualTo("05 00 FF 00 15 07"));
+
+				var buffer = new byte[32];
+				Assert.That(TuPack.TryPackTo(buffer, out int written, STuple.Create(STuple.Create((bool?) null), 7)), Is.True);
+				Assert.That(buffer.AsSlice(0, written).ToHexString(' '), Is.EqualTo("05 00 FF 00 15 07"));
+
+				var unpacked = TuPack.Unpack(buffer.AsSlice(0, written));
+				Assert.That(unpacked.Count, Is.EqualTo(2));
+				Assert.That(unpacked.Get<IVarTuple>(0)!.Count, Is.EqualTo(1));
+				Assert.That(unpacked.Get<IVarTuple>(0)!.Get<bool?>(0), Is.Null);
+				Assert.That(unpacked.Get<int>(1), Is.EqualTo(7));
+			}
+			{ // ((true, null, false), "x")
+				var expected = TuPack.EncodeKey(STuple.Create<bool?, bool?, bool?>(true, null, false), "x");
+				Assert.That(expected.ToHexString(' '), Is.EqualTo("05 27 00 FF 26 00 02 78 00"));
+
+				var buffer = new byte[32];
+				Assert.That(TuPack.TryPackTo(buffer, out int written, STuple.Create(STuple.Create<bool?, bool?, bool?>(true, null, false), "x")), Is.True);
+				Assert.That(buffer.AsSlice(0, written).ToHexString(' '), Is.EqualTo("05 27 00 FF 26 00 02 78 00"));
+			}
+			{ // top level: a null boolean stays one byte
+				var buffer = new byte[32];
+				Assert.That(TuPack.TryPackTo(buffer, out int written, STuple.Create<bool?, int>(null, 7)), Is.True);
+				Assert.That(buffer.AsSlice(0, written).ToHexString(' '), Is.EqualTo("00 15 07"));
+			}
+			{ // direct call of the span writer
+				var buffer = new byte[4];
+				var writer = new TupleSpanWriter(buffer, 1);
+				bool? value = null;
+				Assert.That(TupleParser.TryWriteBool(ref writer, in value), Is.True);
+				Assert.That(buffer.AsSlice(0, writer.BytesWritten).ToHexString(' '), Is.EqualTo("00 FF"));
+			}
+		}
+
+		#endregion
+
 		#region Try methods and items that cannot be read as the requested type
 
 		private static void VerifyTryDecodeReturnsFalse<T>(Slice item, string label)

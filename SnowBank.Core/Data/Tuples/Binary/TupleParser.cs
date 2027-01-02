@@ -279,10 +279,10 @@ namespace SnowBank.Data.Tuples.Binary
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		public static bool TryWriteBool(ref TupleSpanWriter writer, in bool? value)
 		{
-			// null  => 00
+			// null  => 00 (or 00 FF inside an embedded tuple)
 			// false => 26
 			// true  => 27
-			return writer.TryWriteLiteral(value is null ? TupleTypes.Nil : value.Value ? TupleTypes.True : TupleTypes.False);
+			return value is null ? writer.TryWriteNil() : writer.TryWriteLiteral(value.Value ? TupleTypes.True : TupleTypes.False);
 		}
 
 		public static void WriteBool(this TupleWriter writer, bool? value)
