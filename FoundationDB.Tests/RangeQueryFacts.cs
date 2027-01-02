@@ -1262,6 +1262,90 @@ namespace FoundationDB.Client.Tests
 		}
 
 		[Test]
+		public async Task Test_Can_Get_Range_First_Single_And_Last_With_Predicate()
+		{
+			using (var db = await OpenTestPartitionAsync())
+			{
+				var location = db.Root;
+				await CleanLocation(db, location);
+
+				// values 10, 20, 30, 40 and 50
+				await db.WriteAsync(async (tr) =>
+				{
+					var folder = await location.Resolve(tr);
+					for (int i = 1; i <= 5; i++)
+					{
+						tr.Set(folder.Key(i), Slice.FromInt32(i * 10));
+					}
+				}, this.Cancellation);
+
+				using (var tr = db.BeginReadOnlyTransaction(this.Cancellation))
+				{
+					var folder = await location.Resolve(tr);
+					var query = tr.GetRange(folder.ToRange()).Select(kv => kv.Value.ToInt32());
+
+					static Func<int, CancellationToken, Task<bool>> Async(Func<int, bool> predicate) => (x, _) => Task.FromResult(predicate(x));
+
+					// one match in the middle
+					Assert.That(await query.FirstOrDefaultAsync(x => x == 30), Is.EqualTo(30));
+					Assert.That(await query.FirstOrDefaultAsync(Async(x => x == 30)), Is.EqualTo(30));
+					Assert.That(await query.FirstOrDefaultAsync(x => x == 30, -1), Is.EqualTo(30));
+					Assert.That(await query.FirstOrDefaultAsync(Async(x => x == 30), -1), Is.EqualTo(30));
+					Assert.That(await query.FirstAsync(x => x == 30), Is.EqualTo(30));
+					Assert.That(await query.FirstAsync(Async(x => x == 30)), Is.EqualTo(30));
+					Assert.That(await query.LastOrDefaultAsync(x => x == 30), Is.EqualTo(30));
+					Assert.That(await query.LastOrDefaultAsync(Async(x => x == 30)), Is.EqualTo(30));
+					Assert.That(await query.LastOrDefaultAsync(x => x == 30, -1), Is.EqualTo(30));
+					Assert.That(await query.LastOrDefaultAsync(Async(x => x == 30), -1), Is.EqualTo(30));
+					Assert.That(await query.LastAsync(x => x == 30), Is.EqualTo(30));
+					Assert.That(await query.LastAsync(Async(x => x == 30)), Is.EqualTo(30));
+					Assert.That(await query.SingleOrDefaultAsync(x => x == 30), Is.EqualTo(30));
+					Assert.That(await query.SingleOrDefaultAsync(Async(x => x == 30)), Is.EqualTo(30));
+					Assert.That(await query.SingleOrDefaultAsync(x => x == 30, -1), Is.EqualTo(30));
+					Assert.That(await query.SingleOrDefaultAsync(Async(x => x == 30), -1), Is.EqualTo(30));
+					Assert.That(await query.SingleAsync(x => x == 30), Is.EqualTo(30));
+					Assert.That(await query.SingleAsync(Async(x => x == 30)), Is.EqualTo(30));
+
+					// several matches: First returns the lowest key, Last returns the highest key
+					Assert.That(await query.FirstOrDefaultAsync(x => x >= 20 && x <= 40), Is.EqualTo(20));
+					Assert.That(await query.FirstOrDefaultAsync(Async(x => x >= 20 && x <= 40)), Is.EqualTo(20));
+					Assert.That(await query.FirstAsync(x => x >= 20 && x <= 40), Is.EqualTo(20));
+					Assert.That(await query.FirstAsync(Async(x => x >= 20 && x <= 40)), Is.EqualTo(20));
+					Assert.That(await query.LastOrDefaultAsync(x => x >= 20 && x <= 40), Is.EqualTo(40));
+					Assert.That(await query.LastOrDefaultAsync(Async(x => x >= 20 && x <= 40)), Is.EqualTo(40));
+					Assert.That(await query.LastAsync(x => x >= 20 && x <= 40), Is.EqualTo(40));
+					Assert.That(await query.LastAsync(Async(x => x >= 20 && x <= 40)), Is.EqualTo(40));
+					Assert.That(async () => await query.SingleOrDefaultAsync(x => x >= 20 && x <= 40), Throws.InstanceOf<InvalidOperationException>());
+					Assert.That(async () => await query.SingleOrDefaultAsync(Async(x => x >= 20 && x <= 40)), Throws.InstanceOf<InvalidOperationException>());
+					Assert.That(async () => await query.SingleOrDefaultAsync(x => x >= 20 && x <= 40, -1), Throws.InstanceOf<InvalidOperationException>());
+					Assert.That(async () => await query.SingleOrDefaultAsync(Async(x => x >= 20 && x <= 40), -1), Throws.InstanceOf<InvalidOperationException>());
+					Assert.That(async () => await query.SingleAsync(x => x >= 20 && x <= 40), Throws.InstanceOf<InvalidOperationException>());
+					Assert.That(async () => await query.SingleAsync(Async(x => x >= 20 && x <= 40)), Throws.InstanceOf<InvalidOperationException>());
+
+					// no match
+					Assert.That(await query.FirstOrDefaultAsync(x => x > 100), Is.EqualTo(0));
+					Assert.That(await query.FirstOrDefaultAsync(Async(x => x > 100)), Is.EqualTo(0));
+					Assert.That(await query.FirstOrDefaultAsync(x => x > 100, -1), Is.EqualTo(-1));
+					Assert.That(await query.FirstOrDefaultAsync(Async(x => x > 100), -1), Is.EqualTo(-1));
+					Assert.That(async () => await query.FirstAsync(x => x > 100), Throws.InstanceOf<InvalidOperationException>());
+					Assert.That(async () => await query.FirstAsync(Async(x => x > 100)), Throws.InstanceOf<InvalidOperationException>());
+					Assert.That(await query.LastOrDefaultAsync(x => x > 100), Is.EqualTo(0));
+					Assert.That(await query.LastOrDefaultAsync(Async(x => x > 100)), Is.EqualTo(0));
+					Assert.That(await query.LastOrDefaultAsync(x => x > 100, -1), Is.EqualTo(-1));
+					Assert.That(await query.LastOrDefaultAsync(Async(x => x > 100), -1), Is.EqualTo(-1));
+					Assert.That(async () => await query.LastAsync(x => x > 100), Throws.InstanceOf<InvalidOperationException>());
+					Assert.That(async () => await query.LastAsync(Async(x => x > 100)), Throws.InstanceOf<InvalidOperationException>());
+					Assert.That(await query.SingleOrDefaultAsync(x => x > 100), Is.EqualTo(0));
+					Assert.That(await query.SingleOrDefaultAsync(Async(x => x > 100)), Is.EqualTo(0));
+					Assert.That(await query.SingleOrDefaultAsync(x => x > 100, -1), Is.EqualTo(-1));
+					Assert.That(await query.SingleOrDefaultAsync(Async(x => x > 100), -1), Is.EqualTo(-1));
+					Assert.That(async () => await query.SingleAsync(x => x > 100), Throws.InstanceOf<InvalidOperationException>());
+					Assert.That(async () => await query.SingleAsync(Async(x => x > 100)), Throws.InstanceOf<InvalidOperationException>());
+				}
+			}
+		}
+
+		[Test]
 		public async Task Test_Can_MergeSort()
 		{
 			const int K = 3;

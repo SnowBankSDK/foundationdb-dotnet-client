@@ -585,7 +585,7 @@ namespace FoundationDB.Client
 			{
 				foreach (var item in iterator.Current.Span)
 				{
-					if (!predicate(item))
+					if (predicate(item))
 					{
 						return item;
 					}
@@ -605,7 +605,7 @@ namespace FoundationDB.Client
 				var batch = iterator.Current;
 				for (int i = 0; i < batch.Length; i++)
 				{
-					if (!(await predicate(batch.Span[i], ct).ConfigureAwait(false)))
+					if (await predicate(batch.Span[i], ct).ConfigureAwait(false))
 					{
 						return batch.Span[i];
 					}
@@ -636,7 +636,7 @@ namespace FoundationDB.Client
 			{
 				foreach (var item in iterator.Current.Span)
 				{
-					if (!predicate(item))
+					if (predicate(item))
 					{
 						return item;
 					}
@@ -657,7 +657,7 @@ namespace FoundationDB.Client
 				var batch = iterator.Current;
 				for (int i = 0; i < batch.Length; i++)
 				{
-					if (!(await predicate(batch.Span[i], ct).ConfigureAwait(false)))
+					if (await predicate(batch.Span[i], ct).ConfigureAwait(false))
 					{
 						return batch.Span[i];
 					}
@@ -742,7 +742,7 @@ namespace FoundationDB.Client
 			{
 				foreach (var item in iterator.Current.Span)
 				{
-					if (!predicate(item))
+					if (predicate(item))
 					{
 						if (found) throw ErrorRangeHasMoreThanOneMatch();
 						result = item;
@@ -768,7 +768,7 @@ namespace FoundationDB.Client
 				var batch = iterator.Current;
 				for (int i = 0; i < batch.Length; i++)
 				{
-					if (!(await predicate(batch.Span[i], ct).ConfigureAwait(false)))
+					if (await predicate(batch.Span[i], ct).ConfigureAwait(false))
 					{
 						if (found) throw ErrorRangeHasMoreThanOneMatch();
 						result = batch.Span[i];
@@ -804,7 +804,7 @@ namespace FoundationDB.Client
 			{
 				foreach (var item in iterator.Current.Span)
 				{
-					if (!predicate(item))
+					if (predicate(item))
 					{
 						if (found) throw ErrorRangeHasMoreThanOneMatch();
 						result = item;
@@ -830,7 +830,7 @@ namespace FoundationDB.Client
 				var batch = iterator.Current;
 				for (int i = 0; i < batch.Length; i++)
 				{
-					if (!(await predicate(batch.Span[i], ct).ConfigureAwait(false)))
+					if (await predicate(batch.Span[i], ct).ConfigureAwait(false))
 					{
 						if (found) throw ErrorRangeHasMoreThanOneMatch();
 						result = batch.Span[i];
