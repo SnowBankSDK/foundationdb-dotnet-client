@@ -3522,6 +3522,253 @@ namespace SnowBank.Data.Tuples.Tests
 
 		#endregion
 
+		#region Integers outside the range of Int64...
+
+		[Test]
+		public void Test_TuplePack_Deserialize_UInt64_Above_Int64_MaxValue()
+		{
+			foreach (ulong value in (ulong[]) [ (ulong) long.MaxValue, 1UL << 63, (1UL << 63) + 1, ulong.MaxValue - 1, ulong.MaxValue ])
+			{
+				var packed = TuPack.EncodeKey(value);
+				string text = value.ToString(CultureInfo.InvariantCulture);
+				Log($"{text}: {packed:X}");
+				bool fits = value <= long.MaxValue;
+
+				// typed
+				Assert.That(TuPack.DecodeKey<ulong>(packed), Is.EqualTo(value), text);
+				Assert.That(TuPack.DecodeKey<ulong?>(packed), Is.EqualTo(value), text);
+				Assert.That(TuPack.TryDecodeKey<ulong>(packed, out var decoded), Is.True, text);
+				Assert.That(decoded, Is.EqualTo(value), text);
+				Assert.That(TuPack.DecodeKey<BigInteger>(packed), Is.EqualTo(new BigInteger(value)), text);
+				Assert.That(TuPack.DecodeKey<double>(packed), Is.EqualTo((double) value), text);
+				Assert.That(TuPack.DecodeKey<float>(packed), Is.EqualTo((float) value), text);
+				Assert.That(TuPack.DecodeKey<string>(packed), Is.EqualTo(text), text);
+#if NET8_0_OR_GREATER
+				Assert.That(TuPack.DecodeKey<UInt128>(packed), Is.EqualTo((UInt128) value), text);
+				Assert.That(TuPack.DecodeKey<Int128>(packed), Is.EqualTo((Int128) value), text);
+#endif
+				if (fits)
+				{
+					Assert.That(TuPack.DecodeKey<long>(packed), Is.EqualTo((long) value), text);
+				}
+				else
+				{
+					Assert.That(() => TuPack.DecodeKey<long>(packed), Throws.InstanceOf<OverflowException>(), text);
+					Assert.That(() => TuPack.DecodeKey<int>(packed), Throws.InstanceOf<OverflowException>(), text);
+				}
+
+				// boxed
+				var tuple = TuPack.Unpack(packed);
+				if (fits)
+				{
+					Assert.That(tuple[0], Is.InstanceOf<long>().And.EqualTo((long) value), text);
+				}
+				else
+				{
+					Assert.That(tuple[0], Is.InstanceOf<ulong>().And.EqualTo(value), text);
+				}
+				Assert.That(tuple.Get<ulong>(0), Is.EqualTo(value), text);
+				Assert.That(tuple.ToString(), Is.EqualTo("(" + text + ",)"), text);
+				Assert.That(TuPack.Pack(STuple.Create(tuple[0])), Is.EqualTo(packed), text);
+			}
+		}
+
+		[Test]
+		public void Test_TuplePack_Deserialize_Negative_Integers_Below_Int64_MinValue()
+		{
+			static BigInteger Pow2(int n) => BigInteger.One << n;
+
+			var cases = new (string Hex, BigInteger Expected, string Label)[]
+			{
+				("0C 7F FF FF FF FF FF FF FF", -Pow2(63), "Int64.MinValue"),
+				("0C 7F FF FF FF FF FF FF FE", -Pow2(63) - 1, "-2^63 - 1, 8-byte form"),
+				("0C 00 00 00 00 00 00 00 01", -Pow2(64) + 2, "-2^64 + 2, 8-byte form"),
+				("0C 00 00 00 00 00 00 00 00", -Pow2(64) + 1, "-2^64 + 1, 8-byte form"),
+				("0B F7 00 00 00 00 00 00 00 00", -Pow2(64) + 1, "-2^64 + 1, long form"),
+				("0B F7 7F FF FF FF FF FF FF FE", -Pow2(63) - 1, "-2^63 - 1, long form of Int128"),
+				("0B F6 FF 7F FF FF FF FF FF FF FE", -Pow2(63) - 1, "-2^63 - 1, long form of BigInteger"),
+				("0B F6 FE FF FF FF FF FF FF FF FF", -Pow2(64), "-2^64"),
+				("0B F6 7F FF FF FF FF FF FF FF FF", -Pow2(71), "-2^71, minimal form"),
+				("0B F5 FF 7F FF FF FF FF FF FF FF FF", -Pow2(71), "-2^71, long form of BigInteger"),
+				("0B EF 7F FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF", -Pow2(127), "Int128.MinValue, minimal form"),
+				("0B EE FF 7F FF FF FF FF FF FF FF FF FF FF FF FF FF FF FE", -Pow2(127) - 1, "-2^127 - 1, below Int128.MinValue"),
+			};
+
+			foreach (var (hex, expected, label) in cases)
+			{
+				var packed = Slice.FromHexString(hex.Replace(" ", ""));
+				string text = expected.ToString(CultureInfo.InvariantCulture);
+				Log($"{label}: {packed:X} => {text}");
+				bool fitsInt64 = expected >= long.MinValue;
+
+				Assert.That(TuPack.DecodeKey<BigInteger>(packed), Is.EqualTo(expected), label);
+				Assert.That(TuPack.DecodeKey<BigInteger?>(packed), Is.EqualTo(expected), label);
+
+				var tuple = TuPack.Unpack(packed);
+				if (fitsInt64)
+				{
+					Assert.That(tuple[0], Is.InstanceOf<long>().And.EqualTo((long) expected), label);
+					Assert.That(TuPack.DecodeKey<long>(packed), Is.EqualTo((long) expected), label);
+				}
+				else
+				{
+					Assert.That(tuple[0], Is.InstanceOf<BigInteger>(), label);
+					Assert.That((BigInteger) tuple[0]!, Is.EqualTo(expected), label);
+				}
+				Assert.That(tuple.Get<BigInteger>(0), Is.EqualTo(expected), label);
+				Assert.That(tuple.ToString(), Is.EqualTo("(" + text + ",)"), label);
+
+				if (packed[0] == 0x0C)
+				{ // 8-byte form
+					//note: the conversion of a BigInteger to a double truncates on the older runtimes, so the expected value goes through a 64-bit integer
+					double expectedDouble = fitsInt64 ? (double) (long) expected : -(double) (ulong) BigInteger.Negate(expected);
+					Assert.That(TuPack.DecodeKey<double>(packed), Is.EqualTo(expectedDouble), label);
+					Assert.That(TuPack.DecodeKey<string>(packed), Is.EqualTo(text), label);
+					if (!fitsInt64)
+					{
+						Assert.That(() => TuPack.DecodeKey<long>(packed), Throws.InstanceOf<OverflowException>(), label);
+						Assert.That(TuPack.TryDecodeKey<BigInteger>(packed, out var big), Is.True, label);
+						Assert.That(big, Is.EqualTo(expected), label);
+					}
+					Assert.That(() => TuPack.DecodeKey<ulong>(packed), Throws.InstanceOf<OverflowException>(), label);
+				}
+
+#if NET8_0_OR_GREATER
+				if (expected >= (BigInteger) Int128.MinValue)
+				{
+					Assert.That(TuPack.DecodeKey<Int128>(packed), Is.EqualTo((Int128) expected), label);
+				}
+				else
+				{
+					Assert.That(() => TuPack.DecodeKey<Int128>(packed), Throws.InstanceOf<OverflowException>().Or.InstanceOf<FormatException>(), label);
+				}
+#endif
+			}
+		}
+
+#if NET8_0_OR_GREATER
+
+		[Test]
+		public void Test_TuplePack_Negative_Int128_And_BigInteger_Read_Each_Other()
+		{
+			Int128[] values =
+			[
+				long.MinValue,
+				(Int128) long.MinValue - 1,
+				-(Int128) ulong.MaxValue + 1,
+				-(Int128) ulong.MaxValue,
+				-(Int128) ulong.MaxValue - 1,
+				-(Int128.One << 71),
+				-(Int128.One << 100) - 12345,
+				Int128.MinValue + 1,
+				Int128.MinValue,
+			];
+
+			foreach (var value in values)
+			{
+				string text = value.ToString(CultureInfo.InvariantCulture);
+				var fromInt128 = TuPack.EncodeKey(value);
+				var fromBigInteger = TuPack.EncodeKey((BigInteger) value);
+				Log($"{text}: Int128 {fromInt128:X}, BigInteger {fromBigInteger:X}");
+
+				Assert.That(TuPack.DecodeKey<Int128>(fromInt128), Is.EqualTo(value), text);
+				Assert.That(TuPack.DecodeKey<BigInteger>(fromInt128), Is.EqualTo((BigInteger) value), text);
+				Assert.That(TuPack.DecodeKey<Int128>(fromBigInteger), Is.EqualTo(value), text);
+				Assert.That(TuPack.DecodeKey<BigInteger>(fromBigInteger), Is.EqualTo((BigInteger) value), text);
+			}
+
+			// the bytes written for these values stay as they are
+			Assert.That(TuPack.EncodeKey((Int128) long.MinValue - 1).ToHexString(' '), Is.EqualTo("0B F7 7F FF FF FF FF FF FF FE"));
+			Assert.That(TuPack.EncodeKey((BigInteger) long.MinValue - 1).ToHexString(' '), Is.EqualTo("0B F6 FF 7F FF FF FF FF FF FF FE"));
+			Assert.That(TuPack.EncodeKey(-(BigInteger.One << 71)).ToHexString(' '), Is.EqualTo("0B F5 FF 7F FF FF FF FF FF FF FF FF"));
+			Assert.That(TuPack.EncodeKey(-(Int128.One << 71)).ToHexString(' '), Is.EqualTo("0B F6 7F FF FF FF FF FF FF FF FF"));
+		}
+
+#endif
+
+		#endregion
+
+		#region Try methods and items that cannot be read as the requested type
+
+		private static void VerifyTryDecodeReturnsFalse<T>(Slice item, string label)
+		{
+			label = $"{typeof(T).Name}, {label}, {item:X}";
+
+			Assert.That(TuPack.TryDecodeKey<T>(item, out var value), Is.False, "TryDecodeKey, " + label);
+			Assert.That(value, Is.EqualTo(default(T)), label);
+			Assert.That(TuPack.TryDecodeKey<T>(item.Span, out _), Is.False, "TryDecodeKey(span), " + label);
+
+			var hello = TuPack.EncodeKey("hello");
+			var world = TuPack.EncodeKey("world");
+
+			Assert.That(TuPack.TryDecodeKeyAt<T>(hello + item, 1, out _), Is.False, "TryDecodeKeyAt, " + label);
+
+			Assert.That(TuPack.TryDecodeFirst<T>(item + hello, out value), Is.False, "TryDecodeFirst, " + label);
+			Assert.That(value, Is.EqualTo(default(T)), label);
+			Assert.That(TuPack.TryDecodeFirst<T, string>(item + hello + world, out _, out string? s), Is.False, "TryDecodeFirst 1/2, " + label);
+			Assert.That(s, Is.Null, label);
+			Assert.That(TuPack.TryDecodeFirst<string, T>(hello + item + world, out s, out _), Is.False, "TryDecodeFirst 2/2, " + label);
+			Assert.That(s, Is.Null, label);
+			Assert.That(TuPack.TryDecodeFirst<string, string, T>(hello + world + item, out _, out _, out _), Is.False, "TryDecodeFirst 3/3, " + label);
+			Assert.That(TuPack.TryDecodeFirst<string, string, string, T>(hello + world + hello + item, out _, out _, out _, out _), Is.False, "TryDecodeFirst 4/4, " + label);
+
+			Assert.That(TuPack.TryDecodeLast<T>(hello + item, out value), Is.False, "TryDecodeLast, " + label);
+			Assert.That(value, Is.EqualTo(default(T)), label);
+			Assert.That(TuPack.TryDecodeLast<T, string>(world + item + hello, out _, out s), Is.False, "TryDecodeLast 1/2, " + label);
+			Assert.That(s, Is.Null, label);
+			Assert.That(TuPack.TryDecodeLast<string, T>(world + hello + item, out s, out _), Is.False, "TryDecodeLast 2/2, " + label);
+			Assert.That(s, Is.Null, label);
+			Assert.That(TuPack.TryDecodeLast<T, string, string>(item + hello + world, out _, out _, out _), Is.False, "TryDecodeLast 1/3, " + label);
+			Assert.That(TuPack.TryDecodeLast<T, string, string, string>(item + hello + world + hello, out _, out _, out _, out _), Is.False, "TryDecodeLast 1/4, " + label);
+		}
+
+		[Test]
+		public void Test_TuplePack_TryDecode_Returns_False_For_An_Item_Outside_The_Range_Of_The_Type()
+		{
+			// integers outside the range of the requested type
+			VerifyTryDecodeReturnsFalse<long>(Slice.FromHexString("1C8000000000000000"), "2^63");
+			VerifyTryDecodeReturnsFalse<long>(Slice.FromHexString("1CFFFFFFFFFFFFFFFF"), "2^64 - 1");
+			VerifyTryDecodeReturnsFalse<long>(Slice.FromHexString("0C7FFFFFFFFFFFFFFE"), "-(2^63) - 1");
+			VerifyTryDecodeReturnsFalse<long>(Slice.FromHexString("0C0000000000000000"), "-(2^64) + 1");
+			VerifyTryDecodeReturnsFalse<long?>(Slice.FromHexString("1C8000000000000000"), "2^63");
+			VerifyTryDecodeReturnsFalse<int>(Slice.FromHexString("1880000000"), "2^31");
+			VerifyTryDecodeReturnsFalse<int>(Slice.FromHexString("107FFFFFFE"), "-(2^31) - 1");
+			VerifyTryDecodeReturnsFalse<short>(Slice.FromHexString("168000"), "2^15");
+			VerifyTryDecodeReturnsFalse<byte>(Slice.FromHexString("160100"), "256");
+			VerifyTryDecodeReturnsFalse<uint>(Slice.FromHexString("190100000000"), "2^32");
+			VerifyTryDecodeReturnsFalse<uint>(Slice.FromHexString("13FE"), "-1");
+			VerifyTryDecodeReturnsFalse<ulong>(Slice.FromHexString("13FE"), "-1");
+			VerifyTryDecodeReturnsFalse<ulong>(Slice.FromHexString("0C7FFFFFFFFFFFFFFE"), "-(2^63) - 1");
+
+			// a negative big integer without any byte
+			VerifyTryDecodeReturnsFalse<BigInteger>(Slice.FromHexString("0BFF"), "no byte");
+
+			// an item of another kind
+			VerifyTryDecodeReturnsFalse<int>(TuPack.EncodeKey("not a number"), "text");
+			VerifyTryDecodeReturnsFalse<Guid>(TuPack.EncodeKey(123), "integer");
+			VerifyTryDecodeReturnsFalse<long>(Slice.FromHexString("42"), "user type");
+			VerifyTryDecodeReturnsFalse<string>(Slice.FromHexString("4F"), "user type");
+
+			// the same items are read by the type that holds them
+			Assert.That(TuPack.TryDecodeKey<ulong>(Slice.FromHexString("1C8000000000000000"), out ulong ul), Is.True);
+			Assert.That(ul, Is.EqualTo(1UL << 63));
+			Assert.That(TuPack.TryDecodeKey<BigInteger>(Slice.FromHexString("0C7FFFFFFFFFFFFFFE"), out var big), Is.True);
+			Assert.That(big, Is.EqualTo(-BigInteger.Pow(2, 63) - 1));
+			Assert.That(TuPack.TryDecodeKey<long>(Slice.FromHexString("1C7FFFFFFFFFFFFFFF"), out long l), Is.True);
+			Assert.That(l, Is.EqualTo(long.MaxValue));
+			Assert.That(TuPack.TryDecodeFirst<string, long>(TuPack.EncodeKey("hello", long.MinValue, 1), out var s, out l), Is.True);
+			Assert.That(s, Is.EqualTo("hello"));
+			Assert.That(l, Is.EqualTo(long.MinValue));
+			Assert.That(TuPack.TryDecodeLast<long, string>(TuPack.EncodeKey(1, long.MinValue, "hello"), out l, out s), Is.True);
+			Assert.That(s, Is.EqualTo("hello"));
+			Assert.That(l, Is.EqualTo(long.MinValue));
+
+			// the methods that throw keep their exception
+			Assert.That(() => TuPack.DecodeKey<long>(Slice.FromHexString("1C8000000000000000")), Throws.InstanceOf<OverflowException>());
+		}
+
+		#endregion
+
 	}
 
 }

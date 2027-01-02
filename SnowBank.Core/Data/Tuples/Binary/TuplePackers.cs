@@ -1460,7 +1460,10 @@ namespace SnowBank.Data.Tuples.Binary
 			{
 				if (type >= TupleTypes.IntNeg8)
 				{
-					long l = TupleParser.ParseInt64(type, slice);
+					if (!TupleParser.TryParseInt64(type, slice, out long l))
+					{
+						return DeserializeBoxedWideInteger(type, slice);
+					}
 					return l switch
 					{
 						0 => ZeroSingleton,
@@ -1516,6 +1519,40 @@ namespace SnowBank.Data.Tuples.Binary
 			throw new FormatException($"Cannot convert tuple segment with unknown type code 0x{type:X}");
 		}
 
+		/// <summary>Deserializes an 8-byte integer that is outside the range of <see cref="long"/></summary>
+		/// <returns>Boxed <see cref="ulong"/> for a positive value, or boxed <see cref="BigInteger"/> for a negative value</returns>
+		[MethodImpl(MethodImplOptions.NoInlining)]
+		private static object DeserializeBoxedWideInteger(int type, ReadOnlySpan<byte> slice)
+		{
+			ulong magnitude = TupleParser.ParseIntegerMagnitude(type, slice, out bool negative);
+			return negative ? (object) -new BigInteger(magnitude) : magnitude;
+		}
+
+		/// <summary>Deserializes an 8-byte integer that is outside the range of <see cref="long"/> into a <see cref="double"/></summary>
+		[MethodImpl(MethodImplOptions.NoInlining)]
+		private static double DeserializeWideIntegerAsDouble(int type, ReadOnlySpan<byte> slice)
+		{
+			ulong magnitude = TupleParser.ParseIntegerMagnitude(type, slice, out bool negative);
+			return negative ? -(double) magnitude : magnitude;
+		}
+
+		/// <summary>Deserializes an 8-byte integer that is outside the range of <see cref="long"/> into a <see cref="BigInteger"/></summary>
+		[MethodImpl(MethodImplOptions.NoInlining)]
+		private static BigInteger DeserializeWideIntegerAsBigInteger(int type, ReadOnlySpan<byte> slice)
+		{
+			ulong magnitude = TupleParser.ParseIntegerMagnitude(type, slice, out bool negative);
+			return negative ? -new BigInteger(magnitude) : new BigInteger(magnitude);
+		}
+
+		/// <summary>Deserializes an 8-byte integer that is outside the range of <see cref="long"/> into its base 10 text</summary>
+		[MethodImpl(MethodImplOptions.NoInlining)]
+		private static string DeserializeWideIntegerAsString(int type, ReadOnlySpan<byte> slice)
+		{
+			ulong magnitude = TupleParser.ParseIntegerMagnitude(type, slice, out bool negative);
+			string text = magnitude.ToString(CultureInfo.InvariantCulture);
+			return negative ? "-" + text : text;
+		}
+
 		/// <summary>Deserializes a packed element into an object by choosing the most appropriate type at runtime</summary>
 		/// <param name="sb">Destination buffer</param>
 		/// <param name="slice">Slice that contains a single packed element</param>
@@ -1534,7 +1571,14 @@ namespace SnowBank.Data.Tuples.Binary
 			{
 				if (type >= TupleTypes.IntNeg8)
 				{
-					STuple.Formatter.StringifyTo(ref sb, TupleParser.ParseInt64(type, slice));
+					if (TupleParser.TryParseInt64(type, slice, out long l))
+					{
+						STuple.Formatter.StringifyTo(ref sb, l);
+					}
+					else
+					{
+						sb.Append(DeserializeWideIntegerAsString(type, slice));
+					}
 					return;
 				}
 
@@ -2669,7 +2713,7 @@ namespace SnowBank.Data.Tuples.Binary
 			int type = slice[0];
 			if (type <= TupleTypes.IntPos8)
 			{
-				if (type >= TupleTypes.IntZero) return checked((ulong) TupleParser.ParseInt64(type, slice));
+				if (type >= TupleTypes.IntZero) return TupleParser.ParseUInt64(type, slice);
 				if (type >= TupleTypes.IntNeg8) throw new OverflowException(); // negative values
 
 				switch (type)
@@ -2747,13 +2791,8 @@ namespace SnowBank.Data.Tuples.Binary
 				}
 				case <= TupleTypes.IntPos8 and >= TupleTypes.IntNeg8:
 				{
-					if (TryDeserializeInt64(slice, out var l))
-					{
-						value = l;
-						return true;
-					}
-
-					break;
+					value = TupleParser.TryParseInt64(type, slice, out var l) ? l : (float) DeserializeWideIntegerAsDouble(type, slice);
+					return true;
 				}
 			}
 
@@ -2803,7 +2842,7 @@ namespace SnowBank.Data.Tuples.Binary
 
 			if (type <= TupleTypes.IntPos8 && type >= TupleTypes.IntNeg8)
 			{
-				return DeserializeInt64(slice);
+				return TupleParser.TryParseInt64(type, slice, out var l) ? l : (float) DeserializeWideIntegerAsDouble(type, slice);
 			}
 
 			throw new FormatException($"Cannot convert tuple segment of type 0x{type:X} into a Single");
@@ -2871,7 +2910,7 @@ namespace SnowBank.Data.Tuples.Binary
 				}
 				case <= TupleTypes.IntPos8 and >= TupleTypes.IntNeg8:
 				{
-					value = DeserializeInt64(slice);
+					value = TupleParser.TryParseInt64(type, slice, out var l) ? l : DeserializeWideIntegerAsDouble(type, slice);
 					return true;
 				}
 			}
@@ -2922,7 +2961,7 @@ namespace SnowBank.Data.Tuples.Binary
 
 			if (type is <= TupleTypes.IntPos8 and >= TupleTypes.IntNeg8)
 			{
-				return DeserializeInt64(slice);
+				return TupleParser.TryParseInt64(type, slice, out var l) ? l : DeserializeWideIntegerAsDouble(type, slice);
 			}
 
 			throw new FormatException($"Cannot convert tuple segment of type 0x{type:X} into a floating point number");
@@ -2969,7 +3008,13 @@ namespace SnowBank.Data.Tuples.Binary
 
 			if (type is <= TupleTypes.IntPos8 and >= TupleTypes.IntNeg8)
 			{
-				return DeserializeInt64(slice);
+				if (TupleParser.TryParseInt64(type, slice, out var l))
+				{
+					return l;
+				}
+				// the 8-byte forms are wider than Int64
+				ulong magnitude = TupleParser.ParseIntegerMagnitude(type, slice, out bool negative);
+				return negative ? -(Int128) magnitude : magnitude;
 			}
 
 			throw new FormatException($"Cannot convert tuple segment of type 0x{type:X} into a big integer");
@@ -3071,12 +3116,8 @@ namespace SnowBank.Data.Tuples.Binary
 				}
 				case >= TupleTypes.IntNeg8 and < TupleTypes.IntZero:
 				{
-					if (TryDeserializeInt64(slice, out var l))
-					{
-						value = l;
-						return true;
-					}
-					break;
+					value = TupleParser.TryParseInt64(type, slice, out var l) ? l : DeserializeWideIntegerAsBigInteger(type, slice);
+					return true;
 				}
 				case TupleTypes.IntZero:
 				{
@@ -3134,7 +3175,7 @@ namespace SnowBank.Data.Tuples.Binary
 				}
 				case >= TupleTypes.IntNeg8 and < TupleTypes.IntZero:
 				{
-					return DeserializeInt64(slice);
+					return TupleParser.TryParseInt64(type, slice, out var l) ? l : DeserializeWideIntegerAsBigInteger(type, slice);
 				}
 				case TupleTypes.IntZero:
 				{
@@ -3436,12 +3477,8 @@ namespace SnowBank.Data.Tuples.Binary
 				}
 				case <= TupleTypes.IntPos8 and >= TupleTypes.IntNeg8:
 				{
-					if (TupleParser.TryParseInt64(type, slice, out var l))
-					{
-						value = l.ToString(null, CultureInfo.InvariantCulture);
-						return true;
-					}
-					break;
+					value = TupleParser.TryParseInt64(type, slice, out var l) ? l.ToString(null, CultureInfo.InvariantCulture) : DeserializeWideIntegerAsString(type, slice);
+					return true;
 				}
 			}
 
@@ -3492,7 +3529,7 @@ namespace SnowBank.Data.Tuples.Binary
 				}
 				case <= TupleTypes.IntPos8 and >= TupleTypes.IntNeg8:
 				{
-					return TupleParser.ParseInt64(type, slice).ToString(CultureInfo.InvariantCulture);
+					return TupleParser.TryParseInt64(type, slice, out var l) ? l.ToString(CultureInfo.InvariantCulture) : DeserializeWideIntegerAsString(type, slice);
 				}
 				default:
 				{
