@@ -980,8 +980,20 @@ namespace FoundationDB.Client
 					trans.TouchMetadataVersionKey();
 				}
 
+				bool isPartition = n.Partition != n.ParentPartition;
+				var stamp = isPartition ? await trans.GetAsync(n.Partition.GetStampKey()).ConfigureAwait(false) : default;
+
 				// Delete the node subtree and all the data
 				await RemoveRecursive(trans, n.Partition, n.Prefix).ConfigureAwait(false);
+
+				if (isPartition)
+				{
+					// the layer id of a partition is stored in its parent
+					trans.ClearRange(n.ParentPartition.Nodes.Key(n.PrefixInParentPartition).ToRange(inclusive: true));
+
+					// The stamp continues from its last value: if it started again from zero, it could reach a value that another process has in its cache.
+					if (!stamp.IsNullOrEmpty) trans.Set(n.Partition.GetStampKey(), stamp);
+				}
 
 				// Remove the node from the tree
 				await RemoveFromParent(trans, path).ConfigureAwait(false);
