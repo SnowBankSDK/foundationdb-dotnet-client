@@ -130,6 +130,9 @@ namespace FoundationDB.Storage
 
 				Value value;
 
+				bool unreadable = ryw && this.Writes.IsUnreadable(key.Begin, key.End);
+				if (unreadable && !this.BypassUnreadable) throw this.Writes.FailRead();
+
 				if (ryw && this.Writes.TryFindCovering(key.Begin, out var mutation))
 				{
 					if (mutation.IsKv())
@@ -148,9 +151,19 @@ namespace FoundationDB.Storage
 
 						// a chain anchored on an own Set or Clear is fully determined locally; only an unanchored
 						// chain reads through to the committed value
-						if (this.BypassUnreadable && mutation is { Op: Operation.VersionStampedValue, Next: null })
-						{ // the native client returns the value as it was given, with the offset of the stamp at its end
-							return mutation.Parameter;
+						if (unreadable)
+						{
+							bool stamped = false;
+							for (var m = mutation; m != null; m = m.Next)
+							{
+								if (m is { Op: Operation.VersionStampedValue, Next: null })
+								{ // the native client returns the value as it was given, with the offset of the stamp at its end
+									return m.Parameter;
+								}
+								stamped |= m.Op is Operation.VersionStampedValue;
+							}
+							// the native client cannot apply an atomic operation to a pending stamp
+							if (stamped) throw this.Writes.FailRead(FdbError.OperationFailed);
 						}
 
 						bool readThrough = mutation.Op is not (Operation.Set or Operation.Clear);
@@ -225,10 +238,6 @@ namespace FoundationDB.Storage
 						return value;
 					}
 
-					case Operation.VersionStampedKey:
-					{
-						throw new FdbException(FdbError.AccessedUnreadable, "The key is not known before the commit");
-					}
 					case Operation.VersionStampedValue:
 					{
 						throw new FdbException(FdbError.AccessedUnreadable, "The value is not known before the commit");
@@ -461,6 +470,13 @@ namespace FoundationDB.Storage
 					throw ErrorCannotAccessSystemKeys();
 				}
 
+				if (type == FdbMutationType.VersionStampedKey)
+				{
+					var (first, end) = GetStampedKeyRange(key.Begin);
+					this.Writes.AddStampedKey(key.Begin, value, first, end);
+					return;
+				}
+
 				var stacked = Mutation.Atomic(type, value);
 				// note: bounds-aware lookup, because TryGetValue can match a range whose exclusive end equals the key
 				var mutation = FindCoveringMutation(key.Begin);
@@ -483,6 +499,26 @@ namespace FoundationDB.Storage
 				}
 
 				this.Writes.MarkPoint(key.Begin, key.End, mutation);
+				if (type == FdbMutationType.VersionStampedValue) this.Writes.MarkUnreadable(key.Begin, key.End);
+			}
+
+			/// <summary>Returns the range of the keys that a versionstamped key can become: the stamp of the commit is after the read version, if the transaction has one</summary>
+			private (Key First, Key End) GetStampedKeyRange(Key key)
+			{
+				var first = CompleteStampedKey(this.Arena, key, MakeVersionStamp(this.HasReadVersion ? this.Version + 1 : 0, 0));
+				int offset = BinaryPrimitives.ReadInt32LittleEndian(key.Span[^4..]);
+				var last = CompleteStampedKey(this.Arena, key, default);
+				last.UnsafeSpan.Slice(offset, 10).Fill(0xFF);
+				return (first, last.GetSuccessor(this.Arena));
+			}
+
+			/// <summary>Writes a stamp in a key that ends with the 4 bytes of the offset of this stamp</summary>
+			private static Key CompleteStampedKey(Arena arena, Key key, VersionStamp stamp)
+			{
+				var completed = arena.AllocateKey(key.Count - 4);
+				key.Span[..^4].CopyTo(completed.UnsafeSpan);
+				stamp.WriteTo(completed.UnsafeSpan.Slice(BinaryPrimitives.ReadInt32LittleEndian(key.Span[^4..])));
+				return completed;
 			}
 
 			public void ReadConflict(Key beginInclusive, Key endExclusive)
@@ -511,11 +547,7 @@ namespace FoundationDB.Storage
 				// slow path: resolve against the merged view (committed snapshot + local uncommitted mutations)
 				// getKey result: skip a CompareAndClear'd is_kv anchor to the nearest content key
 				var resolved = ResolveMerged(selector, accessSystemKeys, contentSkip: true);
-
-				if (!snapshotRead)
-				{
-					MarkResolveReadConflict(selector, resolved, merged: true);
-				}
+				MarkResolveReadConflict(selector, resolved, merged: true, snapshotRead);
 				return resolved;
 			}
 
@@ -570,7 +602,7 @@ namespace FoundationDB.Storage
 
 			/// <summary>Marks the read-conflict range implied by a resolved key selector (the range of keys whose change could alter the resolution).</summary>
 			/// <remarks>In the merged path, segments fully determined by the transaction's own writes are subtracted: a key masked by an own set or clear cannot change the merged resolution, so it is not a database dependency (same exemption as the range-read path).</remarks>
-			private void MarkResolveReadConflict(Selector selector, Key key, bool merged = false)
+			private void MarkResolveReadConflict(Selector selector, Key key, bool merged = false, bool snapshotRead = false)
 			{
 				// the range to mark as a conflict depends on the position of the key relative to the selector: whether it is before, equal, or after
 				Key from, to;
@@ -606,15 +638,7 @@ namespace FoundationDB.Storage
 						: selector.Key;                         // e.g. lLT{pivot}: whether the pivot itself exists can never change the result
 				}
 
-				if (from >= to) return;
-				if (merged)
-				{
-					MarkMergedRangeReadConflict(from, to);
-				}
-				else
-				{
-					AddReadConflict(from, to);
-				}
+				MarkRange(from, to, merged, snapshotRead);
 			}
 
 			/// <summary>Marks the read conflict of a range read: the range of keys whose change could alter the result</summary>
@@ -628,11 +652,12 @@ namespace FoundationDB.Storage
 			/// <param name="reversed">The read started from the end of the range</param>
 			/// <param name="merged">The result includes the writes of this transaction</param>
 			/// <param name="ryw">The transaction sees its own writes (<see cref="FdbTransactionOption.ReadYourWritesDisable"/> is not set)</param>
+			/// <param name="snapshotRead">The read does not add a conflict, and only fails when it needs a pending versionstamp</param>
 			/// <remarks>
 			/// <para>The same rules as the native client, which has one set for transactions that see their own writes, and another one for <see cref="FdbTransactionOption.ReadYourWritesDisable"/>.</para>
 			/// <para>The range covers the distance between the keys of the two selectors, in any order, and the returned keys. When a limit stopped the read, the side that the read did not reach is left out, unless the offset of its selector makes the result depend on it.</para>
 			/// </remarks>
-			private void MarkRangeReadConflict(Selector beginSelector, Selector endSelector, Key begin, Key end, Key lowest, Key highest, bool hasMore, bool reversed, bool merged, bool ryw)
+			private void MarkRangeReadConflict(Selector beginSelector, Selector endSelector, Key begin, Key end, Key lowest, Key highest, bool hasMore, bool reversed, bool merged, bool ryw, bool snapshotRead = false)
 			{
 				var beginKey = beginSelector.OrEqual ? beginSelector.Key.GetSuccessor(this.Arena) : beginSelector.Key;
 				var endKey = endSelector.OrEqual ? endSelector.Key.GetSuccessor(this.Arena) : endSelector.Key;
@@ -690,12 +715,46 @@ namespace FoundationDB.Storage
 					to = end;
 				}
 
-				MarkRange(from, to, merged);
+				if (merged && this.Writes.HasUnreadableKeys)
+				{
+					Key neededFrom = from, neededTo = to;
+					if (hasMore && !reversed && endOffset <= 0)
+					{ // the native client stops at the last key that can change the result, before it reaches the end of the range
+						neededTo = FindEndOfWalk(highest, 1 - endOffset, ascending: true, to).GetSuccessor(this.Arena);
+					}
+					else if (hasMore && reversed && beginOffset > 1)
+					{
+						neededFrom = FindEndOfWalk(lowest, beginOffset - 1, ascending: false, from);
+					}
+					if (neededFrom < neededTo && this.Writes.IsUnreadable(neededFrom, neededTo)) throw this.Writes.FailRead();
+				}
+				if (from >= to || snapshotRead) return;
+				if (merged)
+				{
+					MarkMergedRangeReadConflict(from, to);
+				}
+				else
+				{
+					AddReadConflict(from, to);
+				}
 			}
 
-			private void MarkRange(Key fromInclusive, Key toExclusive, bool merged)
+			/// <summary>Returns the key that is at a given distance from the last key of a read, or the end of the range if there are not enough keys</summary>
+			private Key FindEndOfWalk(Key key, int count, bool ascending, Key end)
+			{
+				foreach (var next in EnumerateMergedVisibleKeys(key, includePivot: false, ascending, accessSystemKeys: true))
+				{
+					if (ascending ? next >= end : next <= end) break;
+					if (--count == 0) return next;
+				}
+				return end;
+			}
+
+			private void MarkRange(Key fromInclusive, Key toExclusive, bool merged, bool snapshotRead)
 			{
 				if (fromInclusive >= toExclusive) return;
+				if (merged && this.Writes.IsUnreadable(fromInclusive, toExclusive)) throw this.Writes.FailRead();
+				if (snapshotRead) return;
 				if (merged)
 				{
 					MarkMergedRangeReadConflict(fromInclusive, toExclusive);
@@ -732,7 +791,7 @@ namespace FoundationDB.Storage
 						bool independent = false;
 						for (var m = mutation; m != null; m = m.Next)
 						{
-							if (m.Op is Operation.Set or Operation.Clear or Operation.ClearRange or Operation.VersionStampedKey or Operation.VersionStampedValue)
+							if (m.Op is Operation.Set or Operation.Clear or Operation.ClearRange or Operation.VersionStampedValue)
 							{
 								independent = true;
 								break;
@@ -999,17 +1058,18 @@ namespace FoundationDB.Storage
 					var first = res.Count > 0 ? res[0].Key : default;
 					var last = res.Count > 0 ? res[^1].Key : default;
 
+					// note: res is already normalized (a reverse read is ordered high-to-low)
+					MarkRangeReadConflict(beginInclusive, endExclusive, beginKey, endKey,
+						lowest: res.Count > 0 ? new Key(res[reversed ? ^1 : 0].Key) : default,
+						highest: res.Count > 0 ? new Key(res[reversed ? 0 : ^1].Key) : default,
+						hasMore: hasMore,
+						reversed: reversed,
+						merged: true,
+						ryw: true,
+						snapshotRead: snapshotRead);
+
 					if (!snapshotRead)
 					{
-						// note: res is already normalized (a reverse read is ordered high-to-low)
-						MarkRangeReadConflict(beginInclusive, endExclusive, beginKey, endKey,
-							lowest: res.Count > 0 ? new Key(res[reversed ? ^1 : 0].Key) : default,
-							highest: res.Count > 0 ? new Key(res[reversed ? 0 : ^1].Key) : default,
-							hasMore: hasMore,
-							reversed: reversed,
-							merged: true,
-							ryw: true);
-
 						// the documented read-your-writes caveat, range flavor: an atomic chain whose key the read
 						// actually returned is converted into a set of the read value (keys the scan merely walked
 						// past keep their chain, and apply over the committed value at commit time); this runs AFTER
@@ -1168,6 +1228,7 @@ namespace FoundationDB.Storage
 				{
 
 					var arena = snapshot.Arena;
+					store.CompactArena(prevData, newData, ref arena);
 
 					if (this.Writes.Count > 0)
 					{
@@ -1179,14 +1240,13 @@ namespace FoundationDB.Storage
 					}
 
 					var stamp = MakeVersionStamp(commitVersion, 0);
+					var stampedKeys = new Key[this.Writes.StampedKeys.Count];
+					for (int i = 0; i < stampedKeys.Length; i++)
+					{
+						stampedKeys[i] = CompleteStampedKey(arena, this.Writes.StampedKeys[i].Key, stamp);
+						conflicts.Mark(stampedKeys[i], stampedKeys[i].GetSuccessor(arena), commitVersion);
+					}
 					Kenobi($"$ #{this.Id} apply trans #{this.Id} rv {snapshot.Version} => cv {commitVersion}");
-
-					// a versionstamped KEY whose placeholder sat inside a clear-range submitted EARLIER in this same
-					// transaction: the clear was split around the placeholder position, but completing the stamp moves
-					// the key to its final slot, which can land in a remainder of that very clear. Since the clear was
-					// submitted first, the later stamped write must survive it - so defer these completions until after
-					// every clear-range has been applied, out of reach of the remainders.
-					List<(Key Key, Value Value)>? deferredStampedKeys = null;
 
 					foreach (var entry in this.Writes.GetView())
 					{
@@ -1226,41 +1286,12 @@ namespace FoundationDB.Storage
 
 							Kenobi($"$$ #{this.Id} atomic {mutation}");
 
-							// apply the WHOLE chain in submission order (api 520+ stamp semantics): a stamped KEY
-							// materializes immediately against the commit stamp (identical placeholders complete to the
-							// same key, so the last submitted wins, like any other mutation), a stamped VALUE completes
-							// into the running value, and everything else coalesces on top. The overlay key of a stamped
-							// KEY (placeholder + offset suffix) is synthetic and never lands in the committed data; the
-							// only non-stamped links such a chain can carry are Clear anchors from a covering range wipe.
+							// apply the whole chain in submission order: a stamped value completes into the running value, and everything else coalesces on top
 							var value = kv.Value;
-							bool stampedKey = false;
-							// the head op tells us whether this chain was anchored by a clear submitted earlier (a covered
-							// wipe): only those completions need deferring past the clear-range remainders (see the preamble)
-							bool clearHeaded = mutation.Op is Operation.Clear or Operation.ClearRange;
-							Key stampedKeyDst = default;
-							Value stampedKeyVal = default;
 							do
 							{
 								switch (mutation.Op)
 								{
-									case Operation.VersionStampedKey:
-									{
-										// offset in last 32 bits of the overlay key
-										int len = kv.Key.Count - 4;
-										if (len < 0) throw new InvalidOperationException("TODO: malformed offset in VersionStampedKey");
-										int offset = kv.Key.Slice.Substring(len).ToInt32();
-
-										var tmp = arena.AllocateKey(len);
-										kv.Key.Span[..^4].CopyTo(tmp.UnsafeSpan);
-										stamp.WriteTo(tmp.UnsafeSpan.Slice(offset));
-
-										// last identical placeholder wins; the actual store happens after the walk (below)
-										stampedKeyDst = tmp;
-										stampedKeyVal = arena.InternValue(mutation.Parameter);
-										stampedKey = true;
-										break;
-									}
-
 									case Operation.VersionStampedValue:
 									{
 										// offset in last 32 bits of the parameter
@@ -1286,22 +1317,7 @@ namespace FoundationDB.Storage
 							}
 							while (mutation != null);
 
-							if (stampedKey)
-							{
-								// the synthetic overlay key never lands; only the completed key does. If this chain was
-								// anchored by an earlier clear (a covered wipe), that clear was split around the placeholder
-								// and its remainders are still to be applied below - defer the completed key past them so a
-								// remainder cannot re-wipe the relocated slot. Uncovered stamped keys land now.
-								if (clearHeaded)
-								{
-									(deferredStampedKeys ??= new()).Add((stampedKeyDst, stampedKeyVal));
-								}
-								else
-								{
-									newData[stampedKeyDst] = stampedKeyVal;
-								}
-							}
-							else if (value.IsNull)
+							if (value.IsNull)
 							{
 								newData.Remove(kv.Key);
 							}
@@ -1318,14 +1334,10 @@ namespace FoundationDB.Storage
 						}
 					}
 
-					// completed stamped keys that were covered by an earlier clear land now, after every clear-range
-					// remainder has been applied - so a remainder split off the covering wipe cannot re-wipe them
-					if (deferredStampedKeys != null)
+					// the other writes cannot name these keys, which are only known now: a previous clear does not apply to them, and a later one does
+					for (int i = 0; i < stampedKeys.Length; i++)
 					{
-						foreach (var (k, v) in deferredStampedKeys)
-						{
-							newData[k] = v;
-						}
+						if (!this.Writes.IsStampedKeyCleared(i, stampedKeys[i])) newData[stampedKeys[i]] = arena.InternValue(this.Writes.StampedKeys[i].Value);
 					}
 
 					Kenobi($"$ committed trans #{this.Id} rv {snapshot.Version} => cv {commitVersion}: {prevData.Count:N0} keys => {newData.Count:N0} keys");
@@ -1408,8 +1420,11 @@ namespace FoundationDB.Storage
 		public TimeSpan RetryDelayInitial { get; set; } = TimeSpan.FromMilliseconds(1);
 
 		/// <summary>Options and watch limit of one database: several databases can share this store, and each one has its own, like the connections to a cluster</summary>
-		internal sealed class DatabaseSettings
+		internal sealed class DatabaseSettings(int apiVersion)
 		{
+
+			/// <summary>Snapshot reads see the writes of their transaction while this is positive: the client counts the calls of the two options</summary>
+			public int SnapshotReadYourWrites { get; private set; } = 1;
 
 			/// <summary>Options that the database gives to its transactions. A change replaces the dictionary, because other threads read it without a lock.</summary>
 			public Dictionary<FdbDatabaseOption, Slice> Options { get; private set; } = new();
@@ -1421,6 +1436,7 @@ namespace FoundationDB.Storage
 
 			public void SetOption(FdbDatabaseOption option, ReadOnlySpan<byte> data)
 			{
+				if (option is FdbDatabaseOption.TransactionAutomaticIdempotency) CheckIdempotencyOption(option, apiVersion);
 				switch (option)
 				{ // the native client does not check these values, and the process can end at the next transaction
 					case FdbDatabaseOption.MaxWatches: this.MaximumWatches = (int) GetValue(data, 0, 1_000_000); break;
@@ -1431,6 +1447,8 @@ namespace FoundationDB.Storage
 				}
 				lock (this)
 				{
+					if (option is FdbDatabaseOption.SnapshotReadYourWritesEnable) this.SnapshotReadYourWrites++;
+					if (option is FdbDatabaseOption.SnapshotReadYourWritesDisable) this.SnapshotReadYourWrites--;
 					this.Options = new(this.Options) { [option] = Slice.FromBytes(data) };
 				}
 
@@ -1455,7 +1473,16 @@ namespace FoundationDB.Storage
 		}
 
 		/// <summary>Settings of the database that owns this store</summary>
-		private DatabaseSettings Settings { get; } = new();
+		private DatabaseSettings Settings { get; }
+
+		/// <summary>Throws if the API version does not have the idempotency ids, which landed at 720, exactly like the native client</summary>
+		private static void CheckIdempotencyOption<TOption>(TOption option, int apiVersion)
+		{
+			if (apiVersion < FdbIdempotencyExtensions.MinimumApiVersion)
+			{
+				throw new NotSupportedException($"The {option} option requires API level {FdbIdempotencyExtensions.MinimumApiVersion} or greater. The emulated cluster is at API version {apiVersion}.");
+			}
+		}
 
 		private int m_watchCount;
 
@@ -1505,13 +1532,12 @@ namespace FoundationDB.Storage
 			if (this.ActiveWatches.Count == 0) return res;
 
 			var view = snapshot.Writes.GetView();
-			bool hasRange = false, hasStampedKey = false;
+			bool hasRange = false;
 			foreach (var entry in view)
 			{
 				hasRange |= entry.Value!.Op is Operation.ClearRange;
-				hasStampedKey |= HasStampedKey(entry.Value);
 			}
-			if (this.BuggifyState is not null || hasStampedKey)
+			if (this.BuggifyState is not null || snapshot.Writes.StampedKeys.Count > 0)
 			{ // the key of a stamped write is not known here
 				res.AddRange(this.ActiveWatches);
 			}
@@ -1530,15 +1556,6 @@ namespace FoundationDB.Storage
 				}
 			}
 			return res;
-
-			static bool HasStampedKey(Mutation mutation)
-			{
-				for (var m = mutation; m != null; m = m.Next)
-				{
-					if (m.Op is Operation.VersionStampedKey) return true;
-				}
-				return false;
-			}
 		}
 
 		/// <summary>Maximum age of the read version of a transaction. Older transactions fail with <see cref="FdbError.TransactionTooOld"/>, and the store takes back the pages that they use. Defaults to the 5 seconds of a real cluster.</summary>
@@ -1572,6 +1589,7 @@ namespace FoundationDB.Storage
 			if (apiVersion > protocolVersion) throw new ArgumentOutOfRangeException(nameof(apiVersion), apiVersion, "API version cannot be greater than the maximum supported version");
 
 			this.ApiVersion = apiVersion;
+			this.Settings = new(apiVersion);
 			this.ProtocolVersion = protocolVersion;
 			this.Time = time ?? TimeProvider.System;
 			this.Backend = backend;
@@ -1607,12 +1625,25 @@ namespace FoundationDB.Storage
 		/// <summary>Size of the arena that causes its replacement, when the committed data does not use it</summary>
 		private long ArenaThreshold { get; set; } = 1 << 20;
 
+		/// <summary>Moves the keys and values of a store that keeps them in the arena to a new one, once most of the arena is used by overwritten values</summary>
+		/// <remarks>Older snapshots still use the previous arena: its buffers go to the GC and not back to the pool.</remarks>
+		private void CompactArena(IFdbCommittedStore previous, IFdbCommittedStore updated, ref Arena arena)
+		{
+			if (this.Backend.CopiesData || arena.Allocated <= this.ArenaThreshold) return;
+			arena = new Arena(128 * 1024, 512 * 1024, ArrayPool<byte>.Shared);
+			foreach (var kv in previous.IterateOrdered())
+			{
+				updated[arena.InternKey(kv.Key)] = arena.InternValue(kv.Value);
+			}
+		}
+
 		/// <summary>Copies the head's conflict map for the committing writer, pruning the ranges below <see cref="ConflictFloor"/> once the map has grown past the prune threshold.</summary>
 		/// <remarks>Called under the global write lock. A pruned range cannot influence any future commit: a writer with a read version below the floor is rejected before the conflict check. With <see cref="FdbSnapshotRetention.KeepEverything"/> the floor never moves, nothing is ever pruned, and this is a plain copy.</remarks>
 		internal ColaRangeDictionary<Key, long> CopyConflictsWithPruning(ColaRangeDictionary<Key, long> conflicts, ref Arena arena)
 		{
 			bool replaceArena = this.Backend.CopiesData && arena.Allocated > this.ArenaThreshold;
-			if (conflicts.Count < this.ConflictPruneThreshold && !replaceArena)
+			bool replacedArena = !this.Backend.CopiesData && !ReferenceEquals(arena, this.CurrentSnapshotUnsafe.Arena);
+			if (conflicts.Count < this.ConflictPruneThreshold && !replaceArena && !replacedArena)
 			{
 				return conflicts.Copy();
 			}
@@ -1629,7 +1660,7 @@ namespace FoundationDB.Storage
 					pruned.Mark(arena.InternKey(entry.Begin), arena.InternKey(entry.End), entry.Value);
 				}
 			}
-			if (replaceArena)
+			if (replaceArena || replacedArena)
 			{
 				this.ArenaThreshold = Math.Max(1 << 20, arena.Allocated * 4);
 			}
@@ -1744,13 +1775,14 @@ namespace FoundationDB.Storage
 			if (!this.IsClosed)
 			{
 				this.IsClosed = true;
+				FailActiveWatches();
 				try
 				{
 					this.LifeTime.Cancel();
 				}
 				finally
 				{
-					this.CurrentSnapshotUnsafe.Arena?.Dispose();
+					// the buffers of the arena go to the GC and not back to the pool: the callers may still have keys and values that point to them
 					this.LifeTime.Dispose();
 					this.Backend.Dispose();
 				}
@@ -1859,7 +1891,15 @@ namespace FoundationDB.Storage
 		private void EndStartedTransactions()
 		{
 			using (this.GlobalLock.GetWriteLock())
-			{ // after this point, no transaction can take a read version
+			{
+				lock (this.StartedTransactions)
+				{
+					foreach (var started in this.StartedTransactions)
+					{
+						if (started.IsReading) throw new InvalidOperationException("The store cannot be disposed by the decoder of a read");
+					}
+				}
+				// after this point, no transaction can take a read version
 				this.IsClosing = true;
 			}
 			while (true)
@@ -1871,6 +1911,21 @@ namespace FoundationDB.Storage
 				}
 				if (handler == null) return;
 				handler.Abort(); // waits for the end of a read in progress
+			}
+		}
+
+		/// <summary>Fails the pending watches, because the store closes</summary>
+		private void FailActiveWatches()
+		{
+			List<WatchNode>[] watches;
+			using (this.GlobalLock.GetWriteLock())
+			{
+				watches = this.ActiveWatches.Values.ToArray();
+				this.ActiveWatches.Clear();
+			}
+			foreach (var nodes in watches)
+			{
+				foreach (var node in nodes) node.Future.Fail(ErrorClosed());
 			}
 		}
 
@@ -1917,10 +1972,7 @@ namespace FoundationDB.Storage
 			}
 		}
 
-		// --- Native idempotency emulation (mirrors the cluster's \xff\x02/idmp/ keyspace) ---
-
-		/// <summary>Idempotency id of every committed transaction that carried one, mapped to its commit version, so a maybe-committed retry can resolve "did my commit land?" without re-running the handler.</summary>
-		private Dictionary<Slice, long> IdempotencyIds { get; } = new();
+		// --- Native idempotency emulation ---
 
 		private long m_idempotencyCounter;
 
@@ -1939,26 +1991,6 @@ namespace FoundationDB.Storage
 			return buf.AsSlice();
 		}
 
-		/// <summary>Records a committed transaction's idempotency id.</summary>
-		internal void RecordIdempotencyId(Slice id, long commitVersion)
-		{
-			if (id.IsNull) return;
-			lock (this.IdempotencyIds)
-			{
-				this.IdempotencyIds[id] = commitVersion;
-			}
-		}
-
-		/// <summary>Resolves whether a transaction with the given idempotency id already committed, and at which version. This is the emulator's analog of the client's <c>determineCommitStatus</c>.</summary>
-		internal bool TryResolveIdempotencyId(Slice id, out long commitVersion)
-		{
-			if (id.IsNull) { commitVersion = -1; return false; }
-			lock (this.IdempotencyIds)
-			{
-				return this.IdempotencyIds.TryGetValue(id, out commitVersion);
-			}
-		}
-
 		/// <summary>Commits a transaction. The caller holds the lock of the transaction.</summary>
 		internal long Commit<TCursor>(TransactionHandler<TCursor> handler, CancellationToken ct)
 			where TCursor : struct, IFdbCommittedCursor
@@ -1967,6 +1999,7 @@ namespace FoundationDB.Storage
 			var snapshot = handler.GetWriteSnapshot();
 
 			List<WatchNode>? watchesToTrigger = null;
+			List<WatchNode>? armedWatches = null;
 
 			using (this.GlobalLock.GetUpgradableReadLock())
 			{
@@ -2012,12 +2045,11 @@ namespace FoundationDB.Storage
 						{
 							long oldest = ExpireTransactions();
 							updated = PublishSnapshot(updated, commitVersion, oldest);
-							// native FDB stores the idempotency id of every committed transaction under \xff\x02/idmp/; mirror that so a maybe-committed retry can resolve "did my commit land?"
-							if (!handler.IdempotencyId.IsNull) RecordIdempotencyId(handler.IdempotencyId, commitVersion);
 						}
 
 						RemoveEndedWatches();
 
+						armedWatches = handler.Watches;
 						if (handler.Watches != null)
 						{ // the transaction has some watches to add
 
@@ -2163,9 +2195,10 @@ namespace FoundationDB.Storage
 					{
 						if (handler.IdempotencyId.IsNull)
 						{ // no id: the client cannot resolve the ambiguity, so the loop re-runs the handler on top of the applied writes
+							armedWatches?.ForEach(static w => w.Future.Fail(new FdbException(FdbError.CommitUnknownResult, "The result of the commit is unknown")));
 							throw new FdbException(FdbError.CommitUnknownResult);
 						}
-						// an id is set: the client resolves the ambiguity (the id was recorded in idmp above) to a definitive success
+						// an id is set: the client resolves the ambiguity to a definitive success
 						Interlocked.Increment(ref m_maybeCommittedResolutions);
 					}
 
@@ -2231,8 +2264,8 @@ namespace FoundationDB.Storage
 					}
 				}
 
-				// the policy expresses the window semantics (time or count): a transaction with a read version that it drops cannot commit anymore
-				this.ConflictFloor = ctx.Entries[0].Version;
+				// a version can be dropped while a young transaction still uses it: it was the current version until this commit
+				this.ConflictFloor = Math.Max(this.ConflictFloor, Math.Min(ctx.Entries[0].Version, oldestReadVersion));
 			}
 		}
 
@@ -2263,7 +2296,11 @@ namespace FoundationDB.Storage
 		/// <summary>Handler that shares a <see cref="FakeDbStore"/> without owning it: its <see cref="Dispose"/> is a no-op, so one database's disposal leaves the shared store alive for the other databases. It has its own options. Every other member forwards to the store, so the shared store still fails all databases when its own owner disposes it (which cancels the shared lifetime), matching a real cluster where one database handle's disposal never severs another's connection.</summary>
 		private sealed class NonOwningHandler : IFdbDatabaseHandler
 		{
-			public NonOwningHandler(IFdbDatabaseHandler inner) => this.Inner = inner;
+			public NonOwningHandler(FdbEmulatedDatabase inner)
+			{
+				this.Inner = inner;
+				this.Settings = new(inner.ApiVersion);
+			}
 
 			private IFdbDatabaseHandler Inner { get; }
 
@@ -2271,7 +2308,7 @@ namespace FoundationDB.Storage
 			public string? ConnectionString => this.Inner.ConnectionString;
 			public bool IsInvalid => this.Inner.IsInvalid;
 			public bool IsClosed => this.Inner.IsClosed;
-			private DatabaseSettings Settings { get; } = new();
+			private DatabaseSettings Settings { get; }
 
 			public void SetOption(FdbDatabaseOption option, ReadOnlySpan<byte> data) => this.Settings.SetOption(option, data);
 
@@ -2346,6 +2383,9 @@ namespace FoundationDB.Storage
 			/// <returns><see langword="false"/> if the transaction is not too old</returns>
 			internal abstract bool TryExpire();
 
+			/// <summary>Whether the caller is a decoder or a visitor of this transaction: the value that it receives points to memory that the transaction gives back when it ends</summary>
+			internal abstract bool IsReading { get; }
+
 			/// <summary>Ends this transaction because the store closes</summary>
 			internal abstract void Abort();
 
@@ -2388,8 +2428,7 @@ namespace FoundationDB.Storage
 				Apply(FdbDatabaseOption.TransactionSizeLimit, FdbTransactionOption.SizeLimit);
 				Apply(FdbDatabaseOption.TransactionReportConflictingKeys, FdbTransactionOption.ReportConflictingKeys);
 				Apply(FdbDatabaseOption.TransactionAutomaticIdempotency, FdbTransactionOption.AutomaticIdempotency);
-				Apply(FdbDatabaseOption.SnapshotReadYourWritesEnable, FdbTransactionOption.SnapshotReadYourWritesEnable);
-				Apply(FdbDatabaseOption.SnapshotReadYourWritesDisable, FdbTransactionOption.SnapshotReadYourWritesDisable);
+				this.OptionSnapshotReadYourWrites = this.Settings.SnapshotReadYourWrites;
 
 				void Apply(FdbDatabaseOption source, FdbTransactionOption target)
 				{
@@ -2450,16 +2489,17 @@ namespace FoundationDB.Storage
 					EndSnapshot();
 					this.LifeTime.Dispose();
 					this.Scratch.Dispose();
+					this.StampSignal?.TrySetCanceled();
 				}
 				// watches never armed by a successful commit die with the transaction. After the lock, no other thread can add one.
 				FailPendingWatches(FdbError.TransactionCancelled);
 			}
 
-			/// <summary>Whether the caller is a decoder or a visitor of this transaction: the value that it receives points to memory that the transaction gives back when it ends</summary>
+			/// <inheritdoc />
 #if NET9_0_OR_GREATER
-			private bool IsReading => this.Lock.IsHeldByCurrentThread;
+			internal override bool IsReading => this.Lock.IsHeldByCurrentThread;
 #else
-			private bool IsReading => Monitor.IsEntered(this.Lock);
+			internal override bool IsReading => Monitor.IsEntered(this.Lock);
 #endif
 
 			private void ThrowIfReading()
@@ -2609,11 +2649,7 @@ namespace FoundationDB.Storage
 
 			public void SetOption(FdbTransactionOption option, ReadOnlySpan<byte> data)
 			{
-				// idempotency ids landed at api level 720 (fdb 7.2); reject them below that, exactly like the native client
-				if ((option is FdbTransactionOption.IdempotencyId or FdbTransactionOption.AutomaticIdempotency) && this.Store.ApiVersion < FdbIdempotencyExtensions.MinimumApiVersion)
-				{
-					throw new NotSupportedException($"The {option} transaction option requires API level {FdbIdempotencyExtensions.MinimumApiVersion} or greater. The emulated cluster is at API version {this.Store.ApiVersion}.");
-				}
+				if (option is FdbTransactionOption.IdempotencyId or FdbTransactionOption.AutomaticIdempotency) CheckIdempotencyOption(option, this.Store.ApiVersion);
 				switch (option)
 				{
 					case FdbTransactionOption.ReadSystemKeys:
@@ -2883,8 +2919,16 @@ namespace FoundationDB.Storage
 			{
 				lock (this.Lock)
 				{
-					this.StampSignal ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
-					return this.StampSignal.Task;
+					var signal = this.StampSignal ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+					if (this.IsClosed)
+					{
+						signal.TrySetCanceled();
+					}
+					else if (this.LifeTime.IsCancellationRequested)
+					{ // tested after the signal is visible to a concurrent Cancel()
+						signal.TrySetException(CreateError(FdbError.TransactionCancelled));
+					}
+					return signal.Task;
 				}
 			}
 
@@ -3620,6 +3664,10 @@ namespace FoundationDB.Storage
 						size += 44 + entry.Begin.Count + (m.Op is Operation.Clear or Operation.ClearRange ? entry.End.Count : m.Parameter.Count);
 					}
 				}
+				foreach (var (key, value) in snapshot.Writes.StampedKeys)
+				{
+					size += 44 + key.Count + value.Count;
+				}
 				foreach (var (begin, end) in snapshot.Writes.GetConflictRanges())
 				{
 					size += 24 + begin.Count + end.Count;
@@ -3672,12 +3720,26 @@ namespace FoundationDB.Storage
 				CheckKeySize(mutation == FdbMutationType.VersionStampedKey ? key.Length - 4 : key.Length);
 				lock (this.Lock)
 				{
+					if ((mutation == FdbMutationType.VersionStampedKey && !HasValidStampOffset(key)) || (mutation == FdbMutationType.VersionStampedValue && !HasValidStampOffset(param)))
+					{
+						SetDeferredError(FdbError.ClientInvalidOperation);
+						return;
+					}
 					var k = this.Scratch.InternKeyRange(key);
 					var v = this.Scratch.InternValue(param);
 					if (TryGetSnapshotForMutation(k.Begin, out var snapshot)) snapshot.Atomic(k, v, mutation, this.OptionWriteSystemKeys);
 				}
 				AccountWriteOperation(key.Length + param.Length);
-				AccountApproximateSize(69 + (3 * key.Length) + param.Length); // same native accounting as a Set
+				// same native accounting as a Set, but the client does not know the conflict range of a versionstamped key
+				AccountApproximateSize(mutation == FdbMutationType.VersionStampedKey ? 44 + key.Length + param.Length : 69 + (3 * key.Length) + param.Length);
+			}
+
+			/// <summary>Tests if the 10 bytes of the stamp are inside the key or the value, which has the offset of the stamp in its last 4 bytes</summary>
+			private static bool HasValidStampOffset(ReadOnlySpan<byte> bytes)
+			{
+				if (bytes.Length < 4 + 10) return false;
+				int offset = BinaryPrimitives.ReadInt32LittleEndian(bytes[^4..]);
+				return offset >= 0 && offset <= bytes.Length - 4 - 10;
 			}
 
 			public void Clear(ReadOnlySpan<byte> key)
@@ -3796,8 +3858,15 @@ namespace FoundationDB.Storage
 			{
 				var snap = GetSnapshotBlocking();
 				EnsureCurrent(snap);
-				var v = snap.Read(this.Scratch.InternKeyRange(key), GetEffectiveRyw(true), snapshotRead: true, this.OptionReadSystemKeys);
-				//note: this is a "shadow read", so we will not account for it.
+				var k = this.Scratch.InternKeyRange(key);
+				if (snap.Writes.IsUnreadable(k.Begin, k.End) && !snap.BypassUnreadable)
+				{ // only the watch fails: the transaction can still commit
+					var failed = new WatchFuture(this.Store, this.Settings, ct);
+					failed.Fail(CreateError(FdbError.AccessedUnreadable));
+					return new FdbWatch(failed, key.Copy());
+				}
+				// like the native client, the commit conflicts with a change of the watched key
+				var v = snap.Read(k, ryw: true, snapshotRead: false, this.OptionReadSystemKeys);
 
 				var node = new WatchNode()
 				{
@@ -3869,7 +3938,7 @@ namespace FoundationDB.Storage
 								throw CreateError(FdbError.TransactionTooLarge);
 							}
 						}
-						if (this.Current is { Writes.AccessedUnreadable: true }) throw CreateError(FdbError.AccessedUnreadable);
+						if (this.Current is { Writes.ReadError: not FdbError.Success } failedRead) throw CreateError(failedRead.Writes.ReadError);
 						this.CommittedVersion = this.Store.Commit(this, ct);
 					}
 				}
@@ -3975,7 +4044,7 @@ namespace FoundationDB.Storage
 					this.CommittedVersion = -1;
 					this.LifeTime.Cancel();
 					this.LifeTime = new();
-					this.StampSignal?.TrySetCanceled();
+					this.StampSignal?.TrySetException(CreateError(FdbError.BrokenPromise));
 					this.StampSignal = null;
 					m_keyWriteCount = 0;
 					m_payloadBytes = 0;
@@ -4008,6 +4077,7 @@ namespace FoundationDB.Storage
 				  // Cancel that already won the state race reaches here afterwards): a disposed lifetime is a no-op,
 				  // matching how FdbTransaction.Dispose guards its own CancellationTokenSource.
 				}
+				this.StampSignal?.TrySetException(CreateError(FdbError.TransactionCancelled));
 			}
 
 		}

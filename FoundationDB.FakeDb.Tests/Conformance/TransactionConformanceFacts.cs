@@ -6516,6 +6516,430 @@ namespace FoundationDB.Client.Tests
 			Assert.That(failures, Is.Empty);
 		}
 
+		/// <summary>Runs an action, and returns the code of its error, or <see cref="FdbError.Success"/></summary>
+		private static async Task<FdbError> GetError(Func<Task> action)
+		{
+			try
+			{
+				await action();
+				return FdbError.Success;
+			}
+			catch (FdbException e)
+			{
+				return e.Code;
+			}
+		}
+
+		private static Slice StampPlaceholder { get; } = Slice.Repeat(0xFF, 10);
+
+		/// <summary>Writes the keys "a" and "z" under a new prefix</summary>
+		private async Task<Slice> CreateKeys(IFdbDatabase db, int index, params Slice[] others)
+		{
+			return await db.ReadWriteAsync(async tr =>
+			{
+				var prefix = (await db.Root.Resolve(tr)).GetPrefix() + Slice.FromFixed32BE(index);
+				foreach (var key in (Slice[]) [ Text("a"), ..others, Text("z") ]) tr.Set(prefix + key, Text("D"));
+				return prefix;
+			}, this.Cancellation);
+		}
+
+		[Test]
+		public async Task Test_A_Versionstamped_Key_Only_Conflicts_On_Its_Final_Key([Values] bool disableReadYourWrites)
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+
+			int index = 0;
+			foreach (var (begin, end, expected) in new (Slice, Slice, FdbError)[]
+			{
+				(Slice.Empty, Slice.FromByte(0xF0), FdbError.NotCommitted),
+				(Slice.Empty, Slice.FromFixed32BE(1), FdbError.Success), // lower than any stamp
+				(Slice.FromByte(0x10), Slice.FromByte(0xF0), FdbError.Success), // higher than any stamp
+				(Slice.Repeat(0xFF, 2), Slice.Repeat(0xFF, 12), FdbError.Success), // the placeholder
+			})
+			{
+				var prefix = await CreateKeys(db, ++index);
+				using var tr = db.BeginTransaction(this.Cancellation);
+				await tr.GetRange(prefix + Text("q") + begin, prefix + Text("q") + end).ToListAsync();
+				tr.Set(prefix + Text("b"), Text("x"));
+				await db.WriteAsync(t =>
+				{
+					if (disableReadYourWrites) t.Options.WithReadYourWritesDisable();
+					t.SetVersionStampedKey(prefix + Text("q") + StampPlaceholder, prefix.Count + 1, Text("v"));
+				}, this.Cancellation);
+				Assert.That(await GetError(() => tr.CommitAsync()), Is.EqualTo(expected), $"read from q{begin:X} to q{end:X}");
+			}
+		}
+
+		[Test]
+		public async Task Test_A_Clear_Range_After_A_Versionstamped_Key_Applies_To_Its_Final_Key([Values] bool disableReadYourWrites)
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+
+			int index = 0;
+			foreach (var (before, begin, end, expected) in new (bool, Slice, Slice, int)[]
+			{
+				(false, Text("q"), Text("q") + Slice.FromByte(0xF0), 0),
+				(false, Text("q") + Slice.FromByte(0xFF), Text("r"), 1), // the placeholder
+				(true, Text("q"), Text("q") + Slice.FromByte(0xF0), 1),
+				(true, Text("q") + Slice.FromByte(0xFF), Text("r"), 1),
+			})
+			{
+				var prefix = await CreateKeys(db, ++index);
+				await db.WriteAsync(tr =>
+				{
+					if (disableReadYourWrites) tr.Options.WithReadYourWritesDisable();
+					if (before) tr.ClearRange(prefix + begin, prefix + end);
+					tr.SetVersionStampedKey(prefix + Text("q") + StampPlaceholder, prefix.Count + 1, Text("v"));
+					if (!before) tr.ClearRange(prefix + begin, prefix + end);
+				}, this.Cancellation);
+				var keys = await db.ReadAsync(tr => tr.GetRange(prefix + Text("q"), prefix + Text("r")).ToListAsync(), this.Cancellation);
+				Assert.That(keys, Has.Count.EqualTo(expected), $"clear from {begin:X} to {end:X}, before the write of the key: {before}");
+			}
+		}
+
+		[Test]
+		public async Task Test_Keys_That_A_Pending_Versionstamped_Key_Can_Give_Are_Unreadable([Values] bool snapshot)
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+			var prefix = await CreateKeys(db, 1);
+			var q = prefix + Text("q");
+
+			async Task Check(string label, bool readable, Func<IFdbReadOnlyTransaction, long, Task> read, bool useReadVersion = true)
+			{
+				using var tr = db.BeginTransaction(this.Cancellation);
+				long version = useReadVersion ? await tr.GetReadVersionAsync() : await db.ReadAsync(t => t.GetReadVersionAsync(), this.Cancellation);
+				tr.SetVersionStampedKey(q + StampPlaceholder + Text("s"), q.Count, Text("v"));
+				var expected = readable ? FdbError.Success : FdbError.AccessedUnreadable;
+				Assert.That(await GetError(() => read(snapshot ? tr.Snapshot : tr, version)), Is.EqualTo(expected), label);
+				Assert.That(await GetError(() => tr.CommitAsync()), Is.EqualTo(expected), $"commit after: {label}");
+			}
+
+			Slice Stamped(long version) => q + VersionStamp.Complete((ulong) version, 0).ToSlice() + Text("s");
+
+			await Check("key of the read version", true, (tr, v) => tr.GetAsync(Stamped(v)));
+			await Check("key after the read version", false, (tr, v) => tr.GetAsync(Stamped(v + 1)));
+			await Check("key of the read version, which the transaction does not know", false, (tr, v) => tr.GetAsync(Stamped(v)), useReadVersion: false);
+			await Check("placeholder", false, (tr, _) => tr.GetAsync(q + StampPlaceholder + Text("s")));
+			await Check("after the placeholder", true, (tr, _) => tr.GetAsync(q + StampPlaceholder + Text("s") + Slice.FromByte(0)));
+			await Check("another key", true, (tr, _) => tr.GetAsync(prefix + Text("a")));
+			await Check("range of all stamps", false, (tr, _) => tr.GetRange(q, q + Slice.FromByte(0xF0)).ToListAsync());
+			await Check("range before any stamp", true, (tr, _) => tr.GetRange(q, q + Slice.FromFixed32BE(1)).ToListAsync());
+			await Check("range after the commit", false, (tr, _) => tr.GetRange(q + Slice.FromByte(0x80), q + Slice.FromByte(0xF0)).ToListAsync());
+			await Check("range that ends at the key", true, (tr, _) => tr.GetRange(prefix, q).ToListAsync());
+			await Check("limit reached before the key", true, (tr, _) => tr.GetRange(prefix, prefix + Text("z"), new FdbRangeOptions { Limit = 1 }).ToListAsync());
+		}
+
+		[Test]
+		public async Task Test_Reads_Of_A_Key_With_A_Pending_Versionstamp()
+		{
+			// K: versionstamped key whose possible keys include the key, V: versionstamped value, S: set, C: clear, R: clear range, A: atomic add
+			// results are in hexadecimal: get of a missing key, get of a present key, and the same with a range read ("?" is AccessedUnreadable)
+			var cases = new (string Ops, bool Bypass, string Missing, string Present, string RangeMissing, string RangePresent)[]
+			{
+				("K", false, "?", "?", "?", "?"),
+				("S,K", false, "?", "?", "?", "?"),
+				("K,S", false, "?", "?", "?", "?"),
+				("K,C", false, "", "", "", ""),
+				("K,C,S", false, "78", "78", "78", "78"),
+				("S,C,K", false, "?", "?", "?", "?"),
+				("K,A", false, "?", "?", "?", "?"),
+				("A,K", false, "?", "?", "?", "?"),
+				("S,K,A", false, "?", "?", "?", "?"),
+				("R,K", false, "?", "?", "?", "?"),
+				("K,R", false, "", "", "", ""),
+				("K,R,S", false, "78", "78", "78", "78"),
+				("V,C", false, "", "", "", ""),
+				("V,C,S", false, "78", "78", "78", "78"),
+				("V,R", false, "", "", "", ""),
+				("V,R,A", false, "01", "01", "01", "01"),
+				("V,S,C", false, "", "", "", ""),
+				("V,S", false, "?", "?", "?", "?"),
+				("K,S,K", false, "?", "?", "?", "?"),
+				("S,K,R,A", false, "01", "01", "01", "01"),
+				("K", true, "", "44", "?", "?"),
+				("K,S", true, "78", "78", "?", "?"),
+				("K,C", true, "", "", "", ""),
+				("K,C,S", true, "78", "78", "78", "78"),
+				("K,A", true, "01", "45", "?", "?"),
+				("K,R", true, "", "", "", ""),
+				("K,R,S", true, "78", "78", "78", "78"),
+				("V,C", true, "", "", "", ""),
+				("V,C,S", true, "78", "78", "78", "78"),
+				("V,R", true, "", "", "", ""),
+				("V,R,A", true, "01", "01", "01", "01"),
+				("V,S,C", true, "", "", "", ""),
+				("V,S", true, "78", "78", "?", "?"),
+				("S,K,R,A", true, "01", "01", "01", "01"),
+				("V,A", false, "?", "?", "?", "?"),
+				("V,A", true, "OperationFailed", "OperationFailed", "?", "?"),
+				("S,V", true, "FF FF FF FF FF FF FF FF FF FF 74 00 00 00 00", "FF FF FF FF FF FF FF FF FF FF 74 00 00 00 00", "?", "?"),
+				("A,V", true, "FF FF FF FF FF FF FF FF FF FF 74 00 00 00 00", "FF FF FF FF FF FF FF FF FF FF 74 00 00 00 00", "?", "?"),
+				("S,V,A", true, "OperationFailed", "OperationFailed", "?", "?"),
+			};
+
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+			var middle = Text("q") + Slice.FromByte(0x80);
+			var missing = await CreateKeys(db, 1);
+			var present = await CreateKeys(db, 2, middle);
+
+			async Task<string> Read(string ops, bool bypass, Slice prefix, bool range)
+			{
+				using var tr = db.BeginTransaction(this.Cancellation);
+				if (bypass) tr.Options.SetOption(FdbTransactionOption.BypassUnreadable);
+				var key = prefix + middle;
+				foreach (var op in ops.Split(','))
+				{
+					switch (op)
+					{
+						case "K": tr.SetVersionStampedKey(prefix + Text("q") + StampPlaceholder, prefix.Count + 1, Text("v")); break;
+						case "V": tr.SetVersionStampedValue(key, StampPlaceholder + Text("t"), 0); break;
+						case "S": tr.Set(key, Text("x")); break;
+						case "C": tr.Clear(key); break;
+						case "R": tr.ClearRange(prefix + Text("q"), prefix + Text("r")); break;
+						case "A": tr.Atomic(key, Slice.FromByte(1), FdbMutationType.Add); break;
+					}
+				}
+				var value = Slice.Nil;
+				var error = await GetError(async () => value = range ? (await tr.GetRange(key, key + Slice.FromByte(0)).ToListAsync()).FirstOrDefault().Value : await tr.GetAsync(key));
+				if (error == FdbError.Success)
+				{
+					return value.ToString("X");
+				}
+				Assert.That(await GetError(() => tr.CommitAsync()), Is.EqualTo(error), $"commit after the failed read of {ops}, bypass {bypass}");
+				return error == FdbError.AccessedUnreadable ? "?" : error.ToString();
+			}
+
+			var failures = new List<string>();
+			foreach (var (ops, bypass, expectedMissing, expectedPresent, expectedRangeMissing, expectedRangePresent) in cases)
+			{
+				foreach (var (prefix, range, expected) in new[] { (missing, false, expectedMissing), (present, false, expectedPresent), (missing, true, expectedRangeMissing), (present, true, expectedRangePresent) })
+				{
+					var actual = await Read(ops, bypass, prefix, range);
+					if (actual != expected) failures.Add($"{ops}, bypass {bypass}, key {(prefix == missing ? "missing" : "present")}, {(range ? "range read" : "get")}: got '{actual}', expected '{expected}'");
+				}
+			}
+			Assert.That(failures, Is.Empty);
+		}
+
+		[Test]
+		public async Task Test_Selectors_Around_A_Pending_Versionstamp()
+		{
+			// the stamp is in the key or in the value of "q", and the "b" and "y" keys are present or not
+			// results: GetKey, range read with the selector as its begin (limit 1), as its end (limit 1), as its end (no limit), and as its end (reversed, limit 1)
+			// "?" is AccessedUnreadable, and "+" is HasMore
+			var cases = new (string Key, bool OrEqual, int Offset, bool StampedValue, bool OtherKeys, string GetKey, string Begin, string End, string EndAll, string EndReversed)[]
+			{
+				("a", false, 1, false, false, "a", "a+", "", "", ""),
+				("a", false, 1, false, true, "a", "a+", "", "", ""),
+				("a", false, 1, true, false, "a", "a+", "", "", ""),
+				("a", false, 1, true, true, "a", "a+", "", "", ""),
+				("a", true, 1, false, false, "?", "?", "a+", "a", "a+"),
+				("a", true, 1, false, true, "b", "b+", "a+", "a", "a+"),
+				("a", true, 1, true, false, "?", "?", "a+", "a", "a+"),
+				("a", true, 1, true, true, "b", "b+", "a+", "a", "a+"),
+				("a", false, 2, false, false, "?", "?", "a+", "a", "a+"),
+				("a", false, 2, false, true, "b", "b+", "a+", "a", "a+"),
+				("a", false, 2, true, false, "?", "?", "a+", "a", "a+"),
+				("a", false, 2, true, true, "b", "b+", "a+", "a", "a+"),
+				("y", false, 1, false, false, "z", "z+", "a+", "?", "?"),
+				("y", false, 1, false, true, "y", "y+", "a+", "?", "?"),
+				("y", false, 1, true, false, "z", "z+", "a+", "?", "?"),
+				("y", false, 1, true, true, "y", "y+", "a+", "?", "?"),
+				("z", false, 0, false, false, "?", "?", "?", "?", "?"),
+				("z", false, 0, false, true, "y", "y+", "a+", "?", "?"),
+				("z", false, 0, true, false, "?", "?", "?", "?", "?"),
+				("z", false, 0, true, true, "y", "y+", "a+", "?", "?"),
+				("z", true, 0, false, false, "z", "z+", "?", "?", "?"),
+				("z", true, 0, false, true, "z", "z+", "a+", "?", "y+"),
+				("z", true, 0, true, false, "z", "z+", "?", "?", "?"),
+				("z", true, 0, true, true, "z", "z+", "a+", "?", "y+"),
+				("z", true, -1, false, false, "?", "?", "?", "?", "?"),
+				("z", true, -1, false, true, "y", "y+", "?", "?", "?"),
+				("z", true, -1, true, false, "?", "?", "?", "?", "?"),
+				("z", true, -1, true, true, "y", "y+", "?", "?", "?"),
+				("q", false, 0, false, false, "a", "a+", "", "", ""),
+				("q", false, 0, false, true, "b", "b+", "a+", "a", "a+"),
+				("q", false, 0, true, false, "a", "a+", "", "", ""),
+				("q", false, 0, true, true, "b", "b+", "a+", "a", "a+"),
+				("q", true, 0, false, false, "a", "a+", "", "", ""),
+				("q", true, 0, false, true, "b", "b+", "a+", "a", "a+"),
+				("q", true, 0, true, false, "?", "?", "?", "?", "?"),
+				("q", true, 0, true, true, "?", "?", "a+", "?", "?"),
+				("q\x80", false, 0, false, false, "?", "?", "?", "?", "?"),
+				("q\x80", false, 0, false, true, "?", "?", "a+", "?", "?"),
+				("q\x80", false, 0, true, false, "?", "?", "?", "?", "?"),
+				("q\x80", false, 0, true, true, "?", "?", "a+", "?", "?"),
+			};
+
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+			var without = await CreateKeys(db, 1);
+			var with = await CreateKeys(db, 2, Text("b"), Text("y"));
+
+			var failures = new List<string>();
+			foreach (var c in cases)
+			{
+				var prefix = c.OtherKeys ? with : without;
+				var key = prefix + Slice.FromByteString(c.Key);
+				var selector = new KeySelector(key, c.OrEqual, c.Offset);
+				var first = KeySelector.FirstGreaterOrEqual(prefix);
+
+				async Task Check(string label, string expected, Func<IFdbTransaction, Task<string>> read)
+				{
+					using var tr = db.BeginTransaction(this.Cancellation);
+					if (c.StampedValue) tr.SetVersionStampedValue(prefix + Text("q"), StampPlaceholder + Text("t"), 0);
+					else tr.SetVersionStampedKey(prefix + Text("q") + StampPlaceholder, prefix.Count + 1, Text("v"));
+					string actual = "";
+					var error = await GetError(async () => actual = await read(tr));
+					if (error != FdbError.Success) actual = error == FdbError.AccessedUnreadable ? "?" : error.ToString();
+					if (actual != expected) failures.Add($"{selector}, stamped {(c.StampedValue ? "value" : "key")}, other keys {c.OtherKeys}, {label}: got '{actual}', expected '{expected}'");
+				}
+
+				async Task<string> Range(IFdbTransaction tr, KeySelector begin, KeySelector end, int? limit, bool reversed = false)
+				{
+					var chunk = await tr.GetRangeAsync(begin, end, new FdbRangeOptions { Limit = limit, IsReversed = reversed, Streaming = FdbStreamingMode.WantAll });
+					return string.Join(",", chunk.Items.ToArray().Select(kv => kv.Key.Substring(prefix.Count).ToStringAscii())) + (chunk.HasMore ? "+" : "");
+				}
+
+				await Check("get key", c.GetKey, async tr => (await tr.GetKeyAsync(selector)).Substring(prefix.Count).ToStringAscii()!);
+				await Check("begin", c.Begin, tr => Range(tr, selector, KeySelector.FirstGreaterThan(prefix + Text("z")), 1));
+				await Check("end", c.End, tr => Range(tr, first, selector, 1));
+				await Check("end without limit", c.EndAll, tr => Range(tr, first, selector, null));
+				await Check("end reversed", c.EndReversed, tr => Range(tr, first, selector, 1, reversed: true));
+			}
+			Assert.That(failures, Is.Empty);
+		}
+
+		[Test]
+		public async Task Test_Invalid_Versionstamp_Offsets_Fail_At_The_Next_Read_And_At_The_Commit([Values] bool isKey)
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+			var prefix = await CreateKeys(db, 1);
+
+			foreach (var (offset, expected) in new[] { (-1, FdbError.ClientInvalidOperation), (0, FdbError.Success), (3, FdbError.Success), (4, FdbError.ClientInvalidOperation), (100, FdbError.ClientInvalidOperation) })
+			{
+				using var tr = db.BeginTransaction(this.Cancellation);
+				if (isKey) tr.Atomic(prefix + Text("m") + Slice.Repeat(0x41, 13) + Slice.FromFixed32(offset < 0 ? -1 : prefix.Count + 1 + offset), Text("v"), FdbMutationType.VersionStampedKey);
+				else tr.Atomic(prefix + Text("m"), Slice.Repeat(0x41, 13) + Slice.FromFixed32(offset), FdbMutationType.VersionStampedValue);
+				Assert.That(await GetError(() => tr.GetAsync(prefix + Text("a"))), Is.EqualTo(expected), $"read after a stamp at offset {offset}");
+				Assert.That(await GetError(() => tr.CommitAsync()), Is.EqualTo(expected), $"commit of a stamp at offset {offset}");
+			}
+
+			foreach (int length in new[] { 0, 3, 4 })
+			{
+				using var tr = db.BeginTransaction(this.Cancellation);
+				if (isKey) tr.Atomic(Slice.Zero(length), Text("v"), FdbMutationType.VersionStampedKey);
+				else tr.Atomic(prefix + Text("m"), Slice.Zero(length), FdbMutationType.VersionStampedValue);
+				Assert.That(await GetError(() => tr.CommitAsync()), Is.EqualTo(FdbError.ClientInvalidOperation), $"{length} bytes");
+			}
+		}
+
+		[Test]
+		public async Task Test_The_Versionstamp_Task_Ends_Without_A_Commit()
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+			var prefix = await CreateKeys(db, 1);
+
+			async Task<Exception?> Run(Action<IFdbTransaction> end)
+			{
+				using var tr = db.BeginTransaction(this.Cancellation);
+				tr.Set(prefix + Text("b"), Text("1"));
+				var stamp = tr.GetVersionStampAsync();
+				end(tr);
+				try
+				{
+					await stamp.WaitAsync(TimeSpan.FromSeconds(5), this.Cancellation);
+					return null;
+				}
+				catch (Exception e)
+				{
+					return e;
+				}
+			}
+
+			Assert.That(await Run(tr => tr.Dispose()), Is.InstanceOf<OperationCanceledException>());
+			Assert.That(await Run(tr => tr.Cancel()), Is.InstanceOf<FdbException>().With.Property(nameof(FdbException.Code)).EqualTo(FdbError.TransactionCancelled));
+			Assert.That(await Run(tr => tr.Reset()), Is.InstanceOf<FdbException>().With.Property(nameof(FdbException.Code)).EqualTo(FdbError.BrokenPromise));
+		}
+
+		[Test]
+		public async Task Test_A_Watch_Conflicts_With_A_Change_Of_Its_Key([Values] bool ownWrite)
+		{
+			RequireCleanWatches();
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+			var prefix = await CreateKeys(db, 1);
+
+			using var tr = db.BeginTransaction(this.Cancellation);
+			if (ownWrite) tr.Set(prefix + Text("a"), Text("5"));
+			_ = tr.Watch(prefix + Text("a"), this.Cancellation);
+			tr.Set(prefix + Text("b"), Text("1"));
+			await Task.Delay(50, this.Cancellation); // the native client reads the value in the background
+			await db.WriteAsync(t => t.Set(prefix + Text("a"), Text("2")), this.Cancellation);
+			Assert.That(await GetError(() => tr.CommitAsync()), Is.EqualTo(ownWrite ? FdbError.Success : FdbError.NotCommitted));
+		}
+
+		[Test]
+		public async Task Test_A_Watch_Starts_From_The_Own_Write_When_Snapshot_Reads_Do_Not_See_It()
+		{
+			RequireCleanWatches();
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+			var prefix = await CreateKeys(db, 1);
+
+			using var tr = db.BeginTransaction(this.Cancellation);
+			tr.Options.SetOption(FdbTransactionOption.SnapshotReadYourWritesDisable);
+			tr.Set(prefix + Text("a"), Text("5"));
+			var watch = tr.Watch(prefix + Text("a"), this.Cancellation);
+			await tr.CommitAsync();
+			await Task.Delay(300, this.Cancellation);
+			Assert.That(watch.Task.IsCompleted, Is.False, "the value of the watch is the value that the transaction wrote");
+		}
+
+		[Test]
+		public async Task Test_A_Watch_On_An_Unreadable_Key_Fails_And_The_Commit_Succeeds([Values] bool stampedKey)
+		{
+			RequireCleanWatches();
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+			var prefix = await CreateKeys(db, 1);
+			var key = prefix + Text("q") + Slice.FromByte(0x80);
+
+			using var tr = db.BeginTransaction(this.Cancellation);
+			if (stampedKey) tr.SetVersionStampedKey(prefix + Text("q") + StampPlaceholder, prefix.Count + 1, Text("v"));
+			else tr.SetVersionStampedValue(key, StampPlaceholder, 0);
+			var watch = tr.Watch(key, this.Cancellation);
+			Assert.That(await GetError(() => tr.CommitAsync()), Is.EqualTo(FdbError.Success));
+			Assert.That(await GetError(() => watch.Task.WaitAsync(TimeSpan.FromSeconds(5), this.Cancellation)), Is.EqualTo(FdbError.AccessedUnreadable));
+		}
+
+		[Test]
+		public async Task Test_Snapshot_Read_Your_Writes_Options_Of_The_Database_Are_Counted()
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+			var prefix = await CreateKeys(db, 1);
+
+			async Task Check(FdbDatabaseOption option, bool visible)
+			{
+				db.Options.SetOption(option);
+				using var tr = db.BeginTransaction(this.Cancellation);
+				tr.Set(prefix + Text("n"), Text("1"));
+				Assert.That((await tr.Snapshot.GetAsync(prefix + Text("n"))).HasValue, Is.EqualTo(visible));
+			}
+
+			await Check(FdbDatabaseOption.SnapshotReadYourWritesDisable, false);
+			await Check(FdbDatabaseOption.SnapshotReadYourWritesDisable, false);
+			await Check(FdbDatabaseOption.SnapshotReadYourWritesEnable, false);
+			await Check(FdbDatabaseOption.SnapshotReadYourWritesEnable, true);
+		}
+
 		// Inlined from FoundationDB.Tests/TestHelpers.cs (not available outside that assembly).
 		private static async Task AssertThrowsFdbErrorAsync(Func<Task> asyncTest, FdbError expectedCode, string message)
 		{

@@ -82,18 +82,78 @@ namespace FoundationDB.Storage
 		/// <summary>Whether a mutation of this transaction does not have a write conflict range</summary>
 		public bool HasWritesWithoutConflict { get; private set; }
 
-		/// <summary>Whether the transaction tried to read a key with a pending versionstamp, which prevents its commit</summary>
-		public bool AccessedUnreadable { get; private set; }
+		/// <summary>Error of a read that needed a pending versionstamp, which prevents the commit, or <see cref="FdbError.Success"/></summary>
+		public FdbError ReadError { get; private set; }
+
+		/// <summary>Creates the error of a read that needs a pending versionstamp: the commit fails too</summary>
+		public FdbException FailRead(FdbError error = FdbError.AccessedUnreadable)
+		{
+			if (this.ReadError == FdbError.Success) this.ReadError = error;
+			return new(error, "Read or wrote an unreadable key: its versionstamp is only known after the commit");
+		}
 
 		/// <summary>Applies an atomic mutation for a read made by the transaction</summary>
+		/// <remarks>The result for a pending versionstamp has no meaning: a scan can meet such a key outside the range that it needs, and the caller tests this range with <see cref="IsUnreadable"/>.</remarks>
 		public Value Coalesce(Arena arena, Value previous, Mutation mutation)
 		{
-			if (mutation.Op is Operation.VersionStampedKey or Operation.VersionStampedValue)
-			{
-				this.AccessedUnreadable = true;
-				throw new FdbException(FdbError.AccessedUnreadable, "Read or wrote an unreadable key: its versionstamp is only known after the commit");
-			}
+			if (mutation.Op is Operation.VersionStampedValue) return mutation.Parameter;
 			return FdbEmulatedDatabase.ReadYourWritesSnapshot.CoalesceAtomic(arena, previous, mutation);
+		}
+
+		/// <summary>Writes of versionstamped keys in arrival order. The key ends with the 4 bytes of the offset of its stamp.</summary>
+		/// <remarks>They are not with the other writes, because their position is only known at the commit.</remarks>
+		public List<(Key Key, Value Value)> StampedKeys { get; } = [ ];
+
+		/// <summary>Ranges cleared after the first <c>Count</c> entries of <see cref="StampedKeys"/>: the clear also applies to these keys</summary>
+		private List<(int Count, Key Begin, Key End)> ClearsAfterStampedKeys { get; } = [ ];
+
+		/// <summary>Keys with a pending versionstamp, which the transaction cannot read: the value of an entry is <see langword="null"/>, or a clear that made these keys readable again</summary>
+		private OrderedView? Unreadable { get; set; }
+
+		/// <summary>Writes a versionstamped key</summary>
+		/// <param name="key">Key, with the offset of the stamp after it</param>
+		/// <param name="value">Value of the key</param>
+		/// <param name="first">Lowest key that the stamp can give</param>
+		/// <param name="end">Key after the highest one that the stamp can give</param>
+		public void AddStampedKey(Key key, Value value, Key first, Key end)
+		{
+			this.SkipNextConflict = false; // the cluster always adds the conflict range of this key
+			this.StampedKeys.Add((key, value));
+			MarkUnreadable(first, end);
+		}
+
+		/// <summary>Tests if a clear made after the write of a versionstamped key also removes it</summary>
+		/// <param name="index">Index in <see cref="StampedKeys"/></param>
+		/// <param name="completed">Key with its stamp</param>
+		public bool IsStampedKeyCleared(int index, Key completed)
+		{
+			foreach (var (count, begin, end) in this.ClearsAfterStampedKeys)
+			{
+				if (index < count && begin <= completed && completed < end) return true;
+			}
+			return false;
+		}
+
+		public void MarkUnreadable(Key begin, Key end) => (this.Unreadable ??= new()).Mark(new(begin, end, null, noConflict: true));
+
+		public bool HasUnreadableKeys => this.Unreadable is not null;
+
+		/// <summary>Tests if the result of a read of this range depends on a pending versionstamp</summary>
+		public bool IsUnreadable(Key begin, Key end)
+		{
+			if (this.Unreadable is null) return false;
+			foreach (var entry in this.Unreadable.From(begin))
+			{
+				if (entry.Begin >= end) break;
+				if (entry.Value is null) return true;
+			}
+			return false;
+		}
+
+		private void OnClear(Key begin, Key end)
+		{
+			this.Unreadable?.Mark(new(begin, end, Mutation.Clear(), noConflict: true));
+			if (this.StampedKeys.Count > 0) this.ClearsAfterStampedKeys.Add((this.StampedKeys.Count, begin, end));
 		}
 
 		/// <summary>Consumes <see cref="SkipNextConflict"/>, and keeps the conflict ranges of the previous writes that the next mutation replaces.</summary>
@@ -115,15 +175,16 @@ namespace FoundationDB.Storage
 
 		/// <summary>Marks (mutations and explicit conflict ranges alike) accepted so far.</summary>
 		/// <remarks>The "does this transaction write anything" test commit uses; the read-merge paths use <see cref="HasMutations"/>, which ignores conflict-only ranges.</remarks>
-		public int Count => this.Tail.Count + (this.Ordered?.Count ?? 0) + this.ExtraConflicts.Count;
+		public int Count => this.Tail.Count + (this.Ordered?.Count ?? 0) + this.StampedKeys.Count + this.ExtraConflicts.Count;
 
 		/// <summary>Whether any MUTATION has been marked (explicit conflict-only ranges do not affect what a read sees).</summary>
-		public bool HasMutations => this.Tail.Count > 0 || this.Ordered is { Count: > 0 };
+		public bool HasMutations => this.Tail.Count > 0 || this.Ordered is { Count: > 0 } || this.StampedKeys.Count > 0;
 
 		/// <summary>Marks a point mutation over <c>[begin, successor)</c>, superseding whatever was marked at that key before.</summary>
 		public void MarkPoint(Key begin, Key end, Mutation value)
 		{
 			Add(new(begin, end, value, ConsumeSkipNextConflict(begin, end)));
+			if (value.Op is Operation.Clear && value.Next is null) OnClear(begin, end);
 		}
 
 		/// <summary>Replaces the mutation of a key by its result. This is not a new write: the key keeps its conflict range, or stays without one.</summary>
@@ -138,6 +199,7 @@ namespace FoundationDB.Storage
 			bool noConflict = ConsumeSkipNextConflict(begin, end);
 			_ = GetOrdered();
 			Add(new(begin, end, value, noConflict));
+			OnClear(begin, end);
 		}
 
 		private void Add(Entry entry)
@@ -205,7 +267,7 @@ namespace FoundationDB.Storage
 			return view;
 		}
 
-		/// <summary>Every write-conflict range of this transaction (mutations plus explicit ranges), begin-ordered with touching ranges coalesced.</summary>
+		/// <summary>Every write-conflict range of this transaction (mutations plus explicit ranges), begin-ordered with touching ranges coalesced. The ranges of <see cref="StampedKeys"/> are only known at the commit.</summary>
 		public List<(Key Begin, Key End)> GetConflictRanges()
 		{
 			var all = new List<(Key Begin, Key End)>();
