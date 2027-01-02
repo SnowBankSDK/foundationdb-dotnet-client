@@ -868,6 +868,54 @@ namespace FoundationDB.FdbLite.Tests
 		}
 
 		[Test]
+		public void Test_The_Free_List_Blocks_Do_Not_Wait_For_The_Readers()
+		{
+			// A reader holds one generation during 3,000 small commits. Each commit frees two pages that the reader keeps.
+			// The list of free ranges is also written again by each commit: its old blocks must not wait for the reader.
+			const int commits = 3_000;
+			var geometry = FdbLiteGeometry.Uniform(14);
+			using var engine = FdbLiteEngine.Create(new FdbLiteHeapPager(geometry));
+			var value = new byte[100];
+			engine.Write(1, writer =>
+			{
+				for (int i = 0; i < 5_000; i++) { writer.Insert(Slice.FromFixed32BE(i).Span, value); }
+			});
+
+			var pin = engine.BeginRead();
+			using var unpin = SnowBank.Reactive.Disposables.Disposable.Create(() => engine.EndRead(in pin));
+			for (int i = 0; i < commits; i++)
+			{
+				value[0] = (byte) i;
+				engine.Write((ulong) (2 + i), writer => writer.Insert(Slice.FromFixed32BE((i * 7) % 5_000).Span, value));
+			}
+
+			int chain = FdbLiteFreeListChain.CollectChainBlocks(engine.Pager, engine.Durable.FreeListRoot).Count;
+			Log($"{engine.GetStats().PendingReclaimBlocks:N0} blocks wait, chain of {chain} blocks, frontier at {engine.Durable.AllocationFrontier:N0}");
+			Assert.That(chain, Is.GreaterThan(2), "the list must be longer than what fits in the commit slot");
+			Assert.That(engine.GetStats().PendingReclaimBlocks, Is.LessThanOrEqualTo((2 * commits) + (3 * chain)));
+			AssertConservation(engine, "with a reader");
+
+			// the process dies here: the blocks of the old lists must still be in the list of the last commit
+			using var copy = new FdbLiteHeapPager(geometry);
+			copy.Grow(engine.Pager.BlockCount);
+			for (uint block = 0; block < engine.Pager.BlockCount; block++)
+			{
+				copy.WriteBlocks(block, engine.Pager.ReadBlocks(block, 1));
+			}
+			using (var reopened = FdbLiteEngine.Open(copy))
+			{
+				Assert.That(reopened.Durable.Generation, Is.EqualTo(engine.Durable.Generation));
+				AssertConservation(reopened, "after the crash");
+				for (int i = 0; i < 3; i++)
+				{
+					reopened.Write((ulong) (commits + 2 + i), writer => writer.Insert([ 1 ], [ 2 ]));
+					AssertConservation(reopened, $"commit {i} after the crash");
+				}
+				Assert.That(reopened.GetStats().PendingReclaimBlocks, Is.LessThan(20), "no reader is left");
+			}
+		}
+
+		[Test]
 		public void Test_Free_List_Chain_Roundtrip()
 		{
 			// small blocks (4 KiB) so a few hundred entries force a multi-block chain

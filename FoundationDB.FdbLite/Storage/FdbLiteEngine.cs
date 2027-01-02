@@ -588,7 +588,7 @@ namespace FoundationDB.FdbLite
 			{
 				foreach (var block in FdbLiteFreeListChain.CollectChainBlocks(this.Pager, this.Durable.FreeListRoot))
 				{
-					this.Allocator.Free(block, 1, writer.Generation);
+					this.FreeSpace.FreeChainBlock(block, writer.Generation);
 				}
 			}
 			// the list rides the slot when its FINAL range count fits next to this commit's manifest ids
@@ -639,6 +639,8 @@ namespace FoundationDB.FdbLite
 			// hole-punched: promotion is the first moment neither retained header nor any pin can reference them,
 			// so releasing the physical space is safe by the same fence that makes reuse safe
 			this.FreeSpace.Promote(ComputePromoteLimit(this.Durable.Generation + 1), this.PunchFreedSpace ? this.PunchPromotedRange ??= PunchPromotedRangeCore : null);
+			// the blocks of old free lists never wait for a pin: once the slot that names their list is replaced, nothing reads them
+			this.FreeSpace.PromoteChainBlocks(this.Durable.Generation - 1);
 
 			UpdateCommitEma(commitStart);
 		}

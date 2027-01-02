@@ -43,14 +43,21 @@ namespace FoundationDB.FdbLite
 		/// <summary>Ranges awaiting their promotion generation, in freed order (generations are monotonic)</summary>
 		private Queue<(ulong Generation, uint Start, uint Count)> Pending { get; } = new();
 
+		/// <summary>Blocks of old free lists, in freed order. No reader ever reads them, so they wait only for the two commit slots, and never for a pin.</summary>
+		/// <remarks>If they waited for the pins, each commit under a pin would add the blocks of the previous list to the next list, which would then grow at each commit by a part of its own length.</remarks>
+		private Queue<(ulong Generation, uint Block)> PendingChainBlocks { get; } = new();
+
+		/// <summary>Generation of the last range added to <see cref="Pending"/> or to <see cref="PendingChainBlocks"/></summary>
+		private ulong LastFreedGeneration { get; set; }
+
 		/// <summary>Number of reusable ranges (not blocks)</summary>
 		public int ReusableRangeCount => this.Reusable.Count;
 
 		/// <summary>Number of ranges still waiting for promotion</summary>
-		public int PendingRangeCount => this.Pending.Count;
+		public int PendingRangeCount => this.Pending.Count + this.PendingChainBlocks.Count;
 
 		/// <summary>Total number of ranges tracked (the free-list serialization size driver)</summary>
-		public int TotalRangeCount => this.Reusable.Count + this.Pending.Count;
+		public int TotalRangeCount => this.Reusable.Count + this.PendingRangeCount;
 
 		/// <summary>Total reusable blocks (allocation capacity before tail growth)</summary>
 		public long ReusableBlockCount
@@ -63,7 +70,7 @@ namespace FoundationDB.FdbLite
 			}
 		}
 
-		/// <summary>Running total of the blocks in <see cref="Pending"/>, maintained by <see cref="Free"/>/<see cref="Promote"/> so <see cref="PendingBlockCount"/> never walks the queue - a monitoring thread reads it while the writer mutates the queue, and an enumeration there would tear.</summary>
+		/// <summary>Running total of the blocks in <see cref="Pending"/> and <see cref="PendingChainBlocks"/>, maintained by <see cref="Free"/>/<see cref="Promote"/> so <see cref="PendingBlockCount"/> never walks the queue - a monitoring thread reads it while the writer mutates the queue, and an enumeration there would tear.</summary>
 		private long PendingBlocks;
 
 		/// <summary>Total blocks retained only because their generation has not been promoted yet (the FL-21 slow-reader observability number). Safe to read from any thread.</summary>
@@ -73,9 +80,20 @@ namespace FoundationDB.FdbLite
 		public void Free(uint start, uint count, ulong generation)
 		{
 			Contract.Positive(count);
-			Contract.Debug.Requires(this.Pending.Count == 0 || this.Pending.Last().Generation <= generation, "generations are monotonic");
+			Contract.Debug.Requires(this.PendingRangeCount == 0 || this.LastFreedGeneration <= generation, "generations are monotonic");
+			this.LastFreedGeneration = generation;
 			this.Pending.Enqueue((generation, start, count));
 			Volatile.Write(ref this.PendingBlocks, this.PendingBlocks + count);
+		}
+
+		/// <summary>Records a block of the previous free list, which the commit of <paramref name="generation"/> replaces.</summary>
+		/// <remarks>In the file, this block is an ordinary range: no pin survives a restart, so both kinds then follow the same rule.</remarks>
+		public void FreeChainBlock(uint block, ulong generation)
+		{
+			Contract.Debug.Requires(this.PendingRangeCount == 0 || this.LastFreedGeneration <= generation, "generations are monotonic");
+			this.LastFreedGeneration = generation;
+			this.PendingChainBlocks.Enqueue((generation, block));
+			Volatile.Write(ref this.PendingBlocks, this.PendingBlocks + 1);
 		}
 
 		/// <summary>Adds a range read from a stored free list (generation 0 = reusable now).</summary>
@@ -101,6 +119,18 @@ namespace FoundationDB.FdbLite
 				Volatile.Write(ref this.PendingBlocks, this.PendingBlocks - head.Count);
 				InsertReusable(head.Start, head.Count);
 				promoted?.Invoke(head.Start, head.Count);
+			}
+		}
+
+		/// <summary>Moves every block of an old free list, freed at or before <paramref name="reusableUpToInclusive"/>, into the reusable set.</summary>
+		/// <param name="reusableUpToInclusive">Last generation that no commit slot can reach. Pins do not lower it.</param>
+		public void PromoteChainBlocks(ulong reusableUpToInclusive)
+		{
+			while (this.PendingChainBlocks.TryPeek(out var head) && head.Generation <= reusableUpToInclusive)
+			{
+				this.PendingChainBlocks.Dequeue();
+				Volatile.Write(ref this.PendingBlocks, this.PendingBlocks - 1);
+				InsertReusable(head.Block, 1);
 			}
 		}
 
@@ -184,48 +214,53 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>Removes every pending range freed by <paramref name="generation"/> or later: the rollback of an abandoned writer, whose recorded frees would otherwise release pages the durable tree still references.</summary>
-		/// <remarks>Generations are monotonic in the queue, so the removed entries form a contiguous tail; an abandoned generation is never re-entered (the engine hands out strictly increasing generations), so nothing can enqueue behind the removal.</remarks>
+		/// <remarks>The next writer uses the same generation again.</remarks>
 		public void RemovePendingFrom(ulong generation)
 		{
-			if (this.Pending.Count == 0)
+			if (this.PendingRangeCount == 0 || this.LastFreedGeneration < generation)
 			{
 				return;
 			}
+
 			long removedBlocks = 0;
-			var kept = new List<(ulong Generation, uint Start, uint Count)>(this.Pending.Count);
-			foreach (var entry in this.Pending)
-			{
-				if (entry.Generation >= generation)
-				{
-					removedBlocks += entry.Count;
-				}
-				else
-				{
-					kept.Add(entry);
-				}
+			for (int i = this.Pending.Count; i > 0; i--)
+			{ // one full turn of the queue keeps the order
+				var entry = this.Pending.Dequeue();
+				if (entry.Generation < generation) { this.Pending.Enqueue(entry); } else { removedBlocks += entry.Count; }
 			}
-			if (removedBlocks == 0)
+			for (int i = this.PendingChainBlocks.Count; i > 0; i--)
 			{
-				return;
+				var entry = this.PendingChainBlocks.Dequeue();
+				if (entry.Generation < generation) { this.PendingChainBlocks.Enqueue(entry); } else { removedBlocks++; }
 			}
-			this.Pending.Clear();
-			foreach (var entry in kept)
-			{
-				this.Pending.Enqueue(entry);
-			}
+			this.LastFreedGeneration = generation - 1;
 			Volatile.Write(ref this.PendingBlocks, this.PendingBlocks - removedBlocks);
 		}
 
-		/// <summary>Enumerates every tracked range, reusable first (generation 0), then pending in freed order.</summary>
+		/// <summary>Enumerates every tracked range, reusable first (generation 0), then pending by generation.</summary>
 		public IEnumerable<(ulong Generation, uint Start, uint Count)> Enumerate()
 		{
 			foreach (var r in this.Reusable)
 			{
 				yield return (0, r.Start, r.Count);
 			}
+
+			// the reader of the list expects the generations in order
+			using var chainBlocks = this.PendingChainBlocks.GetEnumerator();
+			bool hasChainBlock = chainBlocks.MoveNext();
 			foreach (var p in this.Pending)
 			{
+				while (hasChainBlock && chainBlocks.Current.Generation < p.Generation)
+				{
+					yield return (chainBlocks.Current.Generation, chainBlocks.Current.Block, 1);
+					hasChainBlock = chainBlocks.MoveNext();
+				}
 				yield return p;
+			}
+			while (hasChainBlock)
+			{
+				yield return (chainBlocks.Current.Generation, chainBlocks.Current.Block, 1);
+				hasChainBlock = chainBlocks.MoveNext();
 			}
 		}
 
