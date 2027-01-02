@@ -201,6 +201,34 @@ namespace FoundationDB.Client.Tests
 			Assert.That(db.Time, Is.SameAs(fake), "the provider must resolve the DI-registered TimeProvider onto the database");
 		}
 
+		[Test]
+		public async Task Test_ReadOnly_Database_With_A_Missing_Root_Path_Throws_When_It_Opens()
+		{
+			using var store = FdbLiteStore.CreateInMemory(FdbLiteGeometry.Default, apiVersion: 730);
+			var path = FdbPath.Absolute("Tests", "MissingRoot");
+
+			// the same exception as on a real cluster
+			Assert.That(
+				() => store.OpenDatabase(path, readOnly: true, ownsStore: false),
+				Throws.InvalidOperationException.With.Message.EqualTo("The root directory '/Tests/MissingRoot' does not exist in the database, and a read-only database cannot create it.")
+			);
+
+			// a writable database creates the root directory when it opens
+			using (var db = store.OpenDatabase(path, readOnly: false, ownsStore: false))
+			{
+				Assert.That(db.IsReadOnly, Is.False);
+			}
+
+			// the read-only database then opens it, and cannot write
+			using (var db = store.OpenDatabase(path, readOnly: true, ownsStore: false))
+			{
+				Assert.That(db.IsReadOnly, Is.True);
+				var subspace = await db.ReadAsync(tr => db.Root.Resolve(tr).AsTask(), this.Cancellation);
+				Assert.That(subspace, Is.Not.Null);
+				Assert.That(async () => await db.WriteAsync(tr => { }, this.Cancellation), Throws.InvalidOperationException);
+			}
+		}
+
 	}
 
 }

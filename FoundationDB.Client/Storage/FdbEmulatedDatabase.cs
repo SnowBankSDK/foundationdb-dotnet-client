@@ -2284,7 +2284,9 @@ namespace FoundationDB.Storage
 
 		/// <summary>Opens a database on this store.</summary>
 		/// <param name="rootPath">Root path of the database, or <see langword="null"/> for the cluster root.</param>
-		/// <param name="readOnly">Whether the database is read-only.</param>
+		/// <param name="readOnly">Whether the database is read-only. A read-only database does not create its root directory.</param>
+		/// <exception cref="InvalidOperationException">If the database is read-only and its root directory does not exist.</exception>
+		/// <remarks>The root directory of a writable database is created when the database opens, as on a cluster. The root directory of a read-only database must already exist. The calling thread waits for this transaction.</remarks>
 		/// <param name="ownsStore">When <see langword="true"/> (the default, for a standalone store), disposing the returned database disposes this store. When <see langword="false"/>, the store is shared by several databases (a provider opened it from <see cref="FakeDbProviderOptions.Store"/>), and disposing one database must leave the store alive for the others; the store's owner disposes it.</param>
 		public FdbDatabase OpenDatabase(FdbPath? rootPath, bool readOnly, bool ownsStore = true)
 		{
@@ -2296,6 +2298,12 @@ namespace FoundationDB.Storage
 
 			var directory = FdbDirectoryLayer.Create(SubspaceLocation.Root);
 			var root = new FdbDirectorySubspaceLocation(rootPath ?? FdbPath.Root);
+
+			if (root.Path.Count != 0)
+			{ // open or create the root directory through a database that does not own the store, so that the store stays alive after an error
+				using var probe = FdbDatabase.Create(new NonOwningHandler(this), FdbDirectoryLayer.Create(SubspaceLocation.Root), root, readOnly, this.LifeTime.Token, this.Time);
+				Fdb.Directory.SwitchToNamedPartitionAsync(probe, root.Path, this.LifeTime.Token).GetAwaiter().GetResult();
+			}
 
 			IFdbDatabaseHandler handler = ownsStore ? this : new NonOwningHandler(this);
 			return FdbDatabase.Create(handler, directory, root, readOnly, this.LifeTime.Token, this.Time);
