@@ -3206,6 +3206,79 @@ namespace SnowBank.Data.Tuples.Binary
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		public static BigInteger? DeserializeBigIntegerNullable(ReadOnlySpan<byte> slice) => !IsNilSegment(slice) ? DeserializeBigInteger(slice) : null;
 
+		/// <summary>Number of ticks between 0001-01-01 and the Unix epoch</summary>
+		private const long UnixEpochTicks = 621355968000000000L;
+
+		/// <summary>Converts a number of days since the Unix epoch, as written for a date, into a number of ticks since 0001-01-01</summary>
+		/// <returns>Number of ticks, or a value outside the range of <see cref="DateTime"/> when <paramref name="days"/> is outside that range</returns>
+		/// <remarks>
+		/// <para>A 64-bit float of days holds one value in every 2 to 4 ticks for a date between 1992 and 2059, and fewer for a later date.
+		/// Several dates share one written form, so the original ticks cannot always be read back.</para>
+		/// <para>The result is the whole millisecond that has this written form when there is one, or else the closest float of ticks.</para>
+		/// </remarks>
+		private static long DaysSinceEpochToTicks(double days)
+		{
+			// 0001-01-01 is 719,162 days before the epoch, and 9999-12-31 is 2,932,896 days after
+			if (!(days >= -719_163.0 && days <= 2_932_897.0))
+			{ // also true for NaN
+				return days < 0 ? long.MinValue : long.MaxValue;
+			}
+
+			//note: we can't use TimeSpan.FromDays(...) because it rounds to the nearest millisecond!
+			long ticks = UnixEpochTicks + (long) Math.Round(days * TimeSpan.TicksPerDay);
+
+			if (ticks > DateTime.MaxValue.Ticks && IsWrittenAs(DateTime.MaxValue.Ticks, days))
+			{ // the last ticks before the upper bound are written as the start of the next day
+				return DateTime.MaxValue.Ticks;
+			}
+
+			long remainder = ticks % TimeSpan.TicksPerMillisecond;
+			if (remainder != 0)
+			{
+				long rounded = remainder < (TimeSpan.TicksPerMillisecond / 2) ? ticks - remainder : ticks + (TimeSpan.TicksPerMillisecond - remainder);
+				if (IsWrittenAs(rounded, days))
+				{
+					return rounded;
+				}
+			}
+
+			if (ticks is > (UnixEpochTicks - (1L << 53)) and < (UnixEpochTicks + (1L << 53)) && !IsWrittenAs(ticks, days))
+			{ // between 1941 and 1998 every tick has its own float, and the closest tick can have another written form
+				if (IsWrittenAs(ticks - 1, days)) return ticks - 1;
+				if (IsWrittenAs(ticks + 1, days)) return ticks + 1;
+			}
+
+			return ticks;
+
+			// must be the same expression as in TupleParser.WriteDateTime
+			static bool IsWrittenAs(long ticks, double days) => ((ticks - UnixEpochTicks) / (double) TimeSpan.TicksPerDay) == days;
+		}
+
+		/// <summary>Converts a number of seconds, as written for a duration, into a number of ticks</summary>
+		/// <remarks>The result is exact for a duration below 2^51 ticks (7 years). Above, it is the whole millisecond that has this written form when there is one, or else the closest float of ticks.</remarks>
+		private static long SecondsToTicks(double seconds)
+		{
+			//note: We can't use TimeSpan.FromSeconds(...) because it rounds to the nearest millisecond!
+			double ticks = Math.Round(seconds * TimeSpan.TicksPerSecond);
+
+			// 2^63 is the first float above long.MaxValue
+			if (ticks >= 9223372036854775808.0) return long.MaxValue;
+			if (ticks <= -9223372036854775808.0) return long.MinValue;
+
+			long value = (long) ticks;
+			if (value is > (1L << 51) or < -(1L << 51))
+			{
+				long remainder = value % TimeSpan.TicksPerMillisecond;
+				if (remainder < 0) remainder += TimeSpan.TicksPerMillisecond;
+				long rounded = remainder < (TimeSpan.TicksPerMillisecond / 2) ? value - remainder : value + (TimeSpan.TicksPerMillisecond - remainder);
+				if (rounded != value && new TimeSpan(rounded).TotalSeconds == seconds)
+				{
+					return rounded;
+				}
+			}
+			return value;
+		}
+
 		/// <summary>Deserializes a tuple segment into a <see cref="DateTime"/> (UTC)</summary>
 		/// <param name="slice">Slice that contains a single packed element</param>
 		/// <returns>DateTime in UTC</returns>
@@ -3231,10 +3304,7 @@ namespace SnowBank.Data.Tuples.Binary
 
 				case TupleTypes.Double:
 				{ // Number of days since Epoch
-					const long UNIX_EPOCH_TICKS = 621355968000000000L;
-					//note: we can't use TimeSpan.FromDays(...) because it rounds to the nearest millisecond!
-					long ticks = UNIX_EPOCH_TICKS + (long) (TupleParser.ParseDouble(slice) * TimeSpan.TicksPerDay);
-					return new DateTime(ticks, DateTimeKind.Utc);
+					return new DateTime(DaysSinceEpochToTicks(TupleParser.ParseDouble(slice)), DateTimeKind.Utc);
 				}
 
 				case TupleTypes.Quadruple:
@@ -3287,10 +3357,7 @@ namespace SnowBank.Data.Tuples.Binary
 
 				case TupleTypes.Double:
 				{ // Number of days since Epoch
-					const long UNIX_EPOCH_TICKS = 621355968000000000L;
-					//note: we can't use TimeSpan.FromDays(...) because it rounds to the nearest millisecond!
-					long ticks = UNIX_EPOCH_TICKS + (long)(TupleParser.ParseDouble(slice) * TimeSpan.TicksPerDay);
-					return new DateTimeOffset(new DateTime(ticks, DateTimeKind.Utc));
+					return new DateTimeOffset(new DateTime(DaysSinceEpochToTicks(TupleParser.ParseDouble(slice)), DateTimeKind.Utc));
 				}
 
 				case TupleTypes.Quadruple:
@@ -3345,8 +3412,7 @@ namespace SnowBank.Data.Tuples.Binary
 				}
 				case TupleTypes.Double:
 				{ // Number of seconds
-					//note: We can't use TimeSpan.FromSeconds(...) because it rounds to the nearest millisecond!
-					return new TimeSpan((long) (TupleParser.ParseDouble(slice) * TimeSpan.TicksPerSecond));
+					return new TimeSpan(SecondsToTicks(TupleParser.ParseDouble(slice)));
 				}
 				case TupleTypes.Quadruple:
 				{ // Number of seconds
