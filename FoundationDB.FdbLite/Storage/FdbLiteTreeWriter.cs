@@ -796,7 +796,7 @@ namespace FoundationDB.FdbLite
 			return total;
 		}
 
-		/// <summary>One unit of range-clearing work: the cells of the first leaf, or one run of whole children between the
+		/// <summary>One unit of range-clearing work: some cells of the first leaf, or one run of whole children between the
 		/// paths to <paramref name="begin"/> and to <paramref name="end"/>, or the cells of the last leaf. Returns 0 when the range holds nothing more.</summary>
 		private long RemoveRangeStep(ReadOnlySpan<byte> begin, ReadOnlySpan<byte> end)
 		{
@@ -813,14 +813,15 @@ namespace FoundationDB.FdbLite
 			{
 				last++;
 			}
-			if (last > first)
+			bool whole = last - first == cellCount; // the first leaf goes away with the whole children that follow it
+			if (last > first && !whole)
 			{
 				DropLeafSlots(leafId, page, first, last, pathPages, pathChildren, depth);
 				CollapseRoot();
 				return last - first;
 			}
 
-			// The first leaf has nothing left in the range. The rest is between the path to `begin` and the path to `end`:
+			// The first leaf has nothing left in the range, or nothing left outside of it. The rest is between the path to `begin` and the path to `end`:
 			//
 			//              [ page on both paths ]
 			//               /    |   |   |    \
@@ -834,7 +835,12 @@ namespace FoundationDB.FdbLite
 			uint endLeaf = DescendToLeaf(end, endPages, endChildren, out int endDepth);
 			if (endLeaf == leafId)
 			{
-				return 0;
+				if (whole)
+				{
+					DropLeafSlots(leafId, page, first, last, pathPages, pathChildren, depth);
+					CollapseRoot();
+				}
+				return last - first;
 			}
 			Contract.Debug.Assert(endDepth == depth, "all the leaves are at the same depth");
 
@@ -842,9 +848,10 @@ namespace FoundationDB.FdbLite
 			{
 				var parent = ReadPage(pathPages[level]);
 				bool common = endPages[level] == pathPages[level];
-				int from = pathChildren[level] + 1;
+				int from = pathChildren[level] + (whole ? 0 : 1);
 				int to = common ? endChildren[level] : FdbLiteTreePage.GetChildCount(parent);
-				if (to > from)
+				whole = from == 0 && !common; // every child of this page is in the range: the page goes away with its own siblings
+				if (to > from && !whole)
 				{
 					return DropChildRun(pathPages, pathChildren, level, parent, from, to);
 				}

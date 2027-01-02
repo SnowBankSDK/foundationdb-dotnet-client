@@ -174,7 +174,7 @@ namespace FoundationDB.FdbLite.Tests
 		}
 
 		[Test]
-		public void Test_A_Range_Clear_Does_Not_Visit_Every_Leaf()
+		public void Test_A_Range_Clear_Does_Not_Visit_Every_Leaf([Values("inside a leaf", "first key", "before the first key")] string from)
 		{
 			// long keys give a tree with three levels or more
 			static byte[] LongKey(int id)
@@ -185,6 +185,8 @@ namespace FoundationDB.FdbLite.Tests
 				return key;
 			}
 
+			int first = from == "inside a leaf" ? 1_000 : 0;
+			byte[] begin = from == "before the first key" ? [ ] : LongKey(first);
 			for (int end = 2_000; end <= 30_000; end += 4_000)
 			{
 				using var engine = FdbLiteEngine.Create(new FdbLiteHeapPager(FdbLiteGeometry.Uniform(14)));
@@ -194,7 +196,7 @@ namespace FoundationDB.FdbLite.Tests
 				});
 				{
 					var writer = engine.BeginWrite();
-					Assert.That(writer.RemoveRange(LongKey(1_000), LongKey(end)), Is.EqualTo(end - 1_000));
+					Assert.That(writer.RemoveRange(begin, LongKey(end)), Is.EqualTo(end - first));
 					Assert.That(writer.LeafDescents, Is.LessThan(20), $"clear up to {end}");
 					engine.Commit(writer, 2);
 					Assert.That(engine.CheckIntegrity(), Is.Empty, $"clear up to {end}");

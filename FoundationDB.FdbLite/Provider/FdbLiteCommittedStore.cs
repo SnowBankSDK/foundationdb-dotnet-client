@@ -72,7 +72,7 @@ namespace FoundationDB.FdbLite
 		private IFdbLitePager ReadPager => this.Writer?.PagerView ?? this.Engine.Pager;
 
 		/// <inheritdoc />
-		public int Count => (int) (this.Writer != null ? (ulong) ((long) this.FrozenKeyCount + this.Writer.KeyCountDelta) : this.FrozenKeyCount);
+		public int Count => (int) Math.Min(int.MaxValue, (long) this.FrozenKeyCount + (this.Writer?.KeyCountDelta ?? 0));
 
 		#region Reads...
 
