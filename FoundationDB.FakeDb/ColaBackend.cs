@@ -70,6 +70,9 @@ namespace FoundationDB.FakeDb
 		public int RetainedVersions => int.MaxValue;
 
 		/// <inheritdoc />
+		public bool CopiesData => false;
+
+		/// <inheritdoc />
 		public void Pin(long version)
 		{
 		}

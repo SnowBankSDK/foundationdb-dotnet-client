@@ -51,13 +51,25 @@ namespace FoundationDB.Storage
 	{
 
 		[PublicAPI]
-		[DebuggerDisplay("Id={Id}, Version={Inner.Version}, Writes={Writes.Count}, Reads={ReadConflicts.Count}")]
+		[DebuggerDisplay("Id={Id}, Version={Committed?.Version}, Writes={Writes.Count}, Reads={ReadConflicts.Count}")]
 		public sealed record ReadYourWritesSnapshot
 		{
 
 			private static long IdCounter = 0;
 
-			private Snapshot Inner { get; }
+			/// <summary>Committed snapshot that the transaction reads, or <see langword="null"/> while the transaction only writes</summary>
+			private Snapshot? Committed { get; set; }
+
+			private Snapshot Inner => this.Committed ?? throw new InvalidOperationException("The transaction does not have a read version yet");
+
+			/// <summary>Timestamp of the store clock when the transaction took its read version</summary>
+			internal long StartedAt { get; private set; }
+
+			/// <summary>Whether the store keeps the pages of the committed snapshot for this transaction</summary>
+			internal bool IsPinned { get; set; }
+
+			/// <summary>Whether the transaction has a read version</summary>
+			internal bool HasReadVersion => this.Committed != null;
 
 			/// <summary>The transaction's write buffer: mutations and their conflict extents (see <see cref="FdbWriteMap"/>).</summary>
 			internal FdbWriteMap Writes { get; } = new();
@@ -68,12 +80,20 @@ namespace FoundationDB.Storage
 
 			private long Id { get; }
 
-			public ReadYourWritesSnapshot(Snapshot inner, Arena arena)
+			public ReadYourWritesSnapshot(Arena arena)
 			{
-				this.Inner = inner;
 				this.Arena = arena;
 				this.Id = Interlocked.Increment(ref IdCounter);
-				Kenobi($"!! #{this.Id} started new trans at rv {inner.Version}");
+			}
+
+			/// <summary>Sets the committed snapshot that the transaction reads</summary>
+			internal void Start(Snapshot committed, long timestamp)
+			{
+				Contract.Debug.Requires(this.Committed == null);
+				this.Committed = committed;
+				this.StartedAt = timestamp;
+				this.IsPinned = true;
+				Kenobi($"!! #{this.Id} started new trans at rv {committed.Version}");
 			}
 
 			public long Version => this.Inner.Version;
@@ -1132,7 +1152,7 @@ namespace FoundationDB.Storage
 
 					if (this.Writes.Count > 0)
 					{
-						conflicts = store.CopyConflictsWithPruning(conflicts);
+						conflicts = store.CopyConflictsWithPruning(conflicts, ref arena);
 						foreach (var x in this.Writes.GetConflictRanges())
 						{
 							conflicts.Mark(arena.InternKey(x.Begin), arena.InternKey(x.End), commitVersion);
@@ -1368,6 +1388,13 @@ namespace FoundationDB.Storage
 		/// <summary>Base delay before the first retry after a retryable error (when <see cref="RetryDelayMaximum"/> enables the backoff); defaults to 1 ms</summary>
 		public TimeSpan RetryDelayInitial { get; set; } = TimeSpan.FromMilliseconds(1);
 
+		/// <summary>Maximum age of the read version of a transaction. Older transactions fail with <see cref="FdbError.TransactionTooOld"/>, and the store takes back the pages that they use. Defaults to the 5 seconds of a real cluster.</summary>
+		/// <remarks>The age is measured with <see cref="Time"/>. Use <see cref="Timeout.InfiniteTimeSpan"/> to remove the limit: the store then grows for as long as a transaction stays open.</remarks>
+		public TimeSpan MaximumTransactionAge { get; set; } = FdbSnapshotRetention.DefaultWindow;
+
+		/// <summary>Transactions that have a read version, in the order they took it</summary>
+		private LinkedList<TransactionHandler> StartedTransactions { get; } = new();
+
 		/// <summary>Cap on the exponential retry backoff. <b>Defaults to zero, which disables the wait entirely</b> - a retryable
 		/// error retries immediately, so normal tests run at full speed. Raise it (e.g. 1 s) to emulate realistic recovery
 		/// timing in a "broken cluster" test; the delay rides <see cref="Time"/>, so under a fake clock it costs zero real time.</summary>
@@ -1421,13 +1448,21 @@ namespace FoundationDB.Storage
 		/// <summary>Conflict-map size that arms the next prune attempt; doubles from the survivor count after each prune, so the amortized cost stays a constant factor of the copy the prune replaces.</summary>
 		private int ConflictPruneThreshold { get; set; } = 128;
 
+		/// <summary>Size of the arena that causes its replacement, when the committed data does not use it</summary>
+		private long ArenaThreshold { get; set; } = 1 << 20;
+
 		/// <summary>Copies the head's conflict map for the committing writer, pruning the ranges below <see cref="ConflictFloor"/> once the map has grown past the prune threshold.</summary>
 		/// <remarks>Called under the global write lock. A pruned range cannot influence any future commit: a writer with a read version below the floor is rejected before the conflict check. With <see cref="FdbSnapshotRetention.KeepEverything"/> the floor never moves, nothing is ever pruned, and this is a plain copy.</remarks>
-		internal ColaRangeDictionary<Key, long> CopyConflictsWithPruning(ColaRangeDictionary<Key, long> conflicts)
+		internal ColaRangeDictionary<Key, long> CopyConflictsWithPruning(ColaRangeDictionary<Key, long> conflicts, ref Arena arena)
 		{
-			if (conflicts.Count < this.ConflictPruneThreshold)
+			bool replaceArena = this.Backend.CopiesData && arena.Allocated > this.ArenaThreshold;
+			if (conflicts.Count < this.ConflictPruneThreshold && !replaceArena)
 			{
 				return conflicts.Copy();
+			}
+			if (replaceArena)
+			{ // older snapshots still use the previous arena: its buffers go to the GC and not back to the pool
+				arena = new Arena(128 * 1024, 512 * 1024, ArrayPool<byte>.Shared);
 			}
 			long floor = this.ConflictFloor;
 			var pruned = new ColaRangeDictionary<Key, long>(Key.Comparer.Default);
@@ -1435,8 +1470,12 @@ namespace FoundationDB.Storage
 			{
 				if (entry.Value >= floor)
 				{
-					pruned.Mark(entry.Begin, entry.End, entry.Value);
+					pruned.Mark(arena.InternKey(entry.Begin), arena.InternKey(entry.End), entry.Value);
 				}
+			}
+			if (replaceArena)
+			{
+				this.ArenaThreshold = Math.Max(1 << 20, arena.Allocated * 4);
 			}
 			this.ConflictPrunes++;
 			this.ConflictPruneThreshold = Math.Max(128, pruned.Count * 2);
@@ -1485,7 +1524,7 @@ namespace FoundationDB.Storage
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		private static bool IsMetadataVersionKey(in Key key) => key.Equals(SpecialKeys.SystemMetadataVersion);
 
-		private static Exception ErrorCannotAccessSystemKeys() => new InvalidOperationException("TODO: cannot access system keys");
+		private static Exception ErrorCannotAccessSystemKeys() => new FdbException(FdbError.KeyOutsideLegalRange, "Key outside legal range: the transaction does not have access to the system keys");
 
 		internal static void ComputeAtomicAdd(Span<byte> buffer, ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)
 		{
@@ -1550,6 +1589,7 @@ namespace FoundationDB.Storage
 
 		public void Dispose()
 		{
+			EndStartedTransactions();
 			if (!this.IsClosed)
 			{
 				this.IsClosed = true;
@@ -1612,24 +1652,80 @@ namespace FoundationDB.Storage
 
 		Task IFdbDatabaseHandler.CreateSnapshotAsync(ReadOnlySpan<char> uid, ReadOnlySpan<char> snapCommand, CancellationToken ct) => throw new NotImplementedException();
 
-		protected internal Task<ReadYourWritesSnapshot> StartNewSnapshot(Arena arena, CancellationToken ct)
+		/// <summary>Gives a read version to a transaction. The caller holds the lock of the transaction, and the global lock in any mode.</summary>
+		private void StartTransaction(TransactionHandler handler, ReadYourWritesSnapshot target, Snapshot snapshot)
 		{
-			if (ct.IsCancellationRequested) return Task.FromCanceled<ReadYourWritesSnapshot>(ct);
-			using (this.GlobalLock.GetReadLock())
+			this.Backend.Pin(snapshot.Version);
+			target.Start(snapshot, this.Time.GetTimestamp());
+			lock (this.StartedTransactions)
 			{
-				if (ct.IsCancellationRequested)
-				{
-					return Task.FromCanceled<ReadYourWritesSnapshot>(ct);
-				}
-
-				var snapshot = this.CurrentSnapshotUnsafe;
-				Contract.Debug.Assert(snapshot != null && snapshot.Version == this.ReadVersion);
-				this.Backend.Pin(snapshot.Version);
-				return Task.FromResult(new ReadYourWritesSnapshot(snapshot, arena));
+				handler.StartedNode = this.StartedTransactions.AddLast(handler);
 			}
 		}
 
-		protected internal Task<ReadYourWritesSnapshot> StartSnapshotAtVersion(Arena arena, long version, CancellationToken ct)
+		/// <summary>Takes back the pages used by a transaction that ends. The caller holds the lock of the transaction.</summary>
+		internal void EndTransaction(TransactionHandler handler, ReadYourWritesSnapshot target)
+		{
+			if (!target.IsPinned) return;
+			target.IsPinned = false;
+			lock (this.StartedTransactions)
+			{
+				this.StartedTransactions.Remove(handler.StartedNode!);
+				handler.StartedNode = null;
+			}
+			this.Backend.Release(target.Version);
+		}
+
+		/// <summary>Tests if the read version of a transaction is older than <see cref="MaximumTransactionAge"/></summary>
+		internal bool IsTooOld(ReadYourWritesSnapshot snapshot)
+		{
+			var limit = this.MaximumTransactionAge;
+			return limit != Timeout.InfiniteTimeSpan && this.Time.GetElapsedTime(snapshot.StartedAt) > limit;
+		}
+
+		/// <summary>Takes back the pages of the transactions that are too old. Called under the global write lock.</summary>
+		/// <returns>Oldest read version still in use, or <see cref="long.MaxValue"/></returns>
+		private long ExpireTransactions()
+		{
+			long oldest = long.MaxValue;
+			lock (this.StartedTransactions)
+			{
+				var node = this.StartedTransactions.First;
+				while (node != null)
+				{
+					var next = node.Next;
+					long version = node.Value.ExpireOrGetVersion();
+					if (version < oldest) oldest = version;
+					node = next;
+				}
+			}
+			return oldest;
+		}
+
+		/// <summary>Ends every transaction that has a read version, because the store closes</summary>
+		private void EndStartedTransactions()
+		{
+			using (this.GlobalLock.GetWriteLock())
+			{ // after this point, no transaction can take a read version
+				this.IsClosing = true;
+			}
+			while (true)
+			{
+				TransactionHandler? handler;
+				lock (this.StartedTransactions)
+				{
+					handler = this.StartedTransactions.First?.Value;
+				}
+				if (handler == null) return;
+				handler.Abort(); // waits for the end of a read in progress
+			}
+		}
+
+		private bool IsClosing { get; set; }
+
+		private static FdbException ErrorClosed() => new(FdbError.TransactionCancelled, "The store is closed");
+
+		protected internal Task<ReadYourWritesSnapshot> StartNewSnapshot(TransactionHandler handler, ReadYourWritesSnapshot target, CancellationToken ct)
 		{
 			if (ct.IsCancellationRequested) return Task.FromCanceled<ReadYourWritesSnapshot>(ct);
 			using (this.GlobalLock.GetReadLock())
@@ -1638,12 +1734,31 @@ namespace FoundationDB.Storage
 				{
 					return Task.FromCanceled<ReadYourWritesSnapshot>(ct);
 				}
+				if (this.IsClosing) return Task.FromException<ReadYourWritesSnapshot>(ErrorClosed());
+
+				var snapshot = this.CurrentSnapshotUnsafe;
+				Contract.Debug.Assert(snapshot != null && snapshot.Version == this.ReadVersion);
+				StartTransaction(handler, target, snapshot);
+				return Task.FromResult(target);
+			}
+		}
+
+		protected internal Task<ReadYourWritesSnapshot> StartSnapshotAtVersion(TransactionHandler handler, ReadYourWritesSnapshot target, long version, CancellationToken ct)
+		{
+			if (ct.IsCancellationRequested) return Task.FromCanceled<ReadYourWritesSnapshot>(ct);
+			using (this.GlobalLock.GetReadLock())
+			{
+				if (ct.IsCancellationRequested)
+				{
+					return Task.FromCanceled<ReadYourWritesSnapshot>(ct);
+				}
+				if (this.IsClosing) return Task.FromException<ReadYourWritesSnapshot>(ErrorClosed());
 				if (!this.Snapshots.TryGetValue(version, out var snapshot))
 				{ // outside the backend's retention window (or never a published version at all)
 					return Task.FromException<ReadYourWritesSnapshot>(new FdbException(FdbError.TransactionTooOld, $"Version {version} is no longer retained by this store"));
 				}
-				this.Backend.Pin(snapshot.Version);
-				return Task.FromResult(new ReadYourWritesSnapshot(snapshot, arena));
+				StartTransaction(handler, target, snapshot);
+				return Task.FromResult(target);
 			}
 		}
 
@@ -1689,20 +1804,27 @@ namespace FoundationDB.Storage
 			}
 		}
 
-		internal async Task<long> Commit<TCursor>(TransactionHandler<TCursor> handler, CancellationToken ct)
+		/// <summary>Commits a transaction. The caller holds the lock of the transaction.</summary>
+		internal long Commit<TCursor>(TransactionHandler<TCursor> handler, CancellationToken ct)
 			where TCursor : struct, IFdbCommittedCursor
 		{
 			ct.ThrowIfCancellationRequested();
-			var snapshot = await handler.GetSnapshot(ct);
+			var snapshot = handler.GetWriteSnapshot();
 
 			List<WatchNode>? watchesToTrigger = null;
 
 			using (this.GlobalLock.GetUpgradableReadLock())
 			{
 				ct.ThrowIfCancellationRequested();
+				if (this.IsClosing) throw ErrorClosed();
 				var rv = this.ReadVersion;
 				var current = this.CurrentSnapshotUnsafe;
 				Contract.Debug.Assert(current.Version == rv);
+				if (!handler.HasReadVersion)
+				{ // the transaction did not read anything
+					StartTransaction(handler, snapshot, current);
+					handler.SnapshotTask = Task.FromResult(snapshot);
+				}
 				long commitVersion;
 				Snapshot? updated;
 				VersionStamp stamp;
@@ -1733,7 +1855,8 @@ namespace FoundationDB.Storage
 
 						if (updated != null)
 						{
-							updated = PublishSnapshot(updated, commitVersion);
+							long oldest = ExpireTransactions();
+							updated = PublishSnapshot(updated, commitVersion, oldest);
 							// native FDB stores the idempotency id of every committed transaction under \xff\x02/idmp/; mirror that so a maybe-committed retry can resolve "did my commit land?"
 							if (!handler.IdempotencyId.IsNull) RecordIdempotencyId(handler.IdempotencyId, commitVersion);
 						}
@@ -1898,7 +2021,7 @@ namespace FoundationDB.Storage
 
 		/// <summary>Called under the global write lock: makes a committed snapshot durable through the backend, publishes it as the current state, and trims the retained window; returns the instance the rest of the commit works with.</summary>
 		/// <remarks>The backend can hand back a different committed store than the one that was written to (a persistent one freezes its writable generation into a readable view at the new durable root), so the published snapshot is a re-wrap rather than <paramref name="updated"/> itself.</remarks>
-		private Snapshot PublishSnapshot(Snapshot updated, long commitVersion)
+		private Snapshot PublishSnapshot(Snapshot updated, long commitVersion, long oldestReadVersion)
 		{
 			var published = ReplaceSnapshotStore(updated, this.Backend.Publish(updated.Data, commitVersion));
 
@@ -1906,12 +2029,12 @@ namespace FoundationDB.Storage
 			this.Snapshots[commitVersion] = published;
 			this.RetentionContext.Entries.Add(new(commitVersion, this.Time.GetUtcNow()));
 			this.ReadVersion = commitVersion;
-			TrimRetainedSnapshots();
+			TrimRetainedSnapshots(oldestReadVersion);
 			return published;
 		}
 
 		/// <summary>Drops the published versions the backend can no longer serve, then the ones the retention policy reclaims; a read at a dropped version fails with <see cref="FdbError.TransactionTooOld"/>.</summary>
-		private void TrimRetainedSnapshots()
+		private void TrimRetainedSnapshots(long oldestReadVersion)
 		{
 			var ctx = this.RetentionContext;
 
@@ -1924,6 +2047,10 @@ namespace FoundationDB.Storage
 					this.Snapshots.Remove(ctx.Entries[0].Version);
 					ctx.Entries.RemoveAt(0);
 				}
+
+				// a commit can only have a read version that an open transaction uses now, or that a new transaction can still take
+				long floor = Math.Min(ctx.Entries[0].Version, oldestReadVersion);
+				if (floor > this.ConflictFloor) this.ConflictFloor = floor;
 			}
 
 			// then the policy, over what remains
@@ -1940,17 +2067,10 @@ namespace FoundationDB.Storage
 					}
 				}
 
-				// only a POLICY drop advances the conflict-history floor: the policy expresses the window
-				// semantics (time or count), so what it drops is truly aged out. A ceiling trim above does
-				// not move the floor: a backend that reclaims old PAGES only limits which versions a read
-				// can start at, and a writer with an older read version stays committable against the full
-				// conflict history, which is how the store behaved before the floor existed.
+				// the policy expresses the window semantics (time or count): a transaction with a read version that it drops cannot commit anymore
 				this.ConflictFloor = ctx.Entries[0].Version;
 			}
 		}
-
-		/// <summary>A transaction is done with its resolved snapshot (dispose or reset): releases the pin taken when it started.</summary>
-		protected internal void OnTransactionEnd(ReadYourWritesSnapshot snapshot) => this.Backend.Release(snapshot.Version);
 
 		/// <summary>Re-wraps a snapshot around a replacement committed store, keeping its version, conflicts, stamp and arena.</summary>
 		protected static Snapshot ReplaceSnapshotStore(Snapshot snapshot, IFdbCommittedStore data) => new(snapshot.Version, data, snapshot.Conflicts, snapshot.Stamp, snapshot.Arena);
@@ -2042,6 +2162,15 @@ namespace FoundationDB.Storage
 			/// <summary>Returns the transaction's read-your-writes snapshot, waiting for it if it has not been started yet.</summary>
 			public abstract ReadYourWritesSnapshot GetSnapshotBlocking();
 
+			/// <summary>Position in the list of transactions that have a read version</summary>
+			internal LinkedListNode<TransactionHandler>? StartedNode { get; set; }
+
+			/// <summary>Gives back the pages of this transaction if it is too old, or returns its read version. Called under the global write lock.</summary>
+			internal abstract long ExpireOrGetVersion();
+
+			/// <summary>Ends this transaction because the store closes</summary>
+			internal abstract void Abort();
+
 		}
 
 		public class TransactionHandler<TCursor> : TransactionHandler, IFdbTransactionHandler
@@ -2061,6 +2190,22 @@ namespace FoundationDB.Storage
 			{
 				this.Context = context;
 				this.Scratch = new Arena(16 * 1024, 128 * 1024, BufferPool);
+				this.CreatedAt = store.Time.GetTimestamp();
+			}
+
+			/// <summary>Timestamp of the creation, or of the last explicit reset: a timeout starts there, and not at the last retry</summary>
+			private long CreatedAt { get; set; }
+
+			/// <summary>Writes of this transaction, and the snapshot that it reads once it has a read version</summary>
+			private ReadYourWritesSnapshot? Current { get; set; }
+
+			internal bool HasReadVersion => this.Current is { HasReadVersion: true };
+
+			/// <summary>Returns the snapshot of this transaction for a write, which does not need a read version. The caller holds the lock.</summary>
+			internal ReadYourWritesSnapshot GetWriteSnapshot()
+			{
+				if (this.IsClosed) throw CreateError(FdbError.TransactionCancelled);
+				return this.Current ??= new(this.Scratch);
 			}
 
 			public FdbOperationContext Context { get; }
@@ -2083,25 +2228,87 @@ namespace FoundationDB.Storage
 			/// <summary>Gives up the snapshot of this transaction. The caller holds the lock.</summary>
 			private void EndSnapshot()
 			{
-				if (TryGetSnapshot(out var snapshot))
-				{ // the backend may hold a read pin for the snapshot's generation
-					this.Store.OnTransactionEnd(snapshot);
+				if (this.Current is { } current)
+				{
+					this.Store.EndTransaction(this, current);
 				}
+				this.Current = null;
 				this.SnapshotTask = null;
 			}
 
-			/// <summary>Throws when the transaction was reset or disposed since it returned this snapshot. The caller holds the lock.</summary>
+			/// <summary>Throws when this snapshot cannot be read: the transaction was reset or disposed since it returned it, or is too old. The caller holds the lock.</summary>
 			private void EnsureCurrent(ReadYourWritesSnapshot snapshot)
 			{
-				if (!TryGetSnapshot(out var current) || !ReferenceEquals(current, snapshot))
+				if (!ReferenceEquals(this.Current, snapshot))
 				{
 					throw CreateError(FdbError.TransactionCancelled);
+				}
+				if (!snapshot.IsPinned || this.Store.IsTooOld(snapshot))
+				{
+					this.Store.EndTransaction(this, snapshot);
+					throw CreateError(FdbError.TransactionTooOld);
+				}
+			}
+
+			/// <summary>Returns the snapshot if the transaction already has a read version, and throws if it is too old. The caller holds the lock.</summary>
+			private bool TryGetReadableSnapshot([MaybeNullWhen(false)] out ReadYourWritesSnapshot snapshot)
+			{
+				if (!TryGetSnapshot(out snapshot)) return false;
+				EnsureCurrent(snapshot);
+				return true;
+			}
+
+			private bool TryEnterLock()
+			{
+#if NET9_0_OR_GREATER
+				return !this.Lock.IsHeldByCurrentThread && this.Lock.TryEnter();
+#else
+				return !Monitor.IsEntered(this.Lock) && Monitor.TryEnter(this.Lock);
+#endif
+			}
+
+			private void ExitLock()
+			{
+#if NET9_0_OR_GREATER
+				this.Lock.Exit();
+#else
+				Monitor.Exit(this.Lock);
+#endif
+			}
+
+			internal override long ExpireOrGetVersion()
+			{
+				// a transaction that holds its lock is reading or committing, maybe higher in the stack of this thread: its pages must stay
+				var current = this.Current;
+				if (current is not { IsPinned: true }) return long.MaxValue;
+				if (this.Store.IsTooOld(current) && TryEnterLock())
+				{
+					try
+					{
+						this.Store.EndTransaction(this, current);
+						return long.MaxValue;
+					}
+					finally
+					{
+						ExitLock();
+					}
+				}
+				return current.Version;
+			}
+
+			internal override void Abort()
+			{
+				Cancel();
+				lock (this.Lock)
+				{
+					EndSnapshot();
+					this.IsClosed = true;
 				}
 			}
 
 			private long CommittedVersion { get; set; } = -1;
 
-			private Task<ReadYourWritesSnapshot>? SnapshotTask { get; set; }
+			internal Task<ReadYourWritesSnapshot>? SnapshotTask { get; set; }
 
 			private CancellationTokenSource LifeTime { get; set; } = new();
 
@@ -2130,7 +2337,8 @@ namespace FoundationDB.Storage
 
 			private long OptionMaxRetryDelay { get; set; }
 
-			private int OptionRetryLimit { get; set; }
+			/// <summary>Maximum number of retries, or -1 without limit</summary>
+			private int OptionRetryLimit { get; set; } = -1;
 
 			private bool OptionSnapshotReadYourWritesDisable { get; set; }
 
@@ -2188,8 +2396,7 @@ namespace FoundationDB.Storage
 					{
 						if (data.Length != 8) throw new FdbException(FdbError.InvalidOptionValue, "RetryLimit option value must be exactly 8 bytes");
 						long v = BinaryPrimitives.ReadInt64LittleEndian(data);
-						if (v < 0) throw new FdbException(FdbError.InvalidOptionValue, "RetryLimit option value must be positive");
-						if (v > int.MaxValue) throw new FdbException(FdbError.InvalidOptionValue, "RetryLimit option value must be bess than int.MaxValue");
+						if (v is < -1 or > int.MaxValue) throw new FdbException(FdbError.InvalidOptionValue, "RetryLimit option value must be between -1 and int.MaxValue");
 						this.OptionRetryLimit = (int) v;
 						break;
 					}
@@ -2230,9 +2437,18 @@ namespace FoundationDB.Storage
 
 			private void ThrowIfPoisoned()
 			{
+				ThrowIfTimedOut();
 				if (this.OptionPoisoned)
 				{
 					throw new FdbException(FdbError.ClientInvalidOperation, "The transaction options were changed after the transaction already performed reads");
+				}
+			}
+
+			private void ThrowIfTimedOut()
+			{
+				if (this.OptionTimeout > 0 && this.Store.Time.GetElapsedTime(this.CreatedAt).TotalMilliseconds >= this.OptionTimeout)
+				{
+					throw CreateError(FdbError.TransactionTimedOut);
 				}
 			}
 
@@ -2263,7 +2479,8 @@ namespace FoundationDB.Storage
 				lock (this.Lock)
 				{
 					if (this.IsClosed) return Task.FromException<ReadYourWritesSnapshot>(CreateError(FdbError.TransactionCancelled));
-					return this.SnapshotTask ??= this.Store.StartNewSnapshot(this.Scratch, ct);
+					if (this.SnapshotTask is { IsCanceled: false } task) return task;
+					return this.SnapshotTask = this.Store.StartNewSnapshot(this, GetWriteSnapshot(), ct);
 				}
 			}
 
@@ -2294,7 +2511,7 @@ namespace FoundationDB.Storage
 				lock (this.Lock)
 				{
 					if (this.SnapshotTask != null) throw new InvalidOperationException("Version already set"); //BUGBUG: same as the real one!
-					this.SnapshotTask = this.Store.StartSnapshotAtVersion(this.Scratch, version, this.LifeTime.Token);
+					this.SnapshotTask = this.Store.StartSnapshotAtVersion(this, GetWriteSnapshot(), version, this.LifeTime.Token);
 				}
 			}
 
@@ -2327,7 +2544,7 @@ namespace FoundationDB.Storage
 				lock (this.Lock)
 				{
 					var k = this.Scratch.InternKeyRange(key);
-					if (TryGetSnapshot(out var snap))
+					if (TryGetReadableSnapshot(out var snap))
 					{
 						if (ct.IsCancellationRequested) return Task.FromCanceled<Slice>(ct);
 						var v = snap.Detach(snap.Read(k, GetEffectiveRyw(snapshot), snapshot, this.OptionReadSystemKeys));
@@ -2356,7 +2573,7 @@ namespace FoundationDB.Storage
 				lock (this.Lock)
 				{
 					var k = this.Scratch.InternKeyRange(key);
-					if (TryGetSnapshot(out var snap))
+					if (TryGetReadableSnapshot(out var snap))
 					{
 						if (ct.IsCancellationRequested) return Task.FromCanceled<TResult>(ct);
 						Value value;
@@ -2387,7 +2604,7 @@ namespace FoundationDB.Storage
 				lock (this.Lock)
 				{
 					var k = this.Scratch.InternKeyRange(key);
-					if (TryGetSnapshot(out var snap))
+					if (TryGetReadableSnapshot(out var snap))
 					{
 						if (ct.IsCancellationRequested) return Task.FromCanceled<TResult>(ct);
 						Value value;
@@ -2427,7 +2644,7 @@ namespace FoundationDB.Storage
 					var ks = this.Scratch.InternKeyRanges(keys);
 
 					// we can't 'await' and have Spans at the same time, but _usually_ the snapshot is already resolved, so we have two paths, with one extra step if we really have to await
-					if (TryGetSnapshot(out var snap))
+					if (TryGetReadableSnapshot(out var snap))
 					{
 						var values = new Slice[ks.Length];
 						snap.Read(ks, values, GetEffectiveRyw(snapshot), snapshot, this.OptionReadSystemKeys);
@@ -2477,7 +2694,7 @@ namespace FoundationDB.Storage
 					var ks = this.Scratch.InternKeyRanges(keys);
 
 					// we can't 'await' and have Spans at the same time, but _usually_ the snapshot is already resolved, so we have two paths, with one extra step if we really have to await
-					if (TryGetSnapshot(out var snap))
+					if (TryGetReadableSnapshot(out var snap))
 					{
 						var total = snap.Read(ks, values.Span, decoder, GetEffectiveRyw(snapshot), snapshot, this.OptionReadSystemKeys);
 						AccountReadOperation(ks.Length, total);
@@ -2510,7 +2727,7 @@ namespace FoundationDB.Storage
 					var ks = this.Scratch.InternKeyRanges(keys);
 
 					// we can't 'await' and have Spans at the same time, but _usually_ the snapshot is already resolved, so we have two paths, with one extra step if we really have to await
-					if (TryGetSnapshot(out var snap))
+					if (TryGetReadableSnapshot(out var snap))
 					{
 						long total = snap.Read(ks, values.Span, state, decoder, GetEffectiveRyw(snapshot), snapshot, this.OptionReadSystemKeys);
 						AccountReadOperation(ks.Length, total);
@@ -2541,7 +2758,7 @@ namespace FoundationDB.Storage
 				lock (this.Lock)
 				{
 					var selectorCopy = this.Scratch.InternSelector(selector);
-					if (TryGetSnapshot(out var snap))
+					if (TryGetReadableSnapshot(out var snap))
 					{
 						var result = snap.Detach(snap.Resolve<TCursor>(selectorCopy, GetEffectiveRyw(snapshot), snapshot, this.OptionReadSystemKeys));
 						AccountReadOperation(1, result.Count);
@@ -2572,7 +2789,7 @@ namespace FoundationDB.Storage
 				lock (this.Lock)
 				{
 					var selectorCopy = this.Scratch.InternSelector(selector);
-					if (TryGetSnapshot(out var snap))
+					if (TryGetReadableSnapshot(out var snap))
 					{
 						var result = snap.Detach(snap.Resolve<TCursor>(selectorCopy, GetEffectiveRyw(snapshot), snapshot, this.OptionReadSystemKeys));
 						AccountReadOperation(1, result.Count);
@@ -2604,7 +2821,7 @@ namespace FoundationDB.Storage
 				lock (this.Lock)
 				{
 					// we can't 'await' and have Spans at the same time, but _usually_ the snapshot is already resolved, so we have two paths, with one extra step if we really have to await
-					if (TryGetSnapshot(out var s))
+					if (TryGetReadableSnapshot(out var s))
 					{
 						var res = new Slice[selectors.Length];
 						long total = 0;
@@ -2971,7 +3188,7 @@ namespace FoundationDB.Storage
 					var begin = this.Scratch.InternKeyRange(beginKey).Begin;
 					var end = this.Scratch.InternKeyRange(endKey).Begin;
 
-					if (TryGetSnapshot(out var snap))
+					if (TryGetReadableSnapshot(out var snap))
 					{
 						return Task.FromResult(snap.ComputeSplitPoints(begin, end, chunkSize));
 					}
@@ -3002,7 +3219,7 @@ namespace FoundationDB.Storage
 					var begin = this.Scratch.InternKeyRange(beginKey).Begin;
 					var end = this.Scratch.InternKeyRange(endKey).Begin;
 
-					if (TryGetSnapshot(out var snap))
+					if (TryGetReadableSnapshot(out var snap))
 					{
 						return Task.FromResult(snap.ComputeExactRangeSize(begin, end));
 					}
@@ -3033,7 +3250,7 @@ namespace FoundationDB.Storage
 				{
 					var k = this.Scratch.InternKeyRange(key);
 					var v = this.Scratch.InternValue(value);
-					var snapshot = GetSnapshotBlocking();
+					var snapshot = GetWriteSnapshot();
 					snapshot.Set(k, v, this.OptionWriteSystemKeys);
 				}
 				AccountWriteOperation(key.Length + value.Length + 28);
@@ -3056,7 +3273,7 @@ namespace FoundationDB.Storage
 				{
 					var k = this.Scratch.InternKeyRange(key);
 					var v = this.Scratch.InternValue(param);
-					var snapshot = GetSnapshotBlocking();
+					var snapshot = GetWriteSnapshot();
 					snapshot.Atomic(k, v, mutation, this.OptionWriteSystemKeys);
 				}
 				AccountWriteOperation(key.Length + param.Length);
@@ -3068,7 +3285,7 @@ namespace FoundationDB.Storage
 				lock (this.Lock)
 				{
 					var k = this.Scratch.InternKeyRange(key);
-					var snapshot = GetSnapshotBlocking();
+					var snapshot = GetWriteSnapshot();
 					snapshot.Clear(k, this.OptionWriteSystemKeys);
 				}
 				// The key is converted to range [key, key.'\0'), and there is an overhead of 28-byte per operation
@@ -3082,7 +3299,7 @@ namespace FoundationDB.Storage
 				{
 					var beginCopy = this.Scratch.InternKey(beginKeyInclusive);
 					var endCopy = this.Scratch.InternKey(endKeyExclusive);
-					var snapshot = GetSnapshotBlocking();
+					var snapshot = GetWriteSnapshot();
 					snapshot.ClearRange(beginCopy, endCopy, this.OptionWriteSystemKeys);
 				}
 				// There is an overhead of 28-byte per operation
@@ -3096,7 +3313,7 @@ namespace FoundationDB.Storage
 				{
 					var beginCopy = this.Scratch.InternKey(beginKeyInclusive);
 					var endCopy = this.Scratch.InternKey(endKeyExclusive);
-					var snapshot = GetSnapshotBlocking();
+					var snapshot = GetWriteSnapshot();
 					if (type == FdbConflictRangeType.Write)
 					{
 						snapshot.WriteConflict(beginCopy, endCopy);
@@ -3140,6 +3357,7 @@ namespace FoundationDB.Storage
 				lock (this.Lock)
 				{
 					var snap = GetSnapshotBlocking();
+					EnsureCurrent(snap);
 					var v = snap.Read(this.Scratch.InternKeyRange(key), GetEffectiveRyw(true), snapshotRead: true, this.OptionReadSystemKeys);
 					//note: this is a "shadow read", so we will not account for it.
 
@@ -3177,17 +3395,33 @@ namespace FoundationDB.Storage
 				}
 			}
 
-			public async Task CommitAsync(CancellationToken ct)
+			public Task CommitAsync(CancellationToken ct)
 			{
-				ThrowIfPoisoned();
 				try
 				{
-					Task<long> commit;
+					CommitCore(ct);
+					return Task.CompletedTask;
+				}
+				catch (OperationCanceledException) when (ct.IsCancellationRequested)
+				{
+					return Task.FromCanceled(ct);
+				}
+				catch (Exception e)
+				{
+					return Task.FromException(e);
+				}
+			}
+
+			private void CommitCore(CancellationToken ct)
+			{
+				try
+				{
+					ThrowIfPoisoned();
 					lock (this.Lock)
-					{ // the snapshot is already there, so the whole commit runs here: no other thread can change the write set during that time
-						commit = this.Store.Commit(this, ct);
+					{ // no other thread can change the writes during the commit
+						if (this.Current is { HasReadVersion: true, Writes.Count: > 0 } current) EnsureCurrent(current);
+						this.CommittedVersion = this.Store.Commit(this, ct);
 					}
-					this.CommittedVersion = await commit;
 				}
 				catch (FdbException e)
 				{ // a failed commit (e.g. a conflict) kills the futures it would have settled:
@@ -3217,18 +3451,26 @@ namespace FoundationDB.Storage
 			public async Task OnErrorAsync(FdbError code, CancellationToken ct)
 			{
 				ct.ThrowIfCancellationRequested();
+				ThrowIfTimedOut();
 				switch (code)
 				{
 					case FdbError.NotCommitted:
 					case FdbError.TransactionTooOld:
 					case FdbError.FutureVersion:
+					case FdbError.ProcessBehind:
+					case FdbError.DatabaseLocked:
+					case FdbError.ProxyMemoryLimitExceeded:
+					case FdbError.GrvProxyMemoryLimitExceeded:
+					case FdbError.BatchTransactionThrottled:
+					case FdbError.TagThrottled:
+					case FdbError.ProxyTagThrottled:
 					case FdbError.CommitUnknownResult: // retryable on a real cluster; the handler re-runs (idempotency is what makes that safe)
 					{
-						this.RetryCount++;
-						if (this.OptionRetryLimit > 0 && this.RetryCount > this.OptionRetryLimit)
+						if (this.OptionRetryLimit >= 0 && this.RetryCount >= this.OptionRetryLimit)
 						{ // exceeded limit
 							break;
 						}
+						this.RetryCount++;
 
 						// realistic-but-virtual retry backoff: scheduled on the store's TimeProvider, so a fake clock
 						// advances it with everything else (and a real backoff costs zero real time under virtual time).
@@ -3244,21 +3486,32 @@ namespace FoundationDB.Storage
 							}
 							var backoff = this.RetryBackoff ??= new ExponentialRandomizedBackoff(this.Store.RetryDelayInitial, maximum) { Time = this.Store.Time };
 							await backoff.Wait(ct).ConfigureAwait(false);
+							ThrowIfTimedOut();
 						}
 
-						Reset();
+						ResetAttempt();
 						return;
-					}
-					default:
-					{
-						this.RetryCount = 0;
-						break;
 					}
 				}
 				throw CreateError(code);
 			}
 
 			public void Reset()
+			{
+				lock (this.Lock)
+				{
+					ResetAttempt();
+					this.CreatedAt = this.Store.Time.GetTimestamp();
+					this.RetryCount = 0;
+					this.RetryBackoff = null;
+					this.OptionTimeout = 0;
+					this.OptionRetryLimit = -1;
+					this.OptionMaxRetryDelay = 0;
+				}
+			}
+
+			/// <summary>Prepares the next attempt: the timeout, the retry limit and the maximum retry delay stay, and every other option is lost, like on a real cluster</summary>
+			private void ResetAttempt()
 			{
 				// resetting wipes the transaction state: watches created before the reset are cancelled
 				FailPendingWatches(FdbError.TransactionCancelled);
@@ -3275,8 +3528,13 @@ namespace FoundationDB.Storage
 					m_keyReadCount = 0;
 					m_keyReadSize = 0;
 					m_approximateSize = 0;
-					// non-persistent options are dropped by the on_error reset on a real cluster: the id must be re-applied by the handler each attempt
 					this.IdempotencyId = Slice.Nil;
+					this.OptionReadSystemKeys = false;
+					this.OptionWriteSystemKeys = false;
+					this.OptionReadYourWrites = true;
+					this.OptionSnapshotReadYourWritesDisable = false;
+					this.OptionReportConflictingKeys = false;
+					this.OptionPoisoned = false;
 				}
 			}
 

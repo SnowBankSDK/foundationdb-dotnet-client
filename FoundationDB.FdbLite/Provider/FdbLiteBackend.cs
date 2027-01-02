@@ -117,6 +117,9 @@ namespace FoundationDB.FdbLite
 		public int RetainedVersions => this.RetainEveryVersion ? int.MaxValue : 1;
 
 		/// <inheritdoc />
+		public bool CopiesData => true;
+
+		/// <inheritdoc />
 		public void Pin(long version)
 		{
 			if (this.RetainEveryVersion)

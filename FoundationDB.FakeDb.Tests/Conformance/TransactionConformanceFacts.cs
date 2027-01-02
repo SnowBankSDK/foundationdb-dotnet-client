@@ -5657,6 +5657,96 @@ namespace FoundationDB.Client.Tests
 			}
 		}
 
+		[Test]
+		public async Task Test_Timeout_Applies_To_Reads_And_Commits()
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+
+			using var tr = db.BeginTransaction(this.Cancellation);
+			tr.Options.WithTimeout(TimeSpan.FromMilliseconds(300));
+			var subspace = await db.Root.Resolve(tr);
+			_ = await tr.GetAsync(subspace.Key("hello"));
+			await Task.Delay(600, this.Cancellation);
+			await AssertThrowsFdbErrorAsync(() => tr.GetAsync(subspace.Key("hello")), FdbError.TransactionTimedOut, "read after the timeout");
+			tr.Set(subspace.Key("hello"), Text("world"));
+			await AssertThrowsFdbErrorAsync(() => tr.CommitAsync(), FdbError.TransactionTimedOut, "commit after the timeout");
+
+			// an explicit reset starts a new period
+			tr.Reset();
+			_ = await tr.GetAsync(subspace.Key("hello"));
+		}
+
+		[Test]
+		public async Task Test_OnError_Resets_The_Options_Of_The_Attempt()
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				tr.Options.WithReadAccessToSystemKeys();
+				_ = await tr.GetAsync(Slice.FromByteString("\xFF/conf/foo"));
+				await tr.OnErrorAsync(FdbError.NotCommitted);
+				await AssertThrowsFdbErrorAsync(() => tr.GetAsync(Slice.FromByteString("\xFF/conf/foo")), FdbError.KeyOutsideLegalRange, "the access to system keys ends with the attempt");
+			}
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				tr.Options.WithReadYourWritesDisable();
+				await tr.OnErrorAsync(FdbError.NotCommitted);
+				var subspace = await db.Root.Resolve(tr);
+				tr.Set(subspace.Key("hello"), Text("world"));
+				Assert.That(await tr.GetAsync(subspace.Key("hello")), Is.EqualTo(Text("world")), "read-your-writes is enabled again");
+			}
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				var subspace = await db.Root.Resolve(tr);
+				_ = await tr.GetAsync(subspace.Key("hello"));
+				tr.Options.WithReadYourWritesDisable(); // too late: the attempt is lost
+				await AssertThrowsFdbErrorAsync(() => tr.GetAsync(subspace.Key("hello")), FdbError.ClientInvalidOperation, "option set after a read");
+				await tr.OnErrorAsync(FdbError.NotCommitted);
+				subspace = await db.Root.Resolve(tr);
+				_ = await tr.GetAsync(subspace.Key("hello"));
+			}
+		}
+
+		[Test]
+		public async Task Test_Retry_Limit()
+		{
+			using var db = await OpenTestPartitionAsync();
+
+			static Slice Option(int value) => Slice.FromFixed64(value);
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				tr.Options.SetOption(FdbTransactionOption.RetryLimit, Option(0).Span);
+				await AssertThrowsFdbErrorAsync(() => tr.OnErrorAsync(FdbError.NotCommitted), FdbError.NotCommitted, "zero means no retry");
+			}
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				tr.Options.SetOption(FdbTransactionOption.RetryLimit, Option(-1).Span);
+				for (int i = 0; i < 5; i++)
+				{
+					await tr.OnErrorAsync(FdbError.NotCommitted);
+				}
+			}
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				for (int round = 0; round < 2; round++)
+				{
+					tr.Options.SetOption(FdbTransactionOption.RetryLimit, Option(2).Span);
+					await tr.OnErrorAsync(FdbError.NotCommitted);
+					await tr.OnErrorAsync(FdbError.NotCommitted);
+					if (round == 1) await AssertThrowsFdbErrorAsync(() => tr.OnErrorAsync(FdbError.NotCommitted), FdbError.NotCommitted, "third retry");
+					tr.Reset(); // the count starts again at zero
+				}
+			}
+		}
+
 		// Inlined from FoundationDB.Tests/TestHelpers.cs (not available outside that assembly).
 		private static async Task AssertThrowsFdbErrorAsync(Func<Task> asyncTest, FdbError expectedCode, string message)
 		{

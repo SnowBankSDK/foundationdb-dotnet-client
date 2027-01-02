@@ -42,6 +42,9 @@ namespace FoundationDB.Storage
 			this.Values = new(valueSize, pool);
 		}
 
+		/// <summary>Number of bytes allocated in this arena since its creation (or the last clear)</summary>
+		internal long Allocated => this.Keys.TotalAllocated + this.Values.TotalAllocated;
+
 		public void Dispose()
 		{
 			this.Keys.Dispose();

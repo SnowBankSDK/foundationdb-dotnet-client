@@ -179,6 +179,11 @@ namespace FoundationDB.FdbLite
 			{
 				var db = store.OpenDatabase(options.ConnectionOptions.Root, options.ConnectionOptions.ReadOnly, ownsStore);
 
+				var connection = options.ConnectionOptions;
+				if (connection.DefaultTimeout != TimeSpan.Zero) db.Options.WithDefaultTimeout(connection.DefaultTimeout);
+				if (connection.DefaultRetryLimit != 0) db.Options.WithDefaultRetryLimit(connection.DefaultRetryLimit);
+				if (connection.DefaultMaxRetryDelay != 0) db.Options.WithDefaultMaxRetryDelay(connection.DefaultMaxRetryDelay);
+
 				if (options.DefaultLogHandler != null)
 				{ // enable transaction capture and logging
 					db.SetDefaultLogHandler(options.DefaultLogHandler, options.DefaultLogOptions);

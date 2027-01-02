@@ -53,6 +53,10 @@ namespace FoundationDB.Storage
 		/// <remarks><see cref="int.MaxValue"/> retains every version ever published, which is what makes the whole history inspectable; a backend that reclaims storage retains only the window its pages can still serve, and a read at an evicted version fails with <see cref="FdbError.TransactionTooOld"/> like a real cluster.</remarks>
 		int RetainedVersions { get; }
 
+		/// <summary>Whether a committed store copies the keys and values it receives into its own storage.</summary>
+		/// <remarks>When this is <see langword="false"/>, the committed data points to the memory of <see cref="Snapshot.Arena"/>, which must live as long as the store.</remarks>
+		bool CopiesData { get; }
+
 		/// <summary>Holds a published version readable for as long as a transaction is reading it.</summary>
 		/// <remarks>Called under the store's read lock, so the version is always one the store still retains. A backend that reclaims storage counts readers here; one that never reclaims does nothing.</remarks>
 		void Pin(long version);
