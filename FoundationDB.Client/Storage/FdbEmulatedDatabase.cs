@@ -1438,24 +1438,34 @@ namespace FoundationDB.Storage
 		/// <summary>Returns the watched keys that this transaction may have changed</summary>
 		private List<KeyValuePair<Slice, List<WatchNode>>> GetWatchesToCheck(ReadYourWritesSnapshot snapshot)
 		{
-			var view = snapshot.Writes.GetView();
 			var res = new List<KeyValuePair<Slice, List<WatchNode>>>();
-			if (this.BuggifyState is null && view.Count < this.ActiveWatches.Count)
-			{ // look for each written key, unless one of them is a range or is not known yet
-				bool onlyKeys = true;
+			if (this.ActiveWatches.Count == 0) return res;
+
+			var view = snapshot.Writes.GetView();
+			bool hasRange = false, hasStampedKey = false;
+			foreach (var entry in view)
+			{
+				hasRange |= entry.Value!.Op is Operation.ClearRange;
+				hasStampedKey |= HasStampedKey(entry.Value);
+			}
+			if (this.BuggifyState is not null || hasStampedKey)
+			{ // the key of a stamped write is not known here
+				res.AddRange(this.ActiveWatches);
+			}
+			else if (!hasRange && view.Count < this.ActiveWatches.Count)
+			{
 				foreach (var entry in view)
 				{
-					if (entry.Value!.Op is Operation.ClearRange or Operation.VersionStampedKey || (entry.Value.Tail is not null && HasStampedKey(entry.Value)))
-					{
-						onlyKeys = false;
-						break;
-					}
 					if (this.ActiveWatches.TryGetValue(entry.Begin.Slice, out var nodes)) res.Add(new(entry.Begin.Slice, nodes));
 				}
-				if (onlyKeys) return res;
-				res.Clear();
 			}
-			res.AddRange(this.ActiveWatches);
+			else
+			{
+				foreach (var kv in this.ActiveWatches)
+				{
+					if (view.Find(new(kv.Key)) is not null) res.Add(kv);
+				}
+			}
 			return res;
 
 			static bool HasStampedKey(Mutation mutation)
@@ -1474,6 +1484,9 @@ namespace FoundationDB.Storage
 
 		/// <summary>Transactions that have a read version, in the order they took it</summary>
 		private LinkedList<TransactionHandler> StartedTransactions { get; } = new();
+
+		/// <summary>Number of <see cref="StartedTransactions"/> for each read version, which is not always the version of the store when they started (<see cref="IFdbTransactionHandler.SetReadVersion"/>). Uses the same lock.</summary>
+		private SortedDictionary<long, int> StartedVersions { get; } = new();
 
 		/// <summary>Cap on the exponential retry backoff. <b>Defaults to zero, which disables the wait entirely</b> - a retryable
 		/// error retries immediately, so normal tests run at full speed. Raise it (e.g. 1 s) to emulate realistic recovery
@@ -1740,6 +1753,7 @@ namespace FoundationDB.Storage
 			lock (this.StartedTransactions)
 			{
 				handler.StartedNode = this.StartedTransactions.AddLast(handler);
+				this.StartedVersions[snapshot.Version] = this.StartedVersions.TryGetValue(snapshot.Version, out int count) ? count + 1 : 1;
 			}
 		}
 
@@ -1752,6 +1766,8 @@ namespace FoundationDB.Storage
 			{
 				this.StartedTransactions.Remove(handler.StartedNode!);
 				handler.StartedNode = null;
+				int count = this.StartedVersions[target.Version] - 1;
+				if (count == 0) this.StartedVersions.Remove(target.Version); else this.StartedVersions[target.Version] = count;
 			}
 			this.Backend.Release(target.Version);
 		}
@@ -1767,19 +1783,18 @@ namespace FoundationDB.Storage
 		/// <returns>Oldest read version still in use, or <see cref="long.MaxValue"/></returns>
 		private long ExpireTransactions()
 		{
-			long oldest = long.MaxValue;
 			lock (this.StartedTransactions)
 			{
 				var node = this.StartedTransactions.First;
 				while (node != null)
-				{
+				{ // in the order of their start: the ones after a young transaction are young too
 					var next = node.Next;
-					long version = node.Value.ExpireOrGetVersion();
-					if (version < oldest) oldest = version;
+					if (!node.Value.TryExpire()) break;
 					node = next;
 				}
+				foreach (var (version, _) in this.StartedVersions) return version;
 			}
-			return oldest;
+			return long.MaxValue;
 		}
 
 		/// <summary>Ends every transaction that has a read version, because the store closes</summary>
@@ -2261,8 +2276,9 @@ namespace FoundationDB.Storage
 			/// <summary>Position in the list of transactions that have a read version</summary>
 			internal LinkedListNode<TransactionHandler>? StartedNode { get; set; }
 
-			/// <summary>Gives back the pages of this transaction if it is too old, or returns its read version. Called under the global write lock.</summary>
-			internal abstract long ExpireOrGetVersion();
+			/// <summary>Gives back the pages of this transaction if it is too old, unless it is reading or committing. Called under the global write lock.</summary>
+			/// <returns><see langword="false"/> if the transaction is not too old</returns>
+			internal abstract bool TryExpire();
 
 			/// <summary>Ends this transaction because the store closes</summary>
 			internal abstract void Abort();
@@ -2397,24 +2413,23 @@ namespace FoundationDB.Storage
 #endif
 			}
 
-			internal override long ExpireOrGetVersion()
+			internal override bool TryExpire()
 			{
+				if (this.Current is not { IsPinned: true } current) return true;
+				if (!this.Store.IsTooOld(current)) return false;
 				// a transaction that holds its lock is reading or committing, maybe higher in the stack of this thread: its pages must stay
-				var current = this.Current;
-				if (current is not { IsPinned: true }) return long.MaxValue;
-				if (this.Store.IsTooOld(current) && TryEnterLock())
+				if (TryEnterLock())
 				{
 					try
 					{
 						this.Store.EndTransaction(this, current);
-						return long.MaxValue;
 					}
 					finally
 					{
 						ExitLock();
 					}
 				}
-				return current.Version;
+				return true;
 			}
 
 			internal override void Abort()

@@ -138,9 +138,88 @@ namespace FoundationDB.FdbLite.Tests
 				{
 					Write(db, "a", 100 + i, this.Cancellation).GetAwaiter().GetResult();
 				}
+				Assert.That(store.Engine.GetStats().PinCount, Is.EqualTo(1), "the store must not take back the pages of this read");
 				return value.ToArray();
 			});
 			Assert.That(copy, Is.EqualTo(Slice.FromFixed32BE(1).ToArray()));
+		}
+
+		[Test]
+		public async Task Test_A_Transaction_At_An_Older_Version_Keeps_Its_Conflict_History()
+		{
+			var clock = new FakeTimeProvider();
+			using var store = FdbLiteStore.CreateInMemory(FdbLiteGeometry.Uniform(14), time: clock);
+			using var db = store.OpenDatabase(FdbPath.Root, readOnly: false);
+			await Write(db, "a", 1, this.Cancellation);
+			long version = store.CurrentSnapshotUnsafe.Version;
+			await Write(db, "a", 2, this.Cancellation);
+
+			// the newer version starts first
+			using var first = db.BeginTransaction(this.Cancellation);
+			_ = await first.GetAsync(Key("b"));
+			using var older = db.BeginTransaction(this.Cancellation);
+			older.SetReadVersion(version);
+			_ = await older.GetAsync(Key("a"));
+			older.Set(Key("older"), Slice.FromFixed32BE(1));
+			Assert.That(store.ConflictFloor, Is.LessThanOrEqualTo(version));
+			for (int i = 0; i < 1_000; i++) await Write(db, $"k{i:D4}", i, this.Cancellation);
+			Assert.That(store.ConflictFloor, Is.LessThanOrEqualTo(version));
+			await AssertFails(() => older.CommitAsync(), FdbError.NotCommitted, "the key changed after this version");
+
+			older.Reset();
+			await Write(db, "x", 1, this.Cancellation);
+			Assert.That(store.ConflictFloor, Is.GreaterThan(version).And.LessThan(store.CurrentSnapshotUnsafe.Version - 1), "the first transaction is still open");
+			clock.Advance(TimeSpan.FromSeconds(10));
+			await Write(db, "x", 2, this.Cancellation);
+			Assert.That(store.Engine.GetStats().PinCount, Is.Zero, "the first transaction is too old");
+		}
+
+		[Test]
+		public async Task Test_Commit_Cost_With_Many_Transactions_And_Watches()
+		{
+			using var store = FdbLiteStore.CreateInMemory(FdbLiteGeometry.Uniform(14));
+			store.MaximumTransactionAge = TimeSpan.FromHours(1);
+			using var db = store.OpenDatabase(FdbPath.Root, readOnly: false);
+			await Write(db, "a", 1, this.Cancellation);
+
+			async Task<double> Measure()
+			{ // best of several runs, because other tests use the same processors
+				double best = double.MaxValue;
+				for (int run = 0; run < 10; run++)
+				{
+					var sw = System.Diagnostics.Stopwatch.StartNew();
+					for (int i = 0; i < 50; i++)
+					{
+						using var tr = db.BeginTransaction(this.Cancellation);
+						tr.ClearRange(Key("x1"), Key("x2"));
+						await tr.CommitAsync();
+					}
+					best = Math.Min(best, sw.Elapsed.TotalMicroseconds / 50);
+				}
+				return best;
+			}
+
+			_ = await Measure();
+			double alone = await Measure();
+
+			var open = new List<IFdbTransaction>();
+			for (int i = 0; i < 50_000; i++)
+			{
+				var tr = db.BeginTransaction(this.Cancellation);
+				_ = await tr.GetAsync(Key("a"));
+				open.Add(tr);
+			}
+			double transactions = await Measure();
+			foreach (var tr in open) tr.Dispose();
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				for (int i = 0; i < 9_000; i++) _ = tr.Watch(Key($"watched{i:D6}"), this.Cancellation);
+				await tr.CommitAsync();
+			}
+			double watches = await Measure();
+			Log($"{alone:N0} us per commit, {transactions:N0} us with 50,000 open transactions, {watches:N0} us with 9,000 watches");
+			Assert.That(transactions, Is.LessThan(1_000), "a commit must not visit every open transaction");
 		}
 
 		[Test]
