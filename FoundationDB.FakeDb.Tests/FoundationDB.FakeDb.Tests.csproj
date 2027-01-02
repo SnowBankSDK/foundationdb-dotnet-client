@@ -81,6 +81,15 @@
 		<ProjectReference Include="..\FoundationDB.Client.Native\FoundationDB.Client.Native.csproj" />
 	</ItemGroup>
 
+	<!-- FdbShell is only built for the frameworks of the packed tools: the tests of its commands are compiled for these frameworks -->
+	<PropertyGroup Condition="'$(TargetFramework)' != '' AND $(CoreSdkToolsVersions.Contains('$(TargetFramework)'))">
+		<DefineConstants>$(DefineConstants);FDBSHELL_TESTS</DefineConstants>
+	</PropertyGroup>
+
+	<ItemGroup Condition="'$(TargetFramework)' != '' AND $(CoreSdkToolsVersions.Contains('$(TargetFramework)'))">
+		<ProjectReference Include="..\FdbShell\FdbShell.csproj" />
+	</ItemGroup>
+
 	<!-- Copies the native fdb_c client library to this project's own output folder, so that the real-cluster head (SmokeRealClusterFacts) can locate it via FdbClientNativeExtensions.ProbeNativeLibraryPaths() -->
 	<Import Project="..\FoundationDB.Client.Native\build\FoundationDB.Client.Native.targets" />
 
