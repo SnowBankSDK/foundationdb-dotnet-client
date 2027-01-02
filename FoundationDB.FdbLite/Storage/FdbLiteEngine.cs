@@ -246,7 +246,7 @@ namespace FoundationDB.FdbLite
 		/// <param name="fileBlockCount">Blocks that the file had before the pager made it longer: the next ones only hold zeros.</param>
 		private static FdbLiteEngine Open(IFdbLitePager pager, uint fileBlockCount)
 		{
-			if (pager.BlockCount < 3)
+			if (fileBlockCount < 3)
 			{
 				throw new InvalidDataException("Store file too short");
 			}
@@ -322,6 +322,10 @@ namespace FoundationDB.FdbLite
 				{
 					throw new InvalidDataException($"The store uses {durable.AllocationFrontier} blocks, and the file ends after {fileBlockCount} blocks: the end of the file is lost.");
 				}
+				if (chosen + 1 < count)
+				{ // the generation before this one may use the lost blocks, and the next open could not see that they are lost
+					EraseSlot(pager, candidates[chosen + 1].Slot);
+				}
 				pager.Grow(durable.AllocationFrontier);
 			}
 
@@ -369,12 +373,11 @@ namespace FoundationDB.FdbLite
 			FdbLiteEngine engine;
 			try
 			{
-				uint blockCount = pager.BlockCount;
-				if (exists && blockCount >= 3)
+				if (exists && pager.BlockCountAtOpen >= 3)
 				{ // the pager maps whole regions, and another program may have cut the file inside the last one
-					pager.Grow((blockCount + pager.RegionSizeInBlocks - 1) / pager.RegionSizeInBlocks * pager.RegionSizeInBlocks);
+					pager.Grow((pager.BlockCount + pager.RegionSizeInBlocks - 1) / pager.RegionSizeInBlocks * pager.RegionSizeInBlocks);
 				}
-				engine = exists ? Open(pager, blockCount) : OpenOrCreate(pager);
+				engine = exists ? Open(pager, pager.BlockCountAtOpen) : OpenOrCreate(pager);
 				// at every open: the process that created the file may have stopped before this step
 				FdbLiteMemoryMappedPager.FlushParentDirectories(path);
 			}

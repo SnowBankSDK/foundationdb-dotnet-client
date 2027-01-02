@@ -513,6 +513,83 @@ namespace FoundationDB.FdbLite.Tests
 		}
 
 		[Test]
+		public void Test_A_Cut_Store_File_Never_Opens_With_An_Initial_Size([Values(1, 2, 20)] int blocksLeft)
+		{
+			string path = NewPath();
+			try
+			{
+				var geometry = FdbLiteGeometry.Uniform(14);
+				using (var engine = FdbLiteEngine.OpenOrCreateFile(path, geometry, regionSizeInBytes: 1 << 20))
+				{
+					engine.Write(1, w => { for (int i = 0; i < 1_000; i++) { w.Insert(K(i), new byte[500]); } });
+					Assert.That(engine.Durable.AllocationFrontier, Is.GreaterThan(20));
+				}
+				long length = (long) blocksLeft << 14;
+				using (var file = File.OpenWrite(path)) { file.SetLength(length); }
+
+				for (int i = 0; i < 2; i++)
+				{
+					Assert.That(() => FdbLiteEngine.OpenOrCreateFile(path, geometry, initialSizeInBytes: 4 << 20).Dispose(), Throws.InstanceOf<InvalidDataException>(), $"open {i}");
+					Assert.That(new FileInfo(path).Length, Is.EqualTo(length), "a failed open must not hide the damage from the next one");
+				}
+			}
+			finally
+			{
+				DeleteQuietly(path);
+			}
+		}
+
+		[Test]
+		public void Test_The_Previous_Generation_Of_A_Cut_Store_File_Is_Readable_Or_Forgotten()
+		{
+			string path = NewPath(), copy = NewPath();
+			try
+			{
+				var geometry = FdbLiteGeometry.Uniform(14);
+				uint frontier;
+				using (var engine = FdbLiteEngine.OpenOrCreateFile(path, geometry, regionSizeInBytes: 1 << 16))
+				{
+					engine.PreCommitConsolidation = FdbLitePreCommitConsolidation.Off;
+					engine.Write(1, w => w.Insert(K(0), new byte[100]));
+					engine.Write(2, w => { for (int i = 1; i < 1_000; i++) { w.Insert(K(i), new byte[500]); } });
+					// these two commits free blocks in the middle of the file, and the last commit goes there
+					engine.Write(3, w => w.Insert(K(0), new byte[101]));
+					engine.Write(4, w => w.Insert(K(0), new byte[102]));
+					engine.Write(5, w => w.RemoveRange(K(1), K(1_000)));
+					frontier = engine.Durable.AllocationFrontier;
+				}
+
+				int accepted = 0;
+				for (uint cut = frontier - 1; cut >= 3; cut--)
+				{ // the last commit does not use these blocks, and the commit before it does
+					File.Copy(path, copy, overwrite: true);
+					using (var file = File.OpenWrite(copy)) { file.SetLength((long) cut << 14); }
+					try
+					{
+						FdbLiteEngine.OpenOrCreateFile(copy, geometry).Dispose();
+					}
+					catch (InvalidDataException)
+					{
+						break;
+					}
+					accepted++;
+					using var engine = FdbLiteEngine.OpenOrCreateFile(copy, geometry);
+					Assert.That(ReadAll(engine.Pager, engine.Durable.RootPageId), Has.Count.EqualTo(1), $"cut at block {cut}");
+					if (engine.PreviousDurable is { } previous)
+					{
+						Assert.That(() => ReadAll(engine.Pager, previous.RootPageId), Throws.Nothing, $"cut at block {cut} of {frontier}");
+					}
+				}
+				Assert.That(accepted, Is.GreaterThan(0), "no cut kept the last commit: this test checks nothing");
+			}
+			finally
+			{
+				DeleteQuietly(path);
+				DeleteQuietly(copy);
+			}
+		}
+
+		[Test]
 		public void Test_A_Damaged_Free_List_After_A_Crash_Does_Not_Lose_The_Last_Commit()
 		{
 			var image = BuildClosedStoreWithAChain(out var model, out ulong generation, out uint chain);

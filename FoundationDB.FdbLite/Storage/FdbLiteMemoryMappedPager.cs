@@ -168,6 +168,9 @@ namespace FoundationDB.FdbLite
 
 		private long LengthAtOpen { get; }
 
+		/// <summary>Blocks that the file had before this pager made it longer: the next ones only hold zeros.</summary>
+		internal uint BlockCountAtOpen => (uint) (this.LengthAtOpen >> this.Geometry.BlockSizeLog2);
+
 		/// <summary>True once a block was written</summary>
 		private bool Written { get; set; }
 
