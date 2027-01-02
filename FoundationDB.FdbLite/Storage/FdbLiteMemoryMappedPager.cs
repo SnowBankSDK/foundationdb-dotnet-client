@@ -284,6 +284,33 @@ namespace FoundationDB.FdbLite
 		[LibraryImport("libc", SetLastError = true)]
 		private static partial int fsync(SafeFileHandle fd);
 
+		[LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+		private static partial int open(string path, int flags);
+
+		private const int EIO = 5;
+
+		/// <summary>Makes the name of a store file durable</summary>
+		/// <remarks>On Linux and macOS, the flush of a new file does not cover its entry in the parent directory: after a
+		/// power loss, the file can be missing with every commit it held. The same holds for a new directory and its own
+		/// parent, so every parent is flushed. Windows needs no such step.</remarks>
+		internal static void FlushParentDirectories(string path)
+		{
+			if (OperatingSystem.IsWindows())
+			{
+				return;
+			}
+
+			for (var directory = Path.GetDirectoryName(Path.GetFullPath(path)); directory is not null; directory = Path.GetDirectoryName(directory))
+			{
+				using var handle = new SafeFileHandle(open(directory, 0 /* O_RDONLY */), ownsHandle: true);
+				// some directories cannot be opened, and some file systems do not support this flush: only a disk error is reported
+				if (!handle.IsInvalid && fsync(handle) != 0 && Marshal.GetLastPInvokeError() == EIO)
+				{
+					throw new IOException($"fsync of the directory '{directory}' of the store file failed");
+				}
+			}
+		}
+
 		/// <inheritdoc />
 		public void Grow(uint minimumBlockCount)
 		{

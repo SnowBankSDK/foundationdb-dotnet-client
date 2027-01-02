@@ -328,6 +328,8 @@ namespace FoundationDB.FdbLite
 			try
 			{
 				engine = OpenOrCreate(pager);
+				// at every open: the process that created the file may have stopped before this step
+				FdbLiteMemoryMappedPager.FlushParentDirectories(path);
 			}
 			catch
 			{ // the lock on the file goes with the pager
