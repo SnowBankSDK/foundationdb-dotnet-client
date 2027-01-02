@@ -3856,6 +3856,208 @@ namespace SnowBank.Data.Tuples.Tests
 
 		#endregion
 
+		#region Dates and durations...
+
+		/// <summary>Returns a random number of ticks between two bounds (inclusive)</summary>
+		private static long NextTicks(Random rnd, long min, long max)
+		{
+			//note: NextInt64 is not available on .NET Framework
+			var bytes = new byte[8];
+			rnd.NextBytes(bytes);
+			ulong x = BitConverter.ToUInt64(bytes, 0);
+			return min + (long) (x % (ulong) (max - min + 1));
+		}
+
+		[Test]
+		public void Test_TuplePack_DateTime_With_Whole_Milliseconds_RoundTrips()
+		{
+			var rnd = new Random(20270102);
+			long max = DateTime.MaxValue.Ticks / TimeSpan.TicksPerMillisecond;
+
+			for (int i = 0; i < 50_000; i++)
+			{
+				// half of the dates between 1970 and 2100, the other half over the whole range
+				long ms = (i & 1) == 0
+					? NextTicks(rnd, new DateTime(1970, 1, 1).Ticks / TimeSpan.TicksPerMillisecond, new DateTime(2100, 1, 1).Ticks / TimeSpan.TicksPerMillisecond)
+					: NextTicks(rnd, 0, max);
+				if ((i & 2) == 0) ms -= ms % 1000; // whole seconds
+
+				var date = new DateTime(ms * TimeSpan.TicksPerMillisecond, DateTimeKind.Utc);
+				var packed = TuPack.EncodeKey(date);
+				var decoded = TuPack.DecodeKey<DateTime>(packed);
+				if (decoded != date)
+				{
+					Assert.That(decoded.Ticks, Is.EqualTo(date.Ticks), $"{date:O} packed as {packed:X}");
+				}
+
+				var offset = TuPack.DecodeKey<DateTimeOffset>(packed);
+				if (offset.UtcTicks != date.Ticks)
+				{
+					Assert.That(offset.UtcTicks, Is.EqualTo(date.Ticks), $"{date:O} packed as {packed:X}, read as DateTimeOffset");
+				}
+			}
+		}
+
+		[Test]
+		public void Test_TuplePack_DateTime_With_Any_Ticks_Decodes_To_The_Same_Key()
+		{
+			// The packed form is a number of days in a 64-bit float, which holds one value in every 2 to 4 ticks for a date between 1992 and 2059.
+			// The decoded date can differ from the original by a few ticks, but it always packs to the same bytes.
+			var rnd = new Random(20270102);
+			long min = new DateTime(2000, 1, 1).Ticks;
+			long max = new DateTime(2030, 1, 1).Ticks;
+
+			for (int i = 0; i < 50_000; i++)
+			{
+				var date = new DateTime(NextTicks(rnd, min, max), DateTimeKind.Utc);
+				var packed = TuPack.EncodeKey(date);
+				var decoded = TuPack.DecodeKey<DateTime>(packed);
+
+				long delta = Math.Abs(decoded.Ticks - date.Ticks);
+				if (delta > 3)
+				{
+					Assert.That(delta, Is.LessThanOrEqualTo(3), $"{date:O} packed as {packed:X} and decoded as {decoded:O}");
+				}
+				if (!TuPack.EncodeKey(decoded).Equals(packed))
+				{
+					Assert.That(TuPack.EncodeKey(decoded), Is.EqualTo(packed), $"{date:O} decoded as {decoded:O}");
+				}
+			}
+
+			// between 1970 and 1981 the float is precise to less than half a tick
+			min = new DateTime(1970, 1, 1).Ticks;
+			max = new DateTime(1981, 1, 1).Ticks;
+			for (int i = 0; i < 50_000; i++)
+			{
+				var date = new DateTime(NextTicks(rnd, min, max), DateTimeKind.Utc);
+				var decoded = TuPack.DecodeKey<DateTime>(TuPack.EncodeKey(date));
+				if (decoded != date)
+				{
+					Assert.That(decoded.Ticks, Is.EqualTo(date.Ticks), $"{date:O}");
+				}
+			}
+
+			// over the whole range the decoded date packs to the same bytes
+			for (int i = 0; i < 50_000; i++)
+			{
+				var date = new DateTime(NextTicks(rnd, 0, DateTime.MaxValue.Ticks), DateTimeKind.Utc);
+				var packed = TuPack.EncodeKey(date);
+				var decoded = TuPack.DecodeKey<DateTime>(packed);
+				if (!TuPack.EncodeKey(decoded).Equals(packed))
+				{
+					Assert.That(TuPack.EncodeKey(decoded), Is.EqualTo(packed), $"{date:O} decoded as {decoded:O}");
+				}
+			}
+			min = new DateTime(1900, 1, 1).Ticks;
+			max = new DateTime(2000, 1, 1).Ticks;
+			for (int i = 0; i < 50_000; i++)
+			{
+				var date = new DateTime(NextTicks(rnd, min, max), DateTimeKind.Utc);
+				var packed = TuPack.EncodeKey(date);
+				var decoded = TuPack.DecodeKey<DateTime>(packed);
+				if (!TuPack.EncodeKey(decoded).Equals(packed))
+				{
+					Assert.That(TuPack.EncodeKey(decoded), Is.EqualTo(packed), $"{date:O} decoded as {decoded:O}");
+				}
+			}
+		}
+
+		[Test]
+		public void Test_TuplePack_DateTime_Bounds_RoundTrip()
+		{
+			var maxUtc = new DateTime(DateTime.MaxValue.Ticks, DateTimeKind.Utc);
+			Assert.That(TuPack.DecodeKey<DateTime>(TuPack.EncodeKey(maxUtc)), Is.EqualTo(maxUtc));
+			Assert.That(TuPack.DecodeKey<DateTime?>(TuPack.EncodeKey(maxUtc)), Is.EqualTo(maxUtc));
+			Assert.That(TuPack.Unpack(TuPack.EncodeKey(maxUtc)).Get<DateTime>(0), Is.EqualTo(maxUtc));
+
+			var minUtc = new DateTime(0, DateTimeKind.Utc);
+			Assert.That(TuPack.DecodeKey<DateTime>(TuPack.EncodeKey(minUtc)), Is.EqualTo(minUtc));
+
+			Assert.That(TuPack.DecodeKey<DateTimeOffset>(TuPack.EncodeKey(DateTimeOffset.MaxValue)), Is.EqualTo(DateTimeOffset.MaxValue));
+			Assert.That(TuPack.DecodeKey<DateTimeOffset>(TuPack.EncodeKey(DateTimeOffset.MinValue)), Is.EqualTo(DateTimeOffset.MinValue));
+
+			// the last ticks before the upper bound
+			for (int i = 1; i <= 2_000; i++)
+			{
+				var date = new DateTime(DateTime.MaxValue.Ticks - i, DateTimeKind.Utc);
+				var packed = TuPack.EncodeKey(date);
+				var decoded = TuPack.DecodeKey<DateTime>(packed);
+				Assert.That(TuPack.EncodeKey(decoded), Is.EqualTo(packed), $"MaxValue - {i} ticks");
+			}
+
+			// a number of days outside the range of DateTime
+			Assert.That(() => TuPack.DecodeKey<DateTime>(TuPack.EncodeKey(3_000_000.0)), Throws.InstanceOf<ArgumentOutOfRangeException>());
+			Assert.That(() => TuPack.DecodeKey<DateTime>(TuPack.EncodeKey(-800_000.0)), Throws.InstanceOf<ArgumentOutOfRangeException>());
+			Assert.That(() => TuPack.DecodeKey<DateTime>(TuPack.EncodeKey(1e300)), Throws.InstanceOf<ArgumentOutOfRangeException>());
+			Assert.That(() => TuPack.DecodeKey<DateTime>(TuPack.EncodeKey(double.NaN)), Throws.InstanceOf<ArgumentOutOfRangeException>());
+		}
+
+		[Test]
+		public void Test_TuplePack_TryDecode_Returns_False_For_A_Number_Of_Days_That_Is_Not_A_Date()
+		{
+			VerifyTryDecodeReturnsFalse<DateTime>(TuPack.EncodeKey(3_000_000.0), "after year 9999");
+			VerifyTryDecodeReturnsFalse<DateTime>(TuPack.EncodeKey(-800_000.0), "before year 1");
+			VerifyTryDecodeReturnsFalse<DateTime>(TuPack.EncodeKey(1e300), "1e300");
+			VerifyTryDecodeReturnsFalse<DateTime>(TuPack.EncodeKey(double.NaN), "NaN");
+			VerifyTryDecodeReturnsFalse<DateTime?>(TuPack.EncodeKey(double.NaN), "NaN");
+			VerifyTryDecodeReturnsFalse<DateTime>(TuPack.EncodeKey(double.PositiveInfinity), "infinity");
+			VerifyTryDecodeReturnsFalse<DateTimeOffset>(TuPack.EncodeKey(double.PositiveInfinity), "infinity");
+			VerifyTryDecodeReturnsFalse<DateTimeOffset>(TuPack.EncodeKey(double.NaN), "NaN");
+			VerifyTryDecodeReturnsFalse<DateTime>(Slice.FromHexString("40"), "user type");
+
+			// a date in range is still read
+			Assert.That(TuPack.TryDecodeKey<DateTime>(TuPack.EncodeKey(new DateTime(2027, 1, 2, 12, 0, 0, DateTimeKind.Utc)), out var date), Is.True);
+			Assert.That(date, Is.EqualTo(new DateTime(2027, 1, 2, 12, 0, 0, DateTimeKind.Utc)));
+		}
+
+		[Test]
+		public void Test_TuplePack_DateTime_Written_Bytes_Are_Stable()
+		{
+			// existing databases hold these bytes
+			Assert.That(TuPack.EncodeKey(new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).ToHexString(' '), Is.EqualTo("21 80 00 00 00 00 00 00 00"));
+			Assert.That(TuPack.EncodeKey(new DateTime(2027, 1, 2, 12, 0, 0, DateTimeKind.Utc)).ToHexString(' '), Is.EqualTo("21 C0 D4 55 20 00 00 00 00"));
+			Assert.That(TuPack.EncodeKey(new DateTime(2024, 2, 29, 23, 59, 59, 999, DateTimeKind.Utc)).ToHexString(' '), Is.EqualTo(TuPack.EncodeKey((new DateTime(2024, 2, 29, 23, 59, 59, 999, DateTimeKind.Utc).Ticks - 621355968000000000L) / (double) TimeSpan.TicksPerDay).ToHexString(' ')));
+			Assert.That(TuPack.EncodeKey(TimeSpan.FromTicks(21)).ToHexString(' '), Is.EqualTo(TuPack.EncodeKey(TimeSpan.FromTicks(21).TotalSeconds).ToHexString(' ')));
+			Assert.That(TuPack.EncodeKey(TimeSpan.FromSeconds(5)).ToHexString(' '), Is.EqualTo("21 C0 14 00 00 00 00 00 00"));
+		}
+
+		[Test]
+		public void Test_TuplePack_TimeSpan_RoundTrips()
+		{
+			Assert.That(TuPack.DecodeKey<TimeSpan>(TuPack.EncodeKey(new TimeSpan(21))), Is.EqualTo(new TimeSpan(21)));
+			Assert.That(TuPack.DecodeKey<TimeSpan>(TuPack.EncodeKey(new TimeSpan(-21))), Is.EqualTo(new TimeSpan(-21)));
+			Assert.That(TuPack.DecodeKey<TimeSpan>(TuPack.EncodeKey(TimeSpan.MaxValue)), Is.EqualTo(TimeSpan.MaxValue));
+			Assert.That(TuPack.DecodeKey<TimeSpan>(TuPack.EncodeKey(TimeSpan.MinValue)), Is.EqualTo(TimeSpan.MinValue));
+			Assert.That(TuPack.DecodeKey<TimeSpan?>(TuPack.EncodeKey(new TimeSpan(21))), Is.EqualTo(new TimeSpan(21)));
+
+			var rnd = new Random(20270102);
+
+			// every duration below 2^51 ticks (7 years) is exact
+			for (int i = 0; i < 50_000; i++)
+			{
+				var span = new TimeSpan(NextTicks(rnd, -(1L << 51), 1L << 51));
+				var decoded = TuPack.DecodeKey<TimeSpan>(TuPack.EncodeKey(span));
+				if (decoded != span)
+				{
+					Assert.That(decoded.Ticks, Is.EqualTo(span.Ticks));
+				}
+			}
+
+			// a duration of whole milliseconds is exact over the whole range
+			long max = TimeSpan.MaxValue.Ticks / TimeSpan.TicksPerMillisecond;
+			for (int i = 0; i < 50_000; i++)
+			{
+				var span = new TimeSpan(NextTicks(rnd, -max, max) * TimeSpan.TicksPerMillisecond);
+				var decoded = TuPack.DecodeKey<TimeSpan>(TuPack.EncodeKey(span));
+				if (decoded != span)
+				{
+					Assert.That(decoded.Ticks, Is.EqualTo(span.Ticks));
+				}
+			}
+		}
+
+		#endregion
+
 		#region Try methods and items that cannot be read as the requested type
 
 		private static void VerifyTryDecodeReturnsFalse<T>(Slice item, string label)
