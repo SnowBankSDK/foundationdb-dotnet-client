@@ -196,6 +196,10 @@ namespace FoundationDB.Client
 				{
 					return fct(ctx, arg, ct);
 				}
+				case Func<FdbOperationContext, CancellationToken, Task> fct:
+				{
+					return fct(ctx, ct);
+				}
 			}
 
 			throw new NotSupportedException("Unexpected handler delegate type.");
@@ -1500,8 +1504,8 @@ namespace FoundationDB.Client
 							}
 
 						}
-						catch (FdbException e)
-						{
+						catch (FdbException e) when (!context.Committed)
+						{ // an error thrown by a callback after the commit is not handled here: the transaction cannot be retried
 							if (currentActivity != null)
 							{
 								using (currentActivity)
@@ -1584,7 +1588,7 @@ namespace FoundationDB.Client
 								attemptActivity.SetTag("db.fdb.error.code", FdbError.UnknownError);
 							}
 
-							context.PreviousError = FdbError.UnknownError;
+							context.PreviousError = e is FdbException fdbError ? fdbError.Code : FdbError.UnknownError;
 							if (context.Transaction?.IsLogged() == true) context.Transaction.Annotate($"Handler failed with error: [{e.GetType().Name}] {e.Message}");
 
 							// execute any state callbacks, if there are any
