@@ -141,7 +141,7 @@ namespace FoundationDB.FdbLite.Tests
 							(begin, end) = (end, begin);
 						}
 						int expected = model.Keys.Count(k => ByteArrayComparer.Instance.Compare(k, begin) >= 0 && ByteArrayComparer.Instance.Compare(k, end) < 0);
-						int removed = writer.RemoveRange(begin, end);
+						long removed = writer.RemoveRange(begin, end);
 						Assert.That(removed, Is.EqualTo(expected), $"[{geometry}] range delete count");
 						foreach (var k in model.Keys.Where(k => ByteArrayComparer.Instance.Compare(k, begin) >= 0 && ByteArrayComparer.Instance.Compare(k, end) < 0).ToList())
 						{
@@ -236,7 +236,7 @@ namespace FoundationDB.FdbLite.Tests
 
 			writer = engine.BeginWrite();
 			counting.ReadCalls = 0;
-			int removed = writer.RemoveRange(begin, end);
+			long removed = writer.RemoveRange(begin, end);
 			int readsDuringClear = counting.ReadCalls;
 			engine.Commit(writer, 2);
 
@@ -289,7 +289,7 @@ namespace FoundationDB.FdbLite.Tests
 
 			writer = engine.BeginWrite();
 			counting.ReadCalls = 0;
-			int removed = writer.RemoveRange(WideKey(40_000), WideKey(340_000));
+			long removed = writer.RemoveRange(WideKey(40_000), WideKey(340_000));
 			int readsDuringClear = counting.ReadCalls;
 			engine.Commit(writer, 2);
 
@@ -320,7 +320,7 @@ namespace FoundationDB.FdbLite.Tests
 				writer.Insert(key, "v"u8);
 			}
 
-			int removed = writer.RemoveRange([ 0x00 ], [ 0xFF ]);
+			long removed = writer.RemoveRange([ 0x00 ], [ 0xFF ]);
 			Assert.That(removed, Is.EqualTo(2_000));
 			Assert.That(Published(writer), Is.Zero, "clearing everything collapses the tree");
 			Assert.That(allocator.FreeSpace.PendingBlockCount + allocator.FreeSpace.ReusableBlockCount, Is.GreaterThan(0), "the dropped pages went back to the free machinery");

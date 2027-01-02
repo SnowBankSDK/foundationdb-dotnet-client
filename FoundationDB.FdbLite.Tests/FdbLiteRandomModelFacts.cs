@@ -159,12 +159,15 @@ namespace FoundationDB.FdbLite.Tests
 			Log($"# {version} commits, {failed} failed, {model.Count} keys");
 		}
 
-		/// <summary>Pager with a disk that is full after a given number of writes</summary>
+		/// <summary>Pager with a disk that can be full after a given number of writes, where the blocks given back to the system are zeros (like a file on Linux)</summary>
 		internal sealed class FailingPager(IFdbLitePager inner) : IFdbLitePager
 		{
 
 			/// <summary>Number of writes that succeed before the next one fails, or a negative number when all succeed</summary>
 			public int WritesBeforeFailure { get; set; } = -1;
+
+			/// <summary>Number of reads</summary>
+			public int Reads { get; set; }
 
 			public FdbLiteGeometry Geometry => inner.Geometry;
 
@@ -187,7 +190,11 @@ namespace FoundationDB.FdbLite.Tests
 				inner.WriteBlocks(firstBlock, data);
 			}
 
-			public ReadOnlySpan<byte> ReadBlocks(uint firstBlock, int count) => inner.ReadBlocks(firstBlock, count);
+			public ReadOnlySpan<byte> ReadBlocks(uint firstBlock, int count)
+			{
+				this.Reads++;
+				return inner.ReadBlocks(firstBlock, count);
+			}
 
 			public FdbLitePageRef ReadBlocksRef(uint firstBlock, int count) => inner.ReadBlocksRef(firstBlock, count);
 
@@ -197,7 +204,11 @@ namespace FoundationDB.FdbLite.Tests
 
 			public void Truncate(uint newBlockCount) => inner.Truncate(newBlockCount);
 
-			public void PunchHole(uint firstBlock, uint count) => inner.PunchHole(firstBlock, count);
+			public void PunchHole(uint firstBlock, uint count)
+			{
+				var zeros = new byte[inner.Geometry.BlockSize];
+				for (uint i = 0; i < count; i++) inner.WriteBlocks(firstBlock + i, zeros);
+			}
 
 			public void Prefetch(uint firstBlock, uint count) => inner.Prefetch(firstBlock, count);
 

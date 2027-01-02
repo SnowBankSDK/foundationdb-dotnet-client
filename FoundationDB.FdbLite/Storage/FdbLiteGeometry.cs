@@ -102,6 +102,15 @@ namespace FoundationDB.FdbLite
 		/// <remarks>An internal page must hold at least two separators, and a separator can be as long as the longest key. With a single separator for each page, the tree would grow by one level for almost every split.</remarks>
 		public int MaxKeyLength => Math.Min(FdbLiteTreePage.MaxKeyLength, ((this.PageSize - FdbLiteTreePage.SlotsOffset(isInternal: true, prefixRegionSize: 0)) / 2) - FdbLiteTreePage.InternalCellOverhead);
 
+		/// <summary>Throws when this is the default value of the struct, which is not a valid geometry</summary>
+		internal void EnsureValid(string paramName)
+		{
+			if (this.BlockSizeLog2 == 0)
+			{
+				throw new ArgumentException("The geometry has no block size. Use FdbLiteGeometry.Default, or a geometry created with its constructor.", paramName);
+			}
+		}
+
 		/// <summary>The default geometry (32 KiB uniform): the minimax choice of the two-platform FL-17 benchmark matrix - never worse than second on any file-backed thermal tier on either measured platform</summary>
 		public static FdbLiteGeometry Default => new(15, 0);
 

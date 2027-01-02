@@ -60,7 +60,7 @@ namespace FoundationDB.FdbLite
 		{
 			if (!this.Completed)
 			{
-				this.Engine.Abandon(this.Writer);
+				this.Engine.TryAbandon(this.Writer);
 				this.Completed = true;
 			}
 		}

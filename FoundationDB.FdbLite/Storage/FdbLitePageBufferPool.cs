@@ -32,7 +32,7 @@ namespace FoundationDB.FdbLite
 	/// <remarks>
 	/// <para>Per-engine pooling made every short-lived engine (a benchmark run, a tool, a test) pay the whole peak-dirty-set warm-up in fresh allocations: measured at ~1.8 GB of <c>byte[]</c> over one profiling session whose engines each started with an empty pool. Sharing per page size keeps the warm-up a once-per-process cost.</para>
 	/// <para>A rented buffer is UNINITIALIZED: every page image is written whole (<see cref="FdbLiteTreeWriter"/>'s WritePage copies a full page over it) before anything reads it, so the zeroing of <c>new byte[]</c> was pure waste. Any new consumer must keep that contract.</para>
-	/// <para>Deliberately uncapped, like the per-engine pool before it: a cap below the dirty-set size just moves the allocations past the cap (a 256-buffer cap measured as 5.3 GB still allocated on a standard-scale sweep). Retained memory is bounded by the peak CONCURRENT demand across engines, which is what the process genuinely needed at its high-water mark.</para>
+	/// <para>The pool has no fixed limit, because a limit below the number of pages of a transaction only moves the allocations past the limit. Instead, each full garbage collection releases the buffers that nothing used since the previous one, down to <see cref="MinimumRetained"/>.</para>
 	/// </remarks>
 	public sealed class FdbLitePageBufferPool
 	{
@@ -49,7 +49,11 @@ namespace FoundationDB.FdbLite
 		private FdbLitePageBufferPool(int pageSize)
 		{
 			this.PageSize = pageSize;
+			_ = new Trimmer(this);
 		}
+
+		/// <summary>Number of free buffers that are never released</summary>
+		public const int MinimumRetained = 256;
 
 		/// <summary>Length of every buffer this pool hands out.</summary>
 		public int PageSize { get; }
@@ -61,11 +65,41 @@ namespace FoundationDB.FdbLite
 
 		private long Allocated;
 
+		/// <summary>Number of free buffers in the pool</summary>
+		public int RetainedCount => Volatile.Read(ref this.Retained);
+
+		private int Retained;
+
+		/// <summary>Lowest number of free buffers since the last trim: this many buffers were not used</summary>
+		private int Unused;
+
+		private void Trim()
+		{
+			int excess = Math.Min(Volatile.Read(ref this.Unused), Volatile.Read(ref this.Retained) - MinimumRetained);
+			while (excess-- > 0 && this.Buffers.TryPop(out _))
+			{
+				Interlocked.Decrement(ref this.Retained);
+			}
+			Volatile.Write(ref this.Unused, Volatile.Read(ref this.Retained));
+		}
+
+		/// <summary>Unreachable object whose finalizer runs after a garbage collection, and then registers itself for the next one</summary>
+		private sealed class Trimmer(FdbLitePageBufferPool pool)
+		{
+			~Trimmer()
+			{
+				pool.Trim();
+				GC.ReRegisterForFinalize(this);
+			}
+		}
+
 		/// <summary>A page-image buffer, recycled when one is available. UNINITIALIZED on a miss: the caller must write it whole before anything reads it.</summary>
 		public byte[] Rent()
 		{
 			if (this.Buffers.TryPop(out var buffer))
 			{
+				int left = Interlocked.Decrement(ref this.Retained);
+				if (left < Volatile.Read(ref this.Unused)) { Volatile.Write(ref this.Unused, left); }
 				return buffer;
 			}
 			Interlocked.Increment(ref this.Allocated);
@@ -77,6 +111,7 @@ namespace FoundationDB.FdbLite
 		{
 			Contract.Debug.Requires(buffer.Length == this.PageSize);
 			this.Buffers.Push(buffer);
+			Interlocked.Increment(ref this.Retained);
 		}
 
 	}

@@ -84,7 +84,11 @@ namespace FoundationDB.FdbLite
 		public static FdbLiteMemoryMappedPager Open(string path, FdbLiteGeometry geometry, int regionSizeInBytes = DefaultRegionSizeInBytes, long initialSizeInBytes = 0)
 		{
 			Contract.NotNullOrEmpty(path);
-			Contract.Requires(regionSizeInBytes >= geometry.PageSize && BitOperations.IsPow2(regionSizeInBytes));
+			geometry.EnsureValid(nameof(geometry));
+			if (regionSizeInBytes < geometry.PageSize || !BitOperations.IsPow2(regionSizeInBytes))
+			{
+				throw new ArgumentOutOfRangeException(nameof(regionSizeInBytes), regionSizeInBytes, "The region size must be a power of two, and at least the size of a page.");
+			}
 			Contract.GreaterOrEqual(initialSizeInBytes, 0);
 			// On Windows, FileShare.Read blocks a second writer and still lets other programs read the file.
 			// On Linux and macOS it is a shared lock, which two writers can hold: only FileShare.None is exclusive.

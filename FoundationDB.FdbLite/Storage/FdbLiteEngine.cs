@@ -107,7 +107,10 @@ namespace FoundationDB.FdbLite
 				// lowering (retaining more) is always safe; RAISING re-enables promotion of generations the old
 				// floor retained - and readers of a retain-all store hold no engine pins at all, so their pages
 				// would be reused under them. A raise is therefore only legal while nothing is retained yet.
-				Contract.Requires(value <= field || this.FreeSpace.PendingBlockCount == 0, "raising RetainFloor over retained generations would reclaim blocks readers can still see");
+				if (value > field && this.FreeSpace.PendingBlockCount != 0)
+				{
+					throw new InvalidOperationException("The floor cannot be raised while older generations are retained: their readers would lose their pages.");
+				}
 				field = value;
 			}
 		} = ulong.MaxValue;
@@ -436,8 +439,10 @@ namespace FoundationDB.FdbLite
 		public void Abandon(FdbLiteTreeWriter writer)
 		{
 			Contract.NotNull(writer);
-			Contract.Requires(ReferenceEquals(writer, this.ActiveWriter), "not the writer in flight");
-			TryAbandon(writer);
+			if (!TryAbandon(writer))
+			{
+				throw new InvalidOperationException("The writer was already committed or abandoned.");
+			}
 		}
 
 		/// <summary>Abandons <paramref name="writer"/> when (and only when) it is the one in flight; false when it was already committed or abandoned, which makes cleanup paths idempotent and safe to run after a successful publish.</summary>
@@ -519,12 +524,14 @@ namespace FoundationDB.FdbLite
 		public static int LeafSlotGrowth
 		{
 			get => FdbLiteTreePage.SlotGrowth;
-			set => FdbLiteTreePage.SlotGrowth = value;
+			set
+			{
+				Contract.GreaterOrEqual(value, 1);
+				FdbLiteTreePage.SlotGrowth = value;
+			}
 		}
 
-		/// <summary>Page-image buffers recycled across generations, so a write workload stops allocating one page per page it touches.</summary>
-		/// <remarks>Owned here rather than by the writer because a writer lives for exactly one generation, which is the interval the buffers have to OUTLIVE to be worth pooling. Single-writer by construction (one writable generation at a time), so no synchronization.</remarks>
-		/// <summary>Process-wide pool for this store's page size: short-lived engines no longer pay the whole peak-dirty-set warm-up in fresh allocations.</summary>
+		/// <summary>Process-wide pool of page buffers, shared by all the stores with the same page size.</summary>
 		private FdbLitePageBufferPool PageBufferPool => FdbLitePageBufferPool.Shared(this.Pager.Geometry.PageSize);
 
 		/// <summary>Slot that a failed commit may have written (0 = none).</summary>
@@ -551,8 +558,11 @@ namespace FoundationDB.FdbLite
 		public void Commit(FdbLiteTreeWriter writer, ulong databaseVersion)
 		{
 			Contract.NotNull(writer);
-			Contract.Requires(writer.Generation == this.Durable.Generation + 1, "commit out of order");
-			Contract.Requires(this.ActiveWriter is null || ReferenceEquals(writer, this.ActiveWriter), "not the writer in flight");
+			if (!ReferenceEquals(writer, this.ActiveWriter))
+			{
+				throw new InvalidOperationException("The writer was already committed or abandoned.");
+			}
+			Contract.Debug.Assert(writer.Generation == this.Durable.Generation + 1);
 
 			// the EMA measures the TOTAL commit wall time, fsyncs and consolidation included: it is the cost
 			// baseline the adaptive budget takes its fraction of
@@ -875,6 +885,7 @@ namespace FoundationDB.FdbLite
 		/// </remarks>
 		public FdbLiteTreeWriter.VacuumOutcome VacuumStep(int maxInputPages = 16)
 		{
+			Contract.GreaterOrEqual(maxInputPages, 2);
 			var writer = BeginWrite();
 			try
 			{
@@ -1044,7 +1055,10 @@ namespace FoundationDB.FdbLite
 		{
 			lock (this.PinLock)
 			{
-				Contract.Requires(this.Pins.Count == 0, "the engine still has pinned readers: disposing would unmap memory a reader can still touch");
+				if (this.Pins.Count != 0)
+				{
+					throw new InvalidOperationException("The store still has pinned readers: closing it would unmap memory that they can still read.");
+				}
 			}
 			try
 			{

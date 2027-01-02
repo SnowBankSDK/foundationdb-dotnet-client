@@ -346,7 +346,7 @@ namespace FoundationDB.FdbLite.Tests
 
 		[Test]
 		public void Test_The_Damaged_Header_Of_A_Page_That_Does_Not_Change_Is_Reported([Values(24, 26, 32, 40, 48, 72, 80, 120)] int offset)
-		{ // a commit and a vacuum only read the header of the pages that they leave in place
+		{ // a vacuum only reads the header of the pages that it leaves in place, and a small commit does not read them
 			var pager = new FdbLiteHeapPager(FdbLiteGeometry.Uniform(14));
 			using var engine = FdbLiteEngine.Create(pager);
 			engine.Write(1, w =>
@@ -364,7 +364,10 @@ namespace FoundationDB.FdbLite.Tests
 			pager.WriteBlocks(damaged, block);
 			pager.ResetFirstTouch(); // same state as after a restart
 
-			Assert.That(() => engine.Write(2, w => w.Insert([ 0, 0 ], new byte[50])), Throws.InstanceOf<InvalidDataException>(), "commit");
+			ulong entries = engine.GetTreeAggregates().EntryCount;
+			engine.Write(2, w => w.Insert([ 0, 0 ], new byte[50]));
+			Assert.That(engine.GetTreeAggregates().EntryCount, Is.EqualTo(entries), "the totals do not depend on the damaged header");
+			Assert.That(engine.CheckIntegrity(), Is.Not.Empty, "the check");
 			Assert.That(() => engine.VacuumStep(), Throws.InstanceOf<InvalidDataException>(), "vacuum");
 			Assert.That(() => FdbLiteTreeStatistics.Measure(pager, engine.Durable.RootPageId), Throws.InstanceOf<InvalidDataException>(), "statistics");
 		}

@@ -40,7 +40,11 @@ namespace FoundationDB.FdbLite
 
 		public FdbLiteHeapPager(FdbLiteGeometry geometry, int regionSizeInBytes = DefaultRegionSizeInBytes)
 		{
-			Contract.Requires(regionSizeInBytes >= geometry.PageSize && BitOperations.IsPow2(regionSizeInBytes));
+			geometry.EnsureValid(nameof(geometry));
+			if (regionSizeInBytes < geometry.PageSize || !BitOperations.IsPow2(regionSizeInBytes))
+			{
+				throw new ArgumentOutOfRangeException(nameof(regionSizeInBytes), regionSizeInBytes, "The region size must be a power of two, and at least the size of a page.");
+			}
 			this.Geometry = geometry;
 			this.RegionSizeInBlocks = (uint) (regionSizeInBytes >> geometry.BlockSizeLog2);
 			// power-of-two region and power-of-two block, so the region index and in-region offset are a shift

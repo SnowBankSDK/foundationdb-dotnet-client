@@ -62,7 +62,11 @@ namespace FoundationDB.FdbLite
 		/// <param name="retainEveryVersion">Keeps every published version readable instead of a cluster-like recent-version window, at the cost of unbounded growth. This is the emulator configuration: it is what makes a store's whole history inspectable from a test.</param>
 		/// <param name="retention">Retention policy over the versions the engine keeps; <see langword="null"/> keeps everything the engine can serve.</param>
 		public static FdbLiteStore CreateInMemory(FdbLiteGeometry geometry, int apiVersion = DEFAULT_API_VERSION, int protocolVersion = MAX_API_VERSION, TimeProvider? time = null, bool retainEveryVersion = false, FdbSnapshotRetentionPolicy? retention = null)
-			=> new(FdbLiteEngine.Create(new FdbLiteHeapPager(geometry)), apiVersion, protocolVersion, time: time, retainEveryVersion: retainEveryVersion, retention: retention);
+		{
+			var engine = FdbLiteEngine.Create(new FdbLiteHeapPager(geometry));
+			engine.PreCommitConsolidation = FdbLitePreCommitConsolidation.FixedBudget(4); // a number of merges, not a duration: the same transactions always give the same tree
+			return new(engine, apiVersion, protocolVersion, time: time, retainEveryVersion: retainEveryVersion, retention: retention);
+		}
 
 	}
 

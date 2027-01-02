@@ -709,7 +709,7 @@ namespace FoundationDB.FdbLite.Tests
 				Assert.That(writer.Remove(System.Text.Encoding.ASCII.GetBytes(k)), Is.True);
 				model.Remove(k);
 			}
-			int removed = writer.RemoveRange("key-002000"u8, "key-002500"u8);
+			long removed = writer.RemoveRange("key-002000"u8, "key-002500"u8);
 			var dead = model.Keys.Where(k => string.CompareOrdinal(k, "key-002000") >= 0 && string.CompareOrdinal(k, "key-002500") < 0).ToList();
 			Assert.That(removed, Is.EqualTo(dead.Count));
 			foreach (var k in dead) { model.Remove(k); }

@@ -61,7 +61,6 @@ namespace FoundationDB.FdbLite
 			=> this.PageBufferPool?.Rent() ?? GC.AllocateUninitializedArray<byte>(this.Pager.Geometry.PageSize);
 
 		/// <summary>Hands a page image back for a later generation (or another engine) to reuse.</summary>
-		/// <remarks>The pool is UNCAPPED on purpose (see <see cref="FdbLitePageBufferPool"/>): a buffer only enters it when it LEAVES a dirty set, so retained memory is bounded by the peak concurrent demand, and a cap below the dirty-set size just moves the allocations past the cap.</remarks>
 		private void ReturnPageBuffer(byte[] buffer) => this.PageBufferPool?.Return(buffer);
 
 		private IFdbLitePager Pager { get; }
@@ -76,6 +75,9 @@ namespace FoundationDB.FdbLite
 
 		/// <summary>Pages allocated by this generation (rebuilt in place instead of copied)</summary>
 		private HashSet<uint> Shadow { get; } = [ ];
+
+		/// <summary>For a page of this generation that replaces a committed page: the page that it replaces</summary>
+		private Dictionary<uint, uint> Origins { get; } = [ ];
 
 		/// <summary>Clean pages whose checksum this generation verified</summary>
 		private HashSet<uint> VerifiedPages { get; } = [ ];
@@ -358,6 +360,7 @@ namespace FoundationDB.FdbLite
 				this.Allocator.FreeSpace.FreeImmediately(pageId, blocksPerPage);
 			}
 			this.Shadow.Clear();
+			this.Origins.Clear();
 			foreach (var (start, extent) in this.ShadowExtents)
 			{
 				this.Allocator.FreeSpace.FreeImmediately(start, extent.Blocks);
@@ -487,7 +490,11 @@ namespace FoundationDB.FdbLite
 			// an out-of-line value is ONE contiguous block run, and a run cannot straddle a mapping region:
 			// that is the value ceiling, surfaced here with its name instead of as an internal allocator
 			// contract failure several frames deep
-			Contract.Requires(value.Length <= (long) this.Pager.RegionSizeInBlocks << this.Pager.Geometry.BlockSizeLog2, "value exceeds the store's region size (the maximum length of one contiguous extent)");
+			long maxValueLength = Math.Min(this.Pager.RegionSizeInBlocks, ushort.MaxValue) << this.Pager.Geometry.BlockSizeLog2;
+			if (value.Length > maxValueLength)
+			{ // a large value is stored in one contiguous extent
+				throw new ArgumentException($"The value is {value.Length:N0} bytes long, and the maximum for this store is {maxValueLength:N0}.", nameof(value));
+			}
 
 			if (OpLog is { } opLog) { opLog($"OP\tinsert\tklen={key.Length}\tvlen={value.Length}\tkey={Convert.ToHexString(key[..Math.Min(12, key.Length)])}\troot={this.Root}"); }
 
@@ -535,7 +542,7 @@ namespace FoundationDB.FdbLite
 			// the descriptor's block count is a u16: with a mapping region above 65,535 blocks the region-size
 			// ceiling checked at Insert stops binding first, and an unchecked cast would truncate the count
 			// SILENTLY on disk (the store corrupts here and faults only at the read, far from the cause)
-			Contract.Requires(blockCount <= ushort.MaxValue, "value exceeds the maximum extent length (65,535 blocks)");
+			Contract.Debug.Requires(blockCount <= ushort.MaxValue);
 			uint start = this.Allocator.AllocateExtent((uint) blockCount);
 			ulong checksum = FdbLiteTreePage.ComputeExtentChecksum(value, start);
 			this.ShadowExtents.Add(start, ((uint) blockCount, (uint) value.Length, checksum));
@@ -787,9 +794,9 @@ namespace FoundationDB.FdbLite
 		/// <remarks>Interior subtrees whose separator bounds sit wholly inside the range are DROPPED, not walked:
 		/// their internal pages are read to enumerate children, their leaves are read only to release extents,
 		/// and nothing in them is rebuilt or rewritten. Only the (at most two) boundary leaves pay a rebuild.
-		/// Each step re-descends from the root because a drop patches ancestors and stales any recorded path;
-		/// the step count is bounded by the boundary structure, not by the number of doomed leaves.</remarks>
-		public int RemoveRange(ReadOnlySpan<byte> begin, ReadOnlySpan<byte> end)
+		/// Each step re-descends from the root because a drop patches ancestors and stales any recorded path.
+		/// A step handles one level on one side of the range, so the number of steps depends on the depth of the tree.</remarks>
+		public long RemoveRange(ReadOnlySpan<byte> begin, ReadOnlySpan<byte> end)
 		{
 			if (end.SequenceCompareTo(begin) <= 0)
 			{
@@ -805,12 +812,11 @@ namespace FoundationDB.FdbLite
 				}
 				total += removed;
 			}
-			return checked((int) total);
+			return total;
 		}
 
-		/// <summary>One unit of range-clearing work: the begin-boundary leaf's in-range cells, or one doomed
-		/// sibling run harvested off the begin path, or the single trailing straddler leaf. Returns 0 when the
-		/// range holds nothing more.</summary>
+		/// <summary>One unit of range-clearing work: the cells of the first leaf, or one run of whole children between the
+		/// paths to <paramref name="begin"/> and to <paramref name="end"/>, or the cells of the last leaf. Returns 0 when the range holds nothing more.</summary>
 		private long RemoveRangeStep(ReadOnlySpan<byte> begin, ReadOnlySpan<byte> end)
 		{
 			Span<uint> pathPages = stackalloc uint[MaxDepth];
@@ -833,69 +839,57 @@ namespace FoundationDB.FdbLite
 				return last - first;
 			}
 
-			// the begin leaf holds nothing in range: harvest ONE run of fully-doomed siblings off the path.
-			// A right sibling's lower bound is at/above the separator that routed the descent, so it is >= begin
-			// by construction; it is doomed when its own upper separator is <= end. Deepest level first, so
-			// leaf-level runs (the common case) go without touching the grandparents.
+			// The first leaf has nothing left in the range. The rest is between the path to `begin` and the path to `end`:
+			//
+			//              [ page on both paths ]
+			//               /    |   |   |    \
+			//          begin   (whole children)   end
+			//          /  \ \                    / / \
+			//       begin (whole)         (whole) end
+			//
+			// Each step drops one run of whole children, from the leaves up.
+			Span<uint> endPages = stackalloc uint[MaxDepth];
+			Span<int> endChildren = stackalloc int[MaxDepth];
+			uint endLeaf = DescendToLeaf(end, endPages, endChildren, out int endDepth);
+			if (endLeaf == leafId)
+			{
+				return 0;
+			}
+			Contract.Debug.Assert(endDepth == depth, "all the leaves are at the same depth");
+
 			for (int level = depth - 1; level >= 0; level--)
 			{
 				var parent = ReadPage(pathPages[level]);
-				int separators = FdbLitePageHeader.GetCellCount(parent);
+				bool common = endPages[level] == pathPages[level];
 				int from = pathChildren[level] + 1;
-				int to = from;
-				while (to < separators && FdbLiteTreePage.GetSeparator(parent, to).SequenceCompareTo(end) <= 0)
-				{ // child `to` is bounded above by separator `to`: wholly inside the range
-					to++;
-				}
+				int to = common ? endChildren[level] : FdbLiteTreePage.GetChildCount(parent);
 				if (to > from)
 				{
 					return DropChildRun(pathPages, pathChildren, level, parent, from, to);
 				}
+				if (common)
+				{
+					break;
+				}
+				if (endChildren[level] > 0)
+				{
+					return DropChildRun(endPages, endChildren, level, ReadPage(endPages[level]), 0, endChildren[level]);
+				}
 			}
 
-			// no boundary work and no doomed run: the only candidate left is the next leaf to the right, which
-			// can STRADDLE end (all its keys below end, its separator above). Its lower bound is the separator
-			// that precedes it, which is a key we can descend by.
-			for (int level = depth - 1; level >= 0; level--)
+			page = ReadPage(endLeaf);
+			cellCount = FdbLitePageHeader.GetCellCount(page);
+			last = 0;
+			while (last < cellCount && FdbLiteTreePage.CompareLeafKey(page, last, end) < 0)
 			{
-				var parent = ReadPage(pathPages[level]);
-				int separators = FdbLitePageHeader.GetCellCount(parent);
-				int next = pathChildren[level];
-				if (next >= separators)
-				{
-					continue;
-				}
-				var separator = FdbLiteTreePage.GetSeparator(parent, next);
-				if (separator.SequenceCompareTo(end) >= 0)
-				{
-					return 0; // everything to the right starts at/after end
-				}
-				var scratch = ArrayPool<byte>.Shared.Rent(separator.Length);
-				try
-				{ // the descent reads pages and the separator span points into one: descend by a copy
-					separator.CopyTo(scratch);
-					uint straddler = DescendToLeaf(scratch.AsSpan(0, separator.Length), pathPages, pathChildren, out depth);
-					var image = ReadPage(straddler);
-					int cells = FdbLitePageHeader.GetCellCount(image);
-					int drop = 0;
-					while (drop < cells && FdbLiteTreePage.CompareLeafKey(image, drop, end) < 0)
-					{
-						drop++;
-					}
-					if (drop == 0)
-					{
-						return 0;
-					}
-					DropLeafSlots(straddler, image, 0, drop, pathPages, pathChildren, depth);
-					CollapseRoot();
-					return drop;
-				}
-				finally
-				{
-					ArrayPool<byte>.Shared.Return(scratch);
-				}
+				last++;
 			}
-			return 0;
+			if (last > 0)
+			{
+				DropLeafSlots(endLeaf, page, 0, last, endPages, endChildren, endDepth);
+				CollapseRoot();
+			}
+			return last;
 		}
 
 		/// <summary>Drops children [<paramref name="from"/>, <paramref name="to"/>) of the internal page at path
@@ -1016,6 +1010,7 @@ namespace FoundationDB.FdbLite
 			}
 			if (this.Shadow.Remove(pageId))
 			{
+				this.Origins.Remove(pageId);
 				this.Allocator.FreeSpace.FreeImmediately(pageId, (uint) this.Pager.Geometry.BlocksPerPage);
 			}
 			else
@@ -1089,9 +1084,13 @@ namespace FoundationDB.FdbLite
 		/// (never splits: it only shrinks). The run must not include child 0, which anchors the descent.</summary>
 		private RebuildResult RebuildInternalRemoveChildRun(uint pageId, ReadOnlySpan<byte> page, int from, int to)
 		{
-			Contract.Debug.Requires(from >= 1 && to > from);
 			int cellCount = FdbLitePageHeader.GetCellCount(page);
-			Contract.Debug.Requires(to <= cellCount + 1);
+			Contract.Debug.Requires(from >= 0 && to > from && to <= cellCount + (from == 0 ? 0 : 1));
+
+			if (from == 0)
+			{ // child `to` becomes the leftmost child, and its cell goes away with the cells before it
+				return RemoveInternalRangeStreamed(pageId, page, cellCount, 0, to, FdbLiteTreePage.GetChild(page, to), caller: nameof(RebuildInternalRemoveChildRun));
+			}
 
 			// child k rides cell k-1: dropping children [from, to) drops cells [from-1, to-1)
 			return RemoveInternalRangeStreamed(pageId, page, cellCount, from - 1, to - 1, FdbLiteTreePage.GetLeftmostChild(page), caller: nameof(RebuildInternalRemoveChildRun));
@@ -1213,6 +1212,7 @@ namespace FoundationDB.FdbLite
 
 			if (this.Shadow.Remove(pageId))
 			{
+				this.Origins.Remove(pageId);
 				this.Allocator.FreeSpace.FreeImmediately(pageId, blocks);
 			}
 			else
@@ -2458,7 +2458,7 @@ namespace FoundationDB.FdbLite
 		/// <summary>Descends to the worst-occupancy leaf-parent and merges its best run of adjacent sparse leaves (possibly extending over one boundary); all-zero when nothing viable exists, in which case NOTHING was allocated or written and the generation can be abandoned.</summary>
 		public VacuumOutcome VacuumWorstRegion(int maxInputPages)
 		{
-			Contract.Requires(maxInputPages >= 2);
+			Contract.GreaterOrEqual(maxInputPages, 2);
 			if (this.Root == 0)
 			{
 				return default;
@@ -2918,6 +2918,7 @@ namespace FoundationDB.FdbLite
 				if (oldPageId != 0)
 				{
 					this.PageCopies++;
+					if (!leaf) { this.Origins[id] = oldPageId; }
 					this.Allocator.Free(oldPageId, (uint) this.Pager.Geometry.BlocksPerPage, this.Generation);
 				}
 			}
@@ -2934,13 +2935,30 @@ namespace FoundationDB.FdbLite
 		/// <summary>Sums of one subtree's aggregate block, as carried up the stamp pass.</summary>
 		private readonly record struct SubtreeAggregates(ulong Entries, ulong KeyBytes, ulong ValueBytes, ulong LeafLiveBytes, uint Leaves, ulong ExtentBlocks)
 		{
+			/// <summary>Reads the totals stored in a page</summary>
+			public static SubtreeAggregates Of(ReadOnlySpan<byte> page)
+			{
+				bool leaf = FdbLitePageHeader.GetPageType(page) == FdbLitePageType.Leaf;
+				return new(
+					FdbLitePageHeader.GetEntryCount(page),
+					FdbLitePageHeader.GetLogicalKeyBytes(page),
+					FdbLitePageHeader.GetLogicalValueBytes(page),
+					leaf ? (ulong) FdbLiteTreePage.LeafLiveBytes(page) : FdbLitePageHeader.GetSubtreeLiveBytes(page),
+					leaf ? 1 : FdbLitePageHeader.GetLeafCount(page),
+					FdbLitePageHeader.GetExtentBlocks(page)
+				);
+			}
+
+			public static SubtreeAggregates operator -(SubtreeAggregates a, SubtreeAggregates b)
+				=> new(a.Entries - b.Entries, a.KeyBytes - b.KeyBytes, a.ValueBytes - b.ValueBytes, a.LeafLiveBytes - b.LeafLiveBytes, a.Leaves - b.Leaves, a.ExtentBlocks - b.ExtentBlocks);
+
 			public static SubtreeAggregates operator +(SubtreeAggregates a, SubtreeAggregates b)
 				=> new(a.Entries + b.Entries, a.KeyBytes + b.KeyBytes, a.ValueBytes + b.ValueBytes, a.LeafLiveBytes + b.LeafLiveBytes, a.Leaves + b.Leaves, a.ExtentBlocks + b.ExtentBlocks);
 		}
 
 		/// <summary>Stamps the subtree aggregates into every dirty INTERNAL page, bottom-up, before the images are sealed.</summary>
 		/// <remarks>
-		/// <para>This is free of extra page writes by the dirty-chain invariant: every page whose numbers changed has its whole ancestor chain in this generation's dirty set, so the pass recurses over dirty pages only and reads ONE header per clean child (a clean leaf's live bytes derive from its v1 fields, a clean internal page carries its stored sums, and both are exact because the same pass stamped them when THEY were last dirty).</para>
+		/// <para>This is free of extra page writes by the dirty-chain invariant: every page whose numbers changed has its whole ancestor chain in this generation's dirty set, so the pass recurses over dirty pages only. The totals of a page that replaces a committed page are the totals of that page, minus the children that it lost, plus the children that it gained. Any other page takes the sum of its children. Both forms read the header of a clean child, which is exact because the same pass wrote it.</para>
 		/// <para>Dirty leaves are already exact: the run writer and the in-place mutation paths maintain their aggregate block as they go.</para>
 		/// </remarks>
 		private void StampAggregates()
@@ -2959,15 +2977,10 @@ namespace FoundationDB.FdbLite
 				var image = buffered.AsSpan();
 				if (FdbLitePageHeader.GetPageType(image) == FdbLitePageType.Leaf)
 				{
-					return new(FdbLitePageHeader.GetEntryCount(image), FdbLitePageHeader.GetLogicalKeyBytes(image), FdbLitePageHeader.GetLogicalValueBytes(image), (ulong) FdbLiteTreePage.LeafLiveBytes(image), 1, FdbLitePageHeader.GetExtentBlocks(image));
+					return SubtreeAggregates.Of(image);
 				}
 
-				var sum = default(SubtreeAggregates);
-				int children = FdbLiteTreePage.GetChildCount(image);
-				for (int i = 0; i < children; i++)
-				{
-					sum += StampSubtree(FdbLiteTreePage.GetChild(image, i), ref visited);
-				}
+				var sum = SumChildren(pageId, image, ref visited);
 				FdbLitePageHeader.SetEntryCount(image, sum.Entries);
 				FdbLitePageHeader.SetLogicalKeyBytes(image, sum.KeyBytes);
 				FdbLitePageHeader.SetLogicalValueBytes(image, sum.ValueBytes);
@@ -2978,12 +2991,70 @@ namespace FoundationDB.FdbLite
 			}
 
 			// a clean child: only its header is read and verified (this is the hot part of the pass)
-			var page = FdbLiteTreeReader.ReadHeaderVerified(this.Pager, pageId);
-			if (FdbLitePageHeader.GetPageType(page) == FdbLitePageType.Leaf)
+			return SubtreeAggregates.Of(FdbLiteTreeReader.ReadHeaderVerified(this.Pager, pageId));
+		}
+
+		/// <summary>Computes the totals of a dirty internal page, after those of its dirty children.</summary>
+		private SubtreeAggregates SumChildren(uint pageId, ReadOnlySpan<byte> image, ref int visited)
+		{
+			int children = FdbLiteTreePage.GetChildCount(image);
+			if (this.Origins.TryGetValue(pageId, out uint originId))
 			{
-				return new(FdbLitePageHeader.GetEntryCount(page), FdbLitePageHeader.GetLogicalKeyBytes(page), FdbLitePageHeader.GetLogicalValueBytes(page), (ulong) FdbLiteTreePage.LeafLiveBytes(page), 1, FdbLitePageHeader.GetExtentBlocks(page));
+				// The pages of the last commit stay intact until this generation is committed.
+				// Most children are the same on both sides: compare the ids, and read only the children that differ.
+				var origin = FdbLiteTreeReader.ReadHeaderVerified(this.Pager, originId);
+				int before = FdbLiteTreePage.GetChildCount(origin);
+				var changes = ArrayPool<uint>.Shared.Rent(before + children);
+				try
+				{
+					int lost = 0, gained = 0, i = 0, j = 0;
+					while (i < before || j < children)
+					{
+						uint left = i < before ? FdbLiteTreePage.GetChild(origin, i) : 0;
+						uint right = j < children ? FdbLiteTreePage.GetChild(image, j) : 0;
+						if (left == right)
+						{
+							i++;
+							j++;
+						}
+						else if (left == 0 || (right != 0 && this.Dirty.ContainsKey(right)))
+						{
+							changes[^++gained] = right;
+							j++;
+						}
+						else
+						{
+							changes[lost++] = left;
+							i++;
+						}
+					}
+
+					if (lost + gained < children)
+					{
+						var total = SubtreeAggregates.Of(origin);
+						foreach (uint child in changes.AsSpan(0, lost))
+						{
+							total -= SubtreeAggregates.Of(FdbLiteTreeReader.ReadHeaderVerified(this.Pager, child));
+						}
+						foreach (uint child in changes.AsSpan(changes.Length - gained))
+						{
+							total += StampSubtree(child, ref visited);
+						}
+						return total;
+					}
+				}
+				finally
+				{
+					ArrayPool<uint>.Shared.Return(changes);
+				}
 			}
-			return new(FdbLitePageHeader.GetEntryCount(page), FdbLitePageHeader.GetLogicalKeyBytes(page), FdbLitePageHeader.GetLogicalValueBytes(page), FdbLitePageHeader.GetSubtreeLiveBytes(page), FdbLitePageHeader.GetLeafCount(page), FdbLitePageHeader.GetExtentBlocks(page));
+
+			var sum = default(SubtreeAggregates);
+			for (int i = 0; i < children; i++)
+			{
+				sum += StampSubtree(FdbLiteTreePage.GetChild(image, i), ref visited);
+			}
+			return sum;
 		}
 
 		/// <summary>Seals and writes every page image this generation is holding, then releases them.</summary>

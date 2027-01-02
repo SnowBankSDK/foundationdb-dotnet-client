@@ -60,7 +60,8 @@ namespace FoundationDB.FdbLite
 		/// <summary>Tree writer of the generation being built (null on a readable store)</summary>
 		public FdbLiteTreeWriter? Writer { get; }
 
-		private uint FrozenRoot { get; }
+		/// <summary>Root of the committed generation. A maintenance step of the engine can publish the same version with another root.</summary>
+		internal uint FrozenRoot { get; set; }
 
 		private ulong FrozenKeyCount { get; }
 
@@ -192,7 +193,10 @@ namespace FoundationDB.FdbLite
 		/// <inheritdoc />
 		public IFdbCommittedStore Copy()
 		{
-			Contract.Requires(this.Writer == null, "the writable generation cannot be copied");
+			if (this.Writer != null)
+			{
+				throw new InvalidOperationException("The writable generation cannot be copied.");
+			}
 			return new FdbLiteCommittedStore(this.Engine, this.Engine.BeginWrite(), this.FrozenKeyCount);
 		}
 
@@ -216,10 +220,9 @@ namespace FoundationDB.FdbLite
 		/// <inheritdoc />
 		public bool TryGetKeyValue(Key key, out KeyValuePair<Key, Value> entry)
 		{
-			var cursor = new FdbLiteTreeCursor(this.ReadPager, this.CurrentRoot);
-			if (cursor.SeekFloor(key.Span, orEqual: true) && cursor.CurrentKey.SequenceEqual(key.Span))
+			if (FdbLiteTreeReader.TryGetValue(this.ReadPager, this.CurrentRoot, key.Span, out var span))
 			{
-				entry = Materialize(ref cursor);
+				entry = new(new Key(Slice.FromBytes(key.Span)), new Value(Slice.FromBytes(span)));
 				return true;
 			}
 			entry = default;
@@ -230,7 +233,7 @@ namespace FoundationDB.FdbLite
 		public int RemoveRange(Key begin, Key end)
 		{
 			Contract.Requires(this.Writer != null);
-			return this.Writer!.RemoveRange(begin.Span, end.Span);
+			return (int) Math.Min(int.MaxValue, this.Writer!.RemoveRange(begin.Span, end.Span));
 		}
 
 		/// <inheritdoc />

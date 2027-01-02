@@ -89,7 +89,7 @@ namespace FoundationDB.FdbLite
 			var durable = engine.Durable;
 			return new Snapshot(
 				(long) durable.DatabaseVersion,
-				new FdbLiteCommittedStore(engine, durable.RootPageId, durable.KeyCount),
+				CreateReadable(),
 				new ColaRangeDictionary<Key, long>(Key.Comparer.Default),
 				VersionStamp.Complete(durable.DatabaseVersion, 0),
 				new Arena(128 * 1024, 512 * 1024, ArrayPool<byte>.Shared)
@@ -108,8 +108,22 @@ namespace FoundationDB.FdbLite
 			this.Engine.Commit(writable.Writer!, (ulong) commitVersion);
 
 			// then freeze: the published snapshot reads through a plain readable store at the new durable root
+			return CreateReadable();
+		}
+
+		/// <summary>Readable stores of the last two versions</summary>
+		private (long Version, FdbLiteCommittedStore Store) Current, Previous;
+
+		private FdbLiteCommittedStore CreateReadable()
+		{
 			var durable = this.Engine.Durable;
-			return new FdbLiteCommittedStore(this.Engine, durable.RootPageId, durable.KeyCount);
+			var store = new FdbLiteCommittedStore(this.Engine, durable.RootPageId, durable.KeyCount);
+			lock (this.PinLock)
+			{
+				this.Previous = this.Current;
+				this.Current = ((long) durable.DatabaseVersion, store);
+			}
+			return store;
 		}
 
 		/// <inheritdoc />
@@ -144,6 +158,17 @@ namespace FoundationDB.FdbLite
 						throw new FdbException(FdbError.TransactionTooOld, $"Version {version} is no longer retained by the persistent store");
 					}
 					this.PinsByVersion[version] = (pin, 1);
+
+					// A vacuum step moves pages without changing the version. The pin is on the last generation of this version,
+					// and no other transaction reads this version: the store can take the root of that generation.
+					if (this.Current.Version == version)
+					{
+						this.Current.Store.FrozenRoot = pin.RootPageId;
+					}
+					else if (this.Previous.Version == version && this.Previous.Store is { } previous)
+					{
+						previous.FrozenRoot = pin.RootPageId;
+					}
 				}
 			}
 		}
