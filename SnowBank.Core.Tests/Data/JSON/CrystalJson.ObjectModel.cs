@@ -6488,6 +6488,101 @@ namespace SnowBank.Data.Json.Tests
 
 #endif
 
+		[Test]
+		public void Test_JsonArray_ApplyPatch_Bounds_The_Items_That_The_Patch_Does_Not_List()
+		{
+			// a patch may add at most 1,024 items without an entry for them, so a size alone cannot grow a document without bound
+			var doc = JsonObject.Create("items", JsonArray.Create(1, 2, 3));
+			Assert.That(() => doc.ApplyPatch(JsonObject.Create("items", JsonObject.Create("__patch", 20_000_000))), Throws.ArgumentException);
+			Assert.That(doc, IsJson.EqualTo(JsonObject.Create("items", JsonArray.Create(1, 2, 3))));
+
+			var arr = JsonArray.Create(1, 2, 3);
+			Assert.That(() => arr.ApplyPatch(JsonObject.Create([ ("__patch", 2_000_000_000), ("1999999999", 1) ])), Throws.ArgumentException);
+			Assert.That(() => arr.ApplyPatch(JsonObject.Create("__patch", -1)), Throws.ArgumentException);
+			Assert.That(() => arr.ApplyPatch(JsonObject.Create([ ("__patch", 3 + 1024 + 2), ("1028", 1) ])), Throws.ArgumentException, "1,025 items without an entry");
+			Assert.That(arr, IsJson.EqualTo(JsonArray.Create(1, 2, 3)));
+
+			// a patch from an older version leaves out the new items that are null
+			arr.ApplyPatch(JsonObject.Create([ ("__patch", 6), ("0", 7), ("4", 8) ]));
+			Assert.That(arr, IsJson.EqualTo(JsonArray.Create(7, 2, 3, JsonNull.Null, 8, JsonNull.Null)));
+			arr = JsonArray.Create();
+			arr.ApplyPatch(JsonObject.Create([ ("__patch", 10), ("9", 1) ]));
+			Assert.That(arr, IsJson.EqualTo(JsonArray.Create(JsonNull.Null, JsonNull.Null, JsonNull.Null, JsonNull.Null, JsonNull.Null, JsonNull.Null, JsonNull.Null, JsonNull.Null, JsonNull.Null, 1)));
+			arr = JsonArray.Create(1, 2, 3);
+			arr.ApplyPatch(JsonObject.Create("__patch", 6));
+			Assert.That(arr.Count, Is.EqualTo(6));
+
+			// exactly 1,024 items without an entry
+			arr = JsonArray.Create(1, 2, 3);
+			arr.ApplyPatch(JsonObject.Create([ ("__patch", 3 + 1024 + 1), ("1027", 1) ]));
+			Assert.That(arr.Count, Is.EqualTo(1028));
+			Assert.That(arr[1026], IsJson.Null);
+			Assert.That(arr[1027], IsJson.EqualTo(1));
+
+			// the items that the patch lists do not count
+			arr = JsonArray.Create(0, 1);
+			var full = JsonArray.FromValues(Enumerable.Range(0, 5000));
+			var growth = CrystalJson.Parse(arr.ComputePatch(full).ToJsonText()).AsObject();
+			Assert.That(growth.ContainsKey("__patch"), Is.True);
+			arr.ApplyPatch(growth);
+			Assert.That(arr, IsJson.EqualTo(full));
+
+			// the limit applies to the whole patch, with the patches that it contains
+			static JsonObject MakeDocument() => CrystalJson.Parse("""{ "a": [ ], "b": { "c": [ 1 ] }, "d": [ [ ] ] }""").AsObject();
+			doc = MakeDocument();
+			doc.ApplyPatch(CrystalJson.Parse("""{ "a": { "__patch": 500 }, "b": { "c": { "__patch": 301 } }, "d": { "__patch": 1, "0": { "__patch": 224 } } }""").AsObject());
+			Assert.That(doc.GetArray("a").Count + doc.GetObject("b").GetArray("c").Count + doc.GetArray("d").GetArray(0).Count, Is.EqualTo(1025));
+			doc = MakeDocument();
+			Assert.That(() => doc.ApplyPatch(CrystalJson.Parse("""{ "a": { "__patch": 500 }, "b": { "c": { "__patch": 301 } }, "d": { "__patch": 1, "0": { "__patch": 225 } } }""").AsObject()), Throws.ArgumentException);
+			Assert.That(doc, IsJson.EqualTo(MakeDocument()));
+		}
+
+		[Test]
+		public void Test_JsonArray_ComputePatch_Grows_With_Null_Items()
+		{
+			static void Verify(JsonArray before, JsonArray after)
+			{
+				var patch = before.ComputePatch(after);
+				// through text, as a patch that comes from a peer
+				var target = before.Copy();
+				target.ApplyPatch(CrystalJson.Parse(patch.ToJsonText()).AsObject());
+				Assert.That(target.ToJsonText(), Is.EqualTo(after.ToJsonText()), patch.ToJsonText());
+			}
+
+			Verify(JsonArray.Create(1, 2), JsonArray.Create(1, 2, JsonNull.Null));
+			Verify(JsonArray.Create(1, 2), JsonArray.Create(1, 2, JsonNull.Null, JsonNull.Null, 3, JsonNull.Null));
+			Verify(JsonArray.Create(1, JsonNull.Null), JsonArray.Create(JsonNull.Null, JsonNull.Null, JsonNull.Null, JsonNull.Null));
+			Verify(JsonArray.Create(1, 2, 3, 4), JsonArray.Create(1, 5));
+			Verify(JsonArray.Create(JsonObject.Create("a", 1)), JsonArray.Create(JsonObject.Create("a", 2), JsonArray.Create(1), JsonNull.Null));
+		}
+
+		[Test]
+		public void Test_ApplyPatch_Leaves_The_Target_Intact_When_The_Patch_Is_Invalid()
+		{
+			static void Verify(string patch)
+			{
+				var doc = CrystalJson.Parse("""{ "a": 1, "items": [ 1, 2, 3 ], "sub": { "list": [ { "x": [ 1 ] } ] } }""").AsObject();
+				var copy = doc.Copy();
+				Assert.That(() => doc.ApplyPatch(CrystalJson.Parse(patch).AsObject()), Throws.ArgumentException, patch);
+				Assert.That(doc.ToJsonText(), Is.EqualTo(copy.ToJsonText()), patch);
+			}
+
+			Verify("""{ "a": 2, "items": { "__patch": 3, "0": 9, "-1": 7 } }""");
+			Verify("""{ "a": 2, "items": { "__patch": 3, "0": 9, "3": 7 } }""");
+			Verify("""{ "a": 2, "items": { "__patch": 3, "0": 9, "abc": 7 } }""");
+			Verify("""{ "a": 2, "items": { "__patch": 3, "0": 9, " 1": 7 } }""");
+			Verify("""{ "a": 2, "items": { "__patch": 3, "0": 9, "+1": 7 } }""");
+			Verify("""{ "a": 2, "items": { "__patch": 3, "0": 9, "01": 7 } }""");
+			Verify("""{ "a": 2, "items": { "__patch": "abc" } }""");
+			Verify("""{ "a": 2, "items": { "__patch": 1.5 } }""");
+			Verify("""{ "a": 2, "items": { "__patch": 3, "0": 9 }, "sub": { "list": { "__patch": 1, "0": { "x": { "__patch": 2, "5": 1 } } } } }""");
+
+			// the same rules for a patch applied to an array
+			var arr = JsonArray.Create(1, 2, 3);
+			Assert.That(() => arr.ApplyPatch(CrystalJson.Parse("""{ "__patch": 3, "0": 9, "-1": 7 }""").AsObject()), Throws.ArgumentException);
+			Assert.That(arr, IsJson.EqualTo(JsonArray.Create(1, 2, 3)));
+		}
+
 	}
 
 }

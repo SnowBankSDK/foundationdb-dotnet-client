@@ -4514,6 +4514,12 @@ namespace SnowBank.Data.Json
 				var left = i < size ? items[i] : JsonNull.Missing;
 				var right = after[i];
 
+				if (i >= size && right is JsonNull)
+				{ // each new item has an entry, so that the length of the patch bounds the growth of the array
+					patch[StringConverters.ToString(i)] = JsonNull.Null;
+					continue;
+				}
+
 				// skip items that are identical
 				if (left.Equals(right)) continue;
 
@@ -4566,12 +4572,109 @@ namespace SnowBank.Data.Json
 		/// <param name="patch">Patch containing the changes to apply to this instance (previously computed by a call to <see cref="ComputePatch"/>)</param>
 		/// <param name="deepCopy">If <see langword="false"/> (default), copy the content of <paramref name="patch"/> as-is; otherwise, clone all the elements before merging them.</param>
 		/// <remarks>If this array was equal to 'before', and <paramref name="patch"/> is the result of calling <see cref="ComputePatch">ComputePatch(before, after)</see>, then the array will now be equal to 'after'</remarks>
+		/// <exception cref="ArgumentException">The patch is not valid for this array. The array is not modified.</exception>
 		public void ApplyPatch(JsonObject patch, bool deepCopy = false)
 		{
 			Contract.NotNull(patch);
 			if (m_readOnly) throw FailCannotMutateReadOnlyValue(this);
 
-			int newSize = patch.Get<int?>("__patch", null) ?? throw new ArgumentException("Object is not a valid patch for an array: required '__patch' field is missing");
+			// the whole patch is checked before the first change, so an invalid patch leaves the array intact
+			ValidatePatch(this, patch);
+			ApplyPatchUnchecked(patch, deepCopy);
+		}
+
+		/// <summary>Reads the final size of an array from a patch</summary>
+		private static int GetPatchSize(JsonObject patch)
+		{
+			if (!patch.TryGetValue("__patch", out var value)) throw new ArgumentException("Object is not a valid patch for an array: required '__patch' field is missing");
+			if (value is not JsonNumber { IsDecimal: false } number || !number.IsBetween(0, int.MaxValue)) throw new ArgumentException("Object is not a valid patch for an array: the '__patch' field is not a valid size");
+			return number.ToInt32();
+		}
+
+		/// <summary>Reads the index of an item from the name of a field of a patch</summary>
+		/// <remarks>An index has only digits and no leading zero, so one item has one name.</remarks>
+		private static bool TryParsePatchIndex(string key, out int index)
+		{
+			index = 0;
+			if (key.Length == 0 || key.Length > 10 || (key.Length > 1 && key[0] == '0')) return false;
+			long value = 0;
+			foreach (var c in key)
+			{
+				if (c is < '0' or > '9') return false;
+				value = (value * 10) + (c - '0');
+			}
+			if (value > int.MaxValue) return false;
+			index = (int) value;
+			return true;
+		}
+
+		/// <summary>Checks that a patch, with the patches that it contains, can be applied to an array</summary>
+		/// <exception cref="ArgumentException">The patch is not valid for <paramref name="target"/>.</exception>
+		internal static void ValidatePatch(JsonArray target, JsonObject patch)
+		{
+			int holes = 0;
+			ValidatePatch(target, patch, ref holes);
+		}
+
+		/// <summary>Largest number of items that a patch, with the patches that it contains, may add to arrays without an entry for them (1,024)</summary>
+		/// <remarks>
+		/// <para>ComputePatch writes one entry for each item that it adds. A patch from an older version leaves out the new items that are null, and the array fills them with nulls.</para>
+		/// <para>The patch does not carry these items, so a patch of a few bytes could grow a document by gigabytes without this limit.</para>
+		/// </remarks>
+		internal const int MaxPatchHoles = 1024;
+
+		/// <summary>Checks that a patch, with the patches that it contains, can be applied to an array</summary>
+		/// <param name="target">Array that the patch applies to</param>
+		/// <param name="patch">Patch of the array</param>
+		/// <param name="holes">Number of items that the patches checked so far add without an entry for them</param>
+		/// <exception cref="ArgumentException">The patch is not valid for <paramref name="target"/>.</exception>
+		internal static void ValidatePatch(JsonArray target, JsonObject patch, ref int holes)
+		{
+			int newSize = GetPatchSize(patch);
+			int size = target.m_size;
+
+			var items = target.m_items;
+			int listed = 0;
+			foreach (var kv in patch)
+			{
+				if (kv.Key == "__patch") continue;
+				if (!TryParsePatchIndex(kv.Key, out var idx)) throw new ArgumentException($"Object is not a valid patch for an array: unexpected '{kv.Key}' field");
+				if (idx >= newSize) throw new ArgumentException($"Object is not a valid patch for an array: key '{kv.Key}' is greater than the final size");
+
+				if (idx >= size)
+				{
+					listed++;
+				}
+				else if (kv.Value is JsonObject b)
+				{
+					switch (items[idx])
+					{
+						case JsonObject a:
+						{
+							JsonObject.ValidatePatch(a, b, ref holes);
+							break;
+						}
+						case JsonArray a when (b.ContainsKey("__patch")):
+						{
+							ValidatePatch(a, b, ref holes);
+							break;
+						}
+					}
+				}
+			}
+
+			if (newSize > size)
+			{
+				long unlisted = (long) newSize - size - listed;
+				if (unlisted > MaxPatchHoles - holes) throw new ArgumentException($"Object is not a valid patch for an array: the patch adds more than {MaxPatchHoles} items without an entry for them");
+				holes += (int) unlisted;
+			}
+		}
+
+		/// <summary>Applies a patch that <see cref="ValidatePatch"/> has checked</summary>
+		internal void ApplyPatchUnchecked(JsonObject patch, bool deepCopy)
+		{
+			int newSize = GetPatchSize(patch);
 			if (newSize == 0)
 			{ // clear all items
 				Clear();
@@ -4591,8 +4694,7 @@ namespace SnowBank.Data.Json
 			foreach (var kv in patch)
 			{
 				if (kv.Key == "__patch") continue;
-				if (!int.TryParse(kv.Key, out var idx)) throw new ArgumentException($"Object is not a valid patch for an array: unexpected '{kv.Key}' field");
-				if (idx >= newSize) throw new ArgumentException($"Object is not a valid patch for an array: key '{kv.Key}' is greater than the final size");
+				if (!TryParsePatchIndex(kv.Key, out var idx) || idx >= newSize) throw new ArgumentException($"Object is not a valid patch for an array: unexpected '{kv.Key}' field");
 
 				var prev = idx < size ? items[idx] : JsonNull.Missing;
 				switch (prev, kv.Value)
@@ -4604,7 +4706,7 @@ namespace SnowBank.Data.Json
 							a = a.ToMutable();
 							items[idx] = a;
 						}
-						a.ApplyPatch(b, deepCopy);
+						a.ApplyPatchUnchecked(b, deepCopy);
 						break;
 					}
 					case (JsonArray a, JsonObject b) when (b.ContainsKey("__patch")):
@@ -4614,7 +4716,7 @@ namespace SnowBank.Data.Json
 							a = a.ToMutable();
 							items[idx] = a;
 						}
-						a.ApplyPatch(b, deepCopy);
+						a.ApplyPatchUnchecked(b, deepCopy);
 						break;
 					}
 					case (_, JsonNull):

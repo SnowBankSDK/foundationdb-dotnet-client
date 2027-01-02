@@ -1114,6 +1114,33 @@ namespace SnowBank.Data.Json
 		{
 			Contract.NotNull(patch);
 
+			// checks the whole patch once, with the patches that it contains, before the first change:
+			// an invalid patch leaves this node intact, and the limit of the items without an entry applies to the whole patch
+			switch (this.Json)
+			{
+				case JsonArray arr when patch.ContainsKey("__patch"):
+				{
+					JsonArray.ValidatePatch(arr, patch);
+					break;
+				}
+				case JsonObject obj when !patch.ContainsKey("__patch"):
+				{
+					JsonObject.ValidatePatch(obj, patch);
+					break;
+				}
+				case JsonNull when patch.ContainsKey("__patch"):
+				{ // a null or missing node becomes an empty array, then takes the patch
+					JsonArray.ValidatePatch(JsonArray.ReadOnly.Empty, patch);
+					break;
+				}
+			}
+
+			ApplyCheckedPatch(patch, deepCopy);
+		}
+
+		/// <summary>Applies a patch that <see cref="ApplyPatch"/> has checked from the root</summary>
+		private void ApplyCheckedPatch(JsonObject patch, bool deepCopy)
+		{
 			if (patch.ContainsKey("__patch"))
 			{ // we are patching an array
 				ApplyPatchToArray(patch, deepCopy);
@@ -1135,7 +1162,7 @@ namespace SnowBank.Data.Json
 				{
 					case JsonObject b:
 					{ // merge two objects together
-						this[kv.Key].ApplyPatch(b, deepCopy);
+						this[kv.Key].ApplyCheckedPatch(b, deepCopy);
 						break;
 					}
 					case JsonNull:
