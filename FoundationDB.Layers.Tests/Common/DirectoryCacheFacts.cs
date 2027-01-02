@@ -242,6 +242,68 @@ namespace FoundationDB.Client.Tests
 		}
 
 		[Test]
+		public async Task Test_Removed_Partition_Leaves_Every_Cache([Values(0, 1, 2, 3)] int removals)
+		{
+			using var db = await OpenTestDatabaseAsync();
+			var location = await CleanDirectoryLocation(db);
+			var dl = FdbDirectoryLayer.Create(location);
+			var other = FdbDirectoryLayer.Create(location);
+
+			var part = Partition("Part");
+			await Create(db, dl, part);
+			await Create(db, dl, part["Foo"]);
+			for (int i = 0; i < removals; i++)
+			{
+				await Create(db, dl, part["Bar"]);
+				await Remove(db, dl, part["Bar"]);
+			}
+			foreach (var process in new[] { dl, other })
+			{
+				Assert.That(await Cached(db, process, part), Is.EqualTo("partition"));
+				Assert.That(await Cached(db, process, part["Foo"]), Is.Not.EqualTo("missing"));
+			}
+
+			await Remove(db, dl, part);
+			foreach (var process in new[] { dl, other })
+			{
+				Assert.That(await Cached(db, process, part), Is.EqualTo("missing"));
+				Assert.That(await Cached(db, process, part["Foo"]), Is.EqualTo("missing"));
+			}
+
+			await Create(db, dl, part);
+			await Create(db, dl, part["Foo"]);
+			var stored = await Stored(db, dl, part["Foo"]);
+			foreach (var process in new[] { dl, other })
+			{
+				Assert.That(await Cached(db, process, part["Foo"]), Is.EqualTo(stored));
+			}
+		}
+
+		[Test]
+		public async Task Test_Removed_Partition_Leaves_No_Layer_Key()
+		{
+			using var db = await OpenTestDatabaseAsync();
+			var location = await CleanDirectoryLocation(db);
+			var dl = FdbDirectoryLayer.Create(location);
+			await Create(db, dl, Dir("Warm"));
+
+			async Task<HashSet<Slice>> Keys() => new(await db.ReadAsync(async tr => await tr.GetRangeKeys((await location.Resolve(tr))!.ToRange()).ToListAsync(), this.Cancellation));
+
+			var before = await Keys();
+			await Create(db, dl, Partition("Part"));
+			await Create(db, dl, Partition("Part")["Foo"]);
+			await Remove(db, dl, Partition("Part"));
+
+			// the stamp of the partition stays, so that it never goes back to a value that a cache holds
+			var added = (await Keys()).Except(before).Where(key => !key.ToString("K").Contains("hca")).ToList();
+			Log($"Added: {string.Join(", ", added)}");
+			Assert.That(added.Where(key => HasName(key, "layer")).ToList(), Is.Empty);
+			Assert.That(added.Where(key => HasName(key, "stamp")).ToList(), Has.Count.EqualTo(1));
+
+			static bool HasName(Slice key, string name) => key.IndexOf(TuPack.EncodeKey(Slice.FromByteString(name))) >= 0;
+		}
+
+		[Test]
 		public async Task Test_Two_Processes_That_Start_Together_Agree()
 		{
 			using var db = await OpenTestDatabaseAsync();
