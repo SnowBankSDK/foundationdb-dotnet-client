@@ -168,6 +168,7 @@ namespace SnowBank.Data.Tuples.Binary
 			{ // the chunks hold the top-level encoding of the items: only a null item is encoded differently inside an embedded tuple
 				foreach (var slice in m_slices.Span)
 				{
+					TupleParser.EnsureEmbeddedDepth(slice.Span, writer.Depth);
 					if (IsNil(slice)) writer.WriteNil(); else writer.Output.WriteBytes(slice);
 				}
 				return;
@@ -186,6 +187,7 @@ namespace SnowBank.Data.Tuples.Binary
 			{ // the chunks hold the top-level encoding of the items: only a null item is encoded differently inside an embedded tuple
 				foreach (var slice in m_slices.Span)
 				{
+					TupleParser.EnsureEmbeddedDepth(slice.Span, writer.Depth);
 					if (!(IsNil(slice) ? writer.TryWriteNil() : writer.TryWriteLiteral(slice.Span)))
 					{
 						return false;

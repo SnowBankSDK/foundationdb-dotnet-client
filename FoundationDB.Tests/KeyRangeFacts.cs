@@ -237,6 +237,36 @@ namespace FoundationDB.Client.Tests
 		}
 
 		[Test]
+		public void Test_FdbKey_PrettyPrint_Deeply_Nested_Key_Falls_Back_To_Raw_Form()
+		{
+			// each <05> byte opens one more embedded tuple
+			var key = new byte[3_400];
+			key.AsSpan().Fill(0x05);
+			string raw = Slice.Dump(key);
+
+			string? single = null;
+			string? end = null;
+			string? dump = null;
+
+			// a thread of 256 KB, which is the smallest stack that hosts commonly use
+			var thread = new Thread(
+				() =>
+				{
+					single = FdbKey.PrettyPrint(key, FdbKey.PrettyPrintMode.Single);
+					end = FdbKey.PrettyPrint(key, FdbKey.PrettyPrintMode.End);
+					dump = FdbKey.Dump(key.AsSlice());
+				},
+				256 * 1024
+			);
+			thread.Start();
+			thread.Join();
+
+			Assert.That(single, Is.EqualTo(raw));
+			Assert.That(end, Is.EqualTo(raw));
+			Assert.That(dump, Is.EqualTo(raw));
+		}
+
+		[Test]
 		public void Test_KeyRange_Intersects()
 		{
 			static KeyRange MakeRange(byte x, byte y) => KeyRange.Create(Slice.FromByte(x), Slice.FromByte(y));

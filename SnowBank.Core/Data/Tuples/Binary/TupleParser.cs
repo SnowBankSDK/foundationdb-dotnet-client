@@ -236,6 +236,10 @@ namespace SnowBank.Data.Tuples.Binary
 	public static class TupleParser
 	{
 
+		/// <summary>Maximum number of nested embedded tuples in a packed tuple</summary>
+		/// <remarks>The parser visits one stack frame per level. Bytes that nest deeper are not a valid tuple, and a tuple that nests deeper cannot be written.</remarks>
+		public const int MaxEmbeddedDepth = 64;
+
 		#region Serialization...
 
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2268,6 +2272,7 @@ namespace SnowBank.Data.Tuples.Binary
 		[MustUseReturnValue]
 		public static TupleWriter BeginTuple(this TupleWriter writer)
 		{
+			if (writer.Depth >= MaxEmbeddedDepth) throw FailEmbeddedTupleTooDeepToWrite();
 			writer.Output.WriteByte(TupleTypes.EmbeddedTuple);
 #if NET7_0_OR_GREATER
 			return new(ref writer.Output, writer.Depth + 1);
@@ -2288,6 +2293,7 @@ namespace SnowBank.Data.Tuples.Binary
 		[MustUseReturnValue]
 		public static bool TryBeginTuple(ref TupleSpanWriter writer)
 		{
+			if (writer.Depth >= MaxEmbeddedDepth) throw FailEmbeddedTupleTooDeepToWrite();
 			if (!writer.TryWriteLiteral(TupleTypes.EmbeddedTuple))
 			{
 				return false;
@@ -2295,6 +2301,30 @@ namespace SnowBank.Data.Tuples.Binary
 
 			writer.Depth++;
 			return true;
+		}
+
+		[Pure, MethodImpl(MethodImplOptions.NoInlining)]
+		private static ArgumentException FailEmbeddedTupleTooDeepToWrite()
+		{
+			return new ArgumentException($"A tuple cannot be nested deeper than the limit of {MaxEmbeddedDepth} levels.");
+		}
+
+		/// <summary>Verifies that an item that is already packed stays within <see cref="MaxEmbeddedDepth"/> when it is written inside an embedded tuple</summary>
+		/// <param name="packed">Packed form of a single item</param>
+		/// <param name="depth">Depth of the tuple that receives the item</param>
+		/// <exception cref="ArgumentException">If the item is an embedded tuple that would nest deeper than the limit</exception>
+		internal static void EnsureEmbeddedDepth(ReadOnlySpan<byte> packed, int depth)
+		{
+			if (packed.Length == 0 || packed[0] != TupleTypes.EmbeddedTuple)
+			{ // only an embedded tuple adds levels
+				return;
+			}
+
+			var reader = new TupleReader(packed, depth);
+			if (!TryParseNext(ref reader, out _, out var error) && error != null && reader.Depth >= MaxEmbeddedDepth)
+			{
+				throw FailEmbeddedTupleTooDeepToWrite();
+			}
 		}
 
 		/// <summary>Closes an embedded tuple</summary>
@@ -3384,8 +3414,15 @@ namespace SnowBank.Data.Tuples.Binary
 			// The current embedded tuple starts here, and stops on a <00>, but itself can contain more embedded tuples, and could have a <00> bytes as part of regular items (like bytes, strings, that end with <00> or could contain a <00><FF> ...)
 			// This means that we have to parse the tuple recursively, discard the tokens, and note where the cursor ended. The parsing of the tuple itself will be processed later.
 
-			++reader.Depth;
 			int start = reader.Cursor;
+			if (reader.Depth >= MaxEmbeddedDepth)
+			{ // each level costs one pair of stack frames, and a key can hold thousands of levels
+				token = default;
+				error = FailEmbeddedTupleTooDeep(start);
+				return false;
+			}
+
+			++reader.Depth;
 			reader.Advance(1);
 
 			while(reader.HasMore)
@@ -3455,6 +3492,12 @@ namespace SnowBank.Data.Tuples.Binary
 		}
 
 #endif
+
+		[Pure, MethodImpl(MethodImplOptions.NoInlining)]
+		private static Exception FailEmbeddedTupleTooDeep(int index)
+		{
+			return new FormatException($"Embedded tuple at index {index} is nested deeper than the limit of {MaxEmbeddedDepth} levels.");
+		}
 
 		[Pure, MethodImpl(MethodImplOptions.NoInlining)]
 		internal static Exception FailLegacyTupleNotSupported()

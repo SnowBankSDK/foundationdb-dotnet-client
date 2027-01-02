@@ -3363,6 +3363,165 @@ namespace SnowBank.Data.Tuples.Tests
 			}
 		}
 
+		#region Nesting depth...
+
+		/// <summary>Runs an action on a thread with a stack of 256 KB, and rethrows its exception on the calling thread</summary>
+		private static void RunWithSmallStack(Action action)
+		{
+			Exception? error = null;
+			var thread = new Thread(
+				() =>
+				{
+					try
+					{
+						action();
+					}
+					catch (Exception e)
+					{
+						error = e;
+					}
+				},
+				256 * 1024
+			);
+			thread.Start();
+			thread.Join();
+			if (error != null)
+			{
+				System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
+			}
+		}
+
+		/// <summary>Returns a key made of <paramref name="levels"/> nested tuples, where the innermost tuple is empty</summary>
+		private static byte[] NestedTuples(int levels)
+		{
+			// each level is <05>...<00>
+			var key = new byte[levels * 2];
+			key.AsSpan(0, levels).Fill(0x05);
+			return key;
+		}
+
+		[Test]
+		public void Test_TuplePack_Unpack_Nested_Tuples_Up_To_The_Depth_Limit()
+		{
+			int levels = TupleParser.MaxEmbeddedDepth;
+			var key = NestedTuples(levels);
+
+			RunWithSmallStack(() =>
+			{
+				Assert.That(TuPack.TryCountItems(key, out int count), Is.True);
+				Assert.That(count, Is.EqualTo(1));
+
+				Assert.That(TuPack.TryUnpack(key.AsSlice(), out var tuple), Is.True);
+				Assert.That(tuple, Is.Not.Null);
+				Assert.That(tuple!.Count, Is.EqualTo(1));
+
+				// walk down to the innermost tuple
+				var current = TuPack.Unpack(key.AsSlice());
+				for (int i = 1; i < levels; i++)
+				{
+					Assert.That(current.Count, Is.EqualTo(1), $"Level {i}");
+					current = current.Get<IVarTuple>(0)!;
+				}
+				Assert.That(current.Count, Is.EqualTo(1));
+				Assert.That(current.Get<IVarTuple>(0)!.Count, Is.Zero);
+
+				// the text form and the packed form visit every level
+				Assert.That(tuple.ToString(), Does.StartWith("((("));
+				Assert.That(TuPack.Pack(tuple).ToArray(), Is.EqualTo(key));
+			});
+		}
+
+		[Test]
+		public void Test_TuplePack_Unpack_Fails_Past_The_Depth_Limit()
+		{
+			RunWithSmallStack(() =>
+			{
+				foreach (int levels in (int[]) [ TupleParser.MaxEmbeddedDepth + 1, 1_000, 5_000 ])
+				{
+					var key = NestedTuples(levels);
+
+					Assert.That(TuPack.TryUnpack(key.AsSlice(), out _), Is.False, $"TryUnpack(Slice), {levels} levels");
+					Assert.That(TuPack.TryCountItems(key, out _), Is.False, $"TryCountItems, {levels} levels");
+					Assert.That(() => TuPack.Unpack(key.AsSlice()), Throws.InstanceOf<FormatException>(), $"Unpack(Slice), {levels} levels");
+					Assert.That(() => TuPack.CountItems(key), Throws.InstanceOf<FormatException>(), $"CountItems, {levels} levels");
+					Assert.That(() => TuPack.DecodeKey<IVarTuple>(key.AsSlice()), Throws.InstanceOf<FormatException>(), $"DecodeKey, {levels} levels");
+				}
+
+				// a key made only of <05> bytes: each byte opens a level, and the key is truncated
+				foreach (int size in (int[]) [ 100, 3_400, 5_000, 10_000 ])
+				{
+					var key = new byte[size];
+					key.AsSpan().Fill(0x05);
+
+					Assert.That(TuPack.TryUnpack(key.AsSlice(), out _), Is.False, $"TryUnpack(Slice), {size} bytes");
+					Assert.That(TuPack.TryCountItems(key, out _), Is.False, $"TryCountItems, {size} bytes");
+					Assert.That(() => TuPack.Unpack(key.AsSlice()), Throws.InstanceOf<FormatException>(), $"Unpack(Slice), {size} bytes");
+				}
+			});
+		}
+
+		/// <summary>Returns the tuple that is written as <see cref="NestedTuples"/> with the same number of levels</summary>
+		private static IVarTuple NestedTupleValue(int levels)
+		{
+			IVarTuple current = STuple.Empty;
+			for (int i = 0; i < levels; i++)
+			{
+				current = STuple.Create<IVarTuple>(current);
+			}
+			return current;
+		}
+
+		[Test]
+		public void Test_TuplePack_Pack_Nested_Tuples_Up_To_The_Depth_Limit()
+		{
+			RunWithSmallStack(() =>
+			{
+				int levels = TupleParser.MaxEmbeddedDepth;
+				var key = NestedTuples(levels);
+				var tuple = NestedTupleValue(levels);
+
+				Assert.That(TuPack.Pack(tuple).ToArray(), Is.EqualTo(key));
+
+				var buffer = new byte[1024];
+				Assert.That(TuPack.TryPackTo(buffer, out int written, tuple), Is.True);
+				Assert.That(buffer.AsSpan(0, written).ToArray(), Is.EqualTo(key));
+
+				// what is written can be read
+				Assert.That(TuPack.Unpack(TuPack.Pack(tuple)).Count, Is.EqualTo(1));
+			});
+		}
+
+		[Test]
+		public void Test_TuplePack_Pack_Throws_Past_The_Depth_Limit()
+		{
+			RunWithSmallStack(() =>
+			{
+				var buffer = new byte[16 * 1024];
+				foreach (int levels in (int[]) [ TupleParser.MaxEmbeddedDepth + 1, 1_000, 5_000 ])
+				{
+					var tuple = NestedTupleValue(levels);
+
+					Assert.That(() => TuPack.Pack(tuple), Throws.InstanceOf<ArgumentException>(), $"Pack, {levels} levels");
+					Assert.That(() => TuPack.TryPackTo(buffer, out _, tuple), Throws.InstanceOf<ArgumentException>(), $"TryPackTo, {levels} levels");
+					Assert.That(() => TuPack.EncodeKey("hello", tuple.Get<IVarTuple>(0)), Throws.InstanceOf<ArgumentException>(), $"EncodeKey, {levels} levels");
+				}
+
+				// a tuple read from a key at the limit is one level deeper when it becomes an item of another tuple
+				var unpacked = TuPack.Unpack(NestedTuples(TupleParser.MaxEmbeddedDepth).AsSlice());
+				Assert.That(() => TuPack.Pack(STuple.Create<IVarTuple>(unpacked)), Throws.InstanceOf<ArgumentException>(), "Pack, unpacked tuple");
+				Assert.That(() => TuPack.TryPackTo(buffer, out _, STuple.Create<IVarTuple>(unpacked)), Throws.InstanceOf<ArgumentException>(), "TryPackTo, unpacked tuple");
+				Assert.That(() => TuPack.EncodeKey("hello", unpacked), Throws.InstanceOf<ArgumentException>(), "EncodeKey, unpacked tuple");
+
+				// its only item is one level shallower, and still fits
+				var inner = unpacked.Get<IVarTuple>(0)!;
+				Assert.That(TuPack.Pack(STuple.Create<IVarTuple>(inner)).ToArray(), Is.EqualTo(NestedTuples(TupleParser.MaxEmbeddedDepth)));
+				Assert.That(TuPack.TryPackTo(buffer, out int written, STuple.Create<IVarTuple>(inner)), Is.True);
+				Assert.That(buffer.AsSpan(0, written).ToArray(), Is.EqualTo(NestedTuples(TupleParser.MaxEmbeddedDepth)));
+			});
+		}
+
+		#endregion
+
 	}
 
 }
