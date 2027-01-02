@@ -6583,6 +6583,93 @@ namespace SnowBank.Data.Json.Tests
 			Assert.That(arr, IsJson.EqualTo(JsonArray.Create(1, 2, 3)));
 		}
 
+		[Test]
+		public void Test_JsonObject_ToMutable_Keeps_Every_Property()
+		{
+			var obj = new JsonObject
+			{
+				["id"] = 42,
+				["name"] = "hello",
+				["tags"] = JsonArray.Create("a"),
+				["meta"] = JsonObject.ReadOnly.Create("x", 1),
+				["list"] = JsonArray.ReadOnly.Create(1, 2),
+			};
+
+			var mutable = obj.ToMutable();
+			Assert.That(mutable, IsJson.EqualTo(CrystalJson.Parse("""{ "id": 42, "name": "hello", "tags": [ "a" ], "meta": { "x": 1 }, "list": [ 1, 2 ] }""")));
+			Assert.That(mutable["meta"].IsReadOnly, Is.False);
+			Assert.That(mutable["list"].IsReadOnly, Is.False);
+			Assert.That(mutable.Keys, Is.EqualTo(new[] { "id", "name", "tags", "meta", "list" }));
+
+			// the state that a read-only patch leaves behind
+			var before = CrystalJson.Parse("""{ "id": 42, "name": "hello" }""").AsObject();
+			var after = CrystalJson.Parse("""{ "id": 42, "name": "hello", "meta": { "x": 1 } }""").AsObject();
+			var target = before.Copy();
+			target.ApplyPatch(before.ComputePatch(after, readOnly: true));
+			Assert.That(target.ToMutable(), IsJson.EqualTo(after));
+		}
+
+		[Test]
+		public void Test_JsonArray_KeepOnly_And_RemoveAll_Keep_The_Items()
+		{
+			var arr = JsonArray.Create("a", "b", "c", "d");
+			Assert.That(arr.KeepOnly(x => !x.Equals("b")), Is.EqualTo(3));
+			Assert.That(arr, IsJson.EqualTo(JsonArray.Create("a", "c", "d")));
+
+			arr = JsonArray.Create("a", "b", "c", "d");
+			Assert.That(arr.RemoveAll(x => x.Equals("b")), Is.EqualTo(1));
+			Assert.That(arr, IsJson.EqualTo(JsonArray.Create("a", "c", "d")));
+
+			arr = JsonArray.Create("a", "b");
+			Assert.That(arr.RemoveAll(_ => true), Is.EqualTo(2));
+			Assert.That(arr, IsJson.EqualTo(JsonArray.Create()));
+		}
+
+		[Test]
+		public void Test_JsonArray_MergeWith_Changes_The_Target()
+		{
+			var arr = new JsonArray();
+			arr.MergeWith(JsonArray.Create(1, 2, 3));
+			Assert.That(arr, IsJson.EqualTo(JsonArray.Create(1, 2, 3)));
+
+			var obj = CrystalJson.Parse("""{ "items": [ ], "x": 1 }""").AsObject();
+			obj.MergeWith(CrystalJson.Parse("""{ "items": [ 1, 2 ] }""").AsObject());
+			Assert.That(obj, IsJson.EqualTo(CrystalJson.Parse("""{ "items": [ 1, 2 ], "x": 1 }""")));
+
+			// a shorter array changes the first items, and the other items stay
+			arr = JsonArray.Create(1, 2, 3, 4, 5);
+			arr.MergeWith(JsonArray.Create(9));
+			Assert.That(arr, IsJson.EqualTo(JsonArray.Create(9, 2, 3, 4, 5)));
+
+			arr = JsonArray.Create(1, 2, 3, 4, 5);
+			arr.MergeWith(JsonArray.Create(9), keepNull: true);
+			Assert.That(arr, IsJson.EqualTo(JsonArray.Create(9, 2, 3, 4, 5)));
+
+			// an empty array changes nothing
+			arr = JsonArray.Create(1, 2);
+			arr.MergeWith(new JsonArray());
+			Assert.That(arr, IsJson.EqualTo(JsonArray.Create(1, 2)));
+			Assert.That(JsonArray.Merge(arr, new JsonArray()), Is.SameAs(arr));
+			Assert.That(JsonArray.Merge(arr, JsonArray.Create(3)), Is.SameAs(arr));
+
+			// the trailing nulls of the merged items are removed
+			arr = JsonArray.Create(1, 2, 3);
+			arr.MergeWith(JsonArray.Create(7, JsonNull.Null, JsonNull.Null));
+			Assert.That(arr, IsJson.EqualTo(JsonArray.Create(7)));
+
+			// when every merged item is null, the target is emptied
+			arr = JsonArray.Create(1, 2);
+			arr.MergeWith(JsonArray.Create(JsonNull.Null, JsonNull.Null));
+			Assert.That(arr, IsJson.EqualTo(JsonArray.Create()));
+
+			// a copy of the items is merged with deepCopy
+			var source = JsonArray.Create(JsonObject.Create("a", 1));
+			arr = new JsonArray();
+			arr.MergeWith(source, deepCopy: true);
+			Assert.That(arr[0], Is.Not.SameAs(source[0]));
+			Assert.That(arr, IsJson.EqualTo(source));
+		}
+
 	}
 
 }

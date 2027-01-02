@@ -2828,7 +2828,7 @@ namespace SnowBank.Data.Json
 			{
 				if (predicate(items[i]))
 				{
-					items[p++] = i;
+					items[p++] = items[i];
 				}
 			}
 			Contract.Debug.Ensures(p <= m_size);
@@ -2859,7 +2859,7 @@ namespace SnowBank.Data.Json
 			{
 				if (!predicate(items[i]))
 				{
-					items[p++] = i;
+					items[p++] = items[i];
 				}
 			}
 			int r = m_size - p;
@@ -4395,12 +4395,17 @@ namespace SnowBank.Data.Json
 		/// <param name="other">Source array that should be copied into the <paramref name="parent"/>.</param>
 		/// <param name="deepCopy">If <see langword="false"/> (default), copy the content of <paramref name="other"/> as-is; otherwise, clone all the elements before merging them.</param>
 		/// <param name="keepNull">If <see langword="false"/> (default), fields set to null in <paramref name="other"/> will be removed; otherwise, they will be kept as null entries in the merged result.</param>
+		/// <returns>The <paramref name="parent"/> array, which holds the merged items</returns>
 		public static JsonArray Merge(JsonArray parent, JsonArray other, bool deepCopy = false, bool keepNull = false)
 		{
 			if (parent.IsReadOnly) throw FailCannotMutateReadOnlyValue(parent);
 
-			if (parent.Count == 0) return JsonArray.Copy(other, deepCopy, readOnly: false);
-			if (other.Count == 0) return JsonArray.Copy(parent, deepCopy, readOnly: false);
+			if (other.Count == 0) return parent;
+			if (parent.Count == 0)
+			{
+				parent.AddRange(deepCopy ? JsonArray.Copy(other, deep: true, readOnly: false).GetSpan() : other.GetSpan());
+				return parent;
+			}
 
 			// only the elements that are shared between both arrays are merged
 			// if the new array is smaller, the original is not resized
@@ -4467,12 +4472,18 @@ namespace SnowBank.Data.Json
 				}
 			}
 
+			if (parent.Count > other.Count)
+			{ // the items of the parent after the end of a shorter array are kept
+				lastNonNull = parent.Count - 1;
+			}
+
 			if (!keepNull)
 			{ // test if we need to truncate the original to remove the trailing nulls?
 
 				if (lastNonNull == -1)
 				{ // all items were removed!
-					return new JsonArray();
+					parent.Clear();
+					return parent;
 				}
 
 				if (lastNonNull < parent.Count - 1)

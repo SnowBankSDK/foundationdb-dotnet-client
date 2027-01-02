@@ -309,7 +309,8 @@ namespace SnowBank.Data.Json
 			{
 				if (kv.Value is (JsonObject or JsonArray) && kv.Value.IsReadOnly)
 				{
-					copy ??= new(m_items.Count, m_items.Comparer);
+					// the copy starts with every property, in the same order
+					copy ??= new(m_items, m_items.Comparer);
 					copy[kv.Key] = kv.Value.Copy();
 				}
 			}
