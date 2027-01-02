@@ -44,13 +44,19 @@ namespace FoundationDB.FdbLite
 		/// <summary>Writes the current free-space state as a fresh chain and returns its root block id (0 when there is nothing to record).</summary>
 		/// <remarks>The chain's own blocks are allocated first (through the allocator, so they leave the free set), then the REMAINING state is what gets serialized; the previous generation's chain must have been freed by the caller before this runs.</remarks>
 		public static uint Persist(FdbLiteFreeSpaceMap map, FdbLiteBlockAllocator allocator, IFdbLitePager pager, ulong generation)
-			=> Persist(map, allocator, pager, generation, manifest: null);
+			=> Persist(map, allocator, pager, generation, manifest: null, chain: [ ]);
 
 		/// <summary>Block that follows <paramref name="page"/> in the chain, or 0 when it is the last one</summary>
 		internal static uint GetNext(ReadOnlySpan<byte> page) => BinaryPrimitives.ReadUInt32LittleEndian(page[NextPointerOffset..]);
 
-		/// <inheritdoc cref="Persist(FdbLiteFreeSpaceMap,FdbLiteBlockAllocator,IFdbLitePager,ulong)"/>
-		internal static uint Persist(FdbLiteFreeSpaceMap map, FdbLiteBlockAllocator allocator, IFdbLitePager pager, ulong generation, FdbLiteCommitManifest? manifest)
+		/// <summary>Writes the free ranges as a new chain of blocks, and returns the first one (0 when there is no free range).</summary>
+		/// <param name="map">Free ranges to write</param>
+		/// <param name="allocator">Allocator of the blocks of the chain</param>
+		/// <param name="pager">Pager of the store</param>
+		/// <param name="generation">Generation of the commit</param>
+		/// <param name="manifest">List of what the commit writes, if it has one</param>
+		/// <param name="chain">Receives each block as soon as it is allocated, so that the caller can free them when the commit fails</param>
+		internal static uint Persist(FdbLiteFreeSpaceMap map, FdbLiteBlockAllocator allocator, IFdbLitePager pager, ulong generation, FdbLiteCommitManifest? manifest, List<uint> chain)
 		{
 			Contract.NotNull(map);
 			Contract.NotNull(allocator);
@@ -60,7 +66,7 @@ namespace FoundationDB.FdbLite
 
 			// allocating a chain block can itself split or consume free ranges, so allocate until the chain
 			// covers the CURRENT range count (each iteration changes the count by at most one: converges)
-			var chain = new List<uint>();
+			Contract.Debug.Requires(chain.Count == 0);
 			while (chain.Count < (map.TotalRangeCount + capacity - 1) / capacity)
 			{
 				chain.Add(allocator.AllocateExtent(1));

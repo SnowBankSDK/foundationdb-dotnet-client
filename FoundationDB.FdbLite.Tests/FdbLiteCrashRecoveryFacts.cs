@@ -248,6 +248,11 @@ namespace FoundationDB.FdbLite.Tests
 				// everything the caller wants to know must come out of this open
 				using var reopened = FdbLiteEngine.Open(durable);
 				mountedGeneration = reopened.Durable.Generation;
+				if (reopened.CheckIntegrity() is { Count: > 0 } problems)
+				{
+					reason = $"generation {mountedGeneration} is not valid: {problems[0]}";
+					return false;
+				}
 				SortedDictionary<string, byte[]>? expected =
 					reopened.Durable.Generation == generationCurr ? modelCurr
 					: reopened.Durable.Generation == generationPrev ? modelPrev
@@ -487,9 +492,12 @@ namespace FoundationDB.FdbLite.Tests
 			// A commit that returned must be there after the crash. A commit that was cut is there entirely or not at all.
 
 			var rnd = new Random(seed * 7919);
-			var geometry = FdbLiteGeometry.Uniform(14);
+			// half of the stores have small blocks, and most of their sessions keep every page: the list of free ranges then needs its own blocks
+			bool longFreeList = seed % 2 == 0;
+			var geometry = longFreeList ? new FdbLiteGeometry(12, 2) : FdbLiteGeometry.Uniform(14);
 			var pager = new CrashInjectionPager(geometry, regionSize: 1 << 16);
 			FdbLiteEngine.Create(pager).Dispose();
+			int opensWithChain = 0;
 
 			var committed = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
 			SortedDictionary<string, byte[]>? cut = null;
@@ -508,6 +516,9 @@ namespace FoundationDB.FdbLite.Tests
 					engine.SingleFsyncMaxManifestPages = rnd.Next(3) switch { 0 => 0, 1 => 4, _ => 512 };
 
 					step = "read";
+					Assert.That(engine.CheckIntegrity(), Is.Empty, $"session {session}: the store is not valid after the crash");
+					if (engine.Durable.FreeListRoot != 0) { opensWithChain++; }
+					if (longFreeList && rnd.Next(8) != 0) { engine.RetainFloor = 0; }
 					var content = ReadAll(engine);
 					if (cut is not null && SameContent(content, cut))
 					{
@@ -538,6 +549,7 @@ namespace FoundationDB.FdbLite.Tests
 						{ // this commit failed, and the session goes on
 							engine.Abandon(writer);
 							Assert.That(SameContent(ReadAll(engine), committed), Is.True, $"session {session}: a failed commit changed what the session reads");
+							Assert.That(engine.CheckIntegrity(), Is.Empty, $"session {session}: the store is not valid after a failed commit");
 						}
 						pager.FailAtOperation = 0;
 
@@ -546,13 +558,13 @@ namespace FoundationDB.FdbLite.Tests
 						{
 							step = "vacuum";
 							engine.VacuumStep();
+							cut = null;
 						}
 						if (rnd.Next(4) == 0)
 						{
 							step = "reclaim";
-							engine.ReclaimTail();
+							if (engine.ReclaimTail() > 0) { cut = null; } // without this, the slot of a failed commit is still there
 						}
-						cut = null;
 					}
 
 					step = "close";
@@ -567,7 +579,7 @@ namespace FoundationDB.FdbLite.Tests
 				}
 				pager = new CrashInjectionPager(pager.CrashNow(rnd, tearOne: rnd.Next(2) == 0));
 			}
-			Log($"{committed.Count} keys after {version} commits");
+			Log($"{committed.Count} keys after {version} commits, {opensWithChain} sessions opened with a list in its own blocks");
 		}
 
 		[Test]

@@ -45,34 +45,195 @@ namespace FoundationDB.FdbLite
 			Contract.NotNull(pager);
 			Contract.Positive(maxProblems);
 
-			var problems = new List<string>();
+			var context = new Context(pager, maxProblems);
 			if (root != 0)
 			{
-				Walk(pager, root, null, null, 0, problems, maxProblems);
+				Walk(context, root, null, null, 0, ulong.MaxValue);
 			}
-			return problems;
+			return context.Problems;
+		}
+
+		/// <summary>Audits the last commit of a store: the slot, the tree, every checksum, and the owner of every block.</summary>
+		/// <param name="pager">Pager of the store</param>
+		/// <param name="slot">Slot that holds the last commit</param>
+		/// <param name="durable">Header of the last commit</param>
+		/// <param name="frontier">End of the allocated blocks. It can be above the one of the header, when a transaction failed after the last commit.</param>
+		/// <param name="freeSpace">Free ranges in memory</param>
+		/// <param name="maxProblems">Stops once this many problems are found</param>
+		internal static List<string> Check(IFdbLitePager pager, uint slot, in FdbLiteSnapshotHeader durable, uint frontier, FdbLiteFreeSpaceMap freeSpace, int maxProblems)
+		{
+			var context = new Context(pager, maxProblems) { Owners = new Owner[frontier] };
+			context.Owners.AsSpan(0, 3).Fill(Owner.Header);
+
+			var slotBlock = pager.ReadBlocks(slot, 1);
+			if (!FdbLiteSnapshotHeader.TryRead(slotBlock, slot, out var stored) || stored != durable)
+			{
+				context.Add($"slot {slot} does not hold generation {durable.Generation}");
+				return context.Problems;
+			}
+
+			ulong entries = 0;
+			if (durable.RootPageId != 0)
+			{
+				Walk(context, durable.RootPageId, null, null, 0, durable.Generation);
+				if (context.Problems.Count == 0)
+				{
+					entries = FdbLitePageHeader.GetEntryCount(pager.ReadBlocks(durable.RootPageId, pager.Geometry.BlocksPerPage));
+				}
+			}
+			if (context.Problems.Count == 0 && entries != durable.KeyCount)
+			{
+				context.Add($"the slot counts {durable.KeyCount} keys, the tree has {entries}");
+			}
+
+			for (uint block = durable.FreeListRoot; block != 0 && context.Claim(block, 1, Owner.FreeListChain, "free list");)
+			{
+				var page = pager.ReadBlocks(block, 1);
+				if (!FdbLitePageHeader.Verify(page, block) || FdbLitePageHeader.GetPageType(page) != FdbLitePageType.FreeList || FdbLitePageHeader.GetGeneration(page) != durable.Generation)
+				{
+					context.Add($"free list block {block} is damaged");
+					return context.Problems;
+				}
+				block = FdbLiteFreeListChain.GetNext(page);
+			}
+
+			ulong previous = 0;
+			foreach (var (generation, start, count) in freeSpace.Enumerate())
+			{
+				context.Claim(start, count, Owner.Free, $"range freed by generation {generation}");
+				if (generation < previous || generation > durable.Generation)
+				{
+					context.Add($"the range at block {start}, freed by generation {generation}, comes after generation {previous} (the last commit is {durable.Generation})");
+				}
+				previous = generation;
+			}
+
+			// the list in the file can only name blocks that are also free in memory
+			var onDisk = durable.FreeListRoot != 0 ? FdbLiteFreeListChain.Load(pager, durable.FreeListRoot, durable.Generation) : FdbLiteSnapshotHeader.ReadLists(slotBlock).FreeSpace;
+			foreach (var (generation, start, count) in onDisk.Enumerate())
+			{
+				if (start < 3 || (ulong) start + count > frontier || context.Owners.AsSpan((int) start, (int) count).ContainsAnyExcept(Owner.Free, Owner.None))
+				{
+					context.Add($"the file lists the blocks {start} to {start + count - 1} as free (generation {generation}), and they are in use");
+				}
+			}
+
+			int lost = context.Owners.AsSpan().IndexOf(Owner.None);
+			if (lost >= 0)
+			{
+				context.Add($"{context.Owners.AsSpan().Count(Owner.None)} blocks have no owner, the first is block {lost}");
+			}
+			return context.Problems;
+		}
+
+		/// <summary>Use of a block in the last commit</summary>
+		private enum Owner : byte { None, Header, TreePage, Extent, FreeListChain, Free }
+
+		/// <summary>State of one audit</summary>
+		private sealed class Context(IFdbLitePager pager, int maxProblems)
+		{
+
+			public IFdbLitePager Pager { get; } = pager;
+
+			public List<string> Problems { get; } = [ ];
+
+			public bool IsFull => this.Problems.Count >= maxProblems;
+
+			/// <summary>Owner of each block, or <c>null</c> for an audit of the tree alone: a tree under construction has no complete list of owners, and its pages have no checksum yet.</summary>
+			public Owner[]? Owners { get; init; }
+
+			/// <summary>Depth of the first leaf, or -1 before it is known</summary>
+			public int LeafDepth { get; set; } = -1;
+
+			public void Add(string problem)
+			{
+				if (!this.IsFull) { this.Problems.Add(problem); }
+			}
+
+			/// <summary>Records the owner of a range of blocks. Returns <c>false</c> when the range is outside the file, or has another owner already.</summary>
+			public bool Claim(uint start, uint count, Owner owner, string what)
+			{
+				ulong end = this.Owners is null ? this.Pager.BlockCount : (uint) this.Owners.Length;
+				if (start < 3 || count == 0 || start + (ulong) count > end)
+				{
+					Add($"{what}: blocks {start} to {start + (ulong) count - 1} are outside of the store ({end} blocks)");
+					return false;
+				}
+				if (this.Owners is null)
+				{
+					return true;
+				}
+				var range = this.Owners.AsSpan((int) start, (int) count);
+				int taken = range.IndexOfAnyExcept(Owner.None);
+				if (taken >= 0)
+				{
+					Add($"{what}: block {start + taken} is already used ({range[taken]})");
+					return false;
+				}
+				range.Fill(owner);
+				return true;
+			}
+
 		}
 
 		/// <summary>Walks one page, given the bounds its ancestors impose on it: every key must sit in <c>[lower, upper)</c>.</summary>
-		private static void Walk(IFdbLitePager pager, uint pageId, byte[]? lower, byte[]? upper, int depth, List<string> problems, int maxProblems)
+		private static void Walk(Context context, uint pageId, byte[]? lower, byte[]? upper, int depth, ulong parentGeneration)
 		{
-			if (problems.Count >= maxProblems || depth > 32)
+			if (context.IsFull)
+			{
+				return;
+			}
+			if (depth > 32)
+			{
+				context.Add($"page {pageId} is more than 32 levels below the root");
+				return;
+			}
+
+			var pager = context.Pager;
+			if (pageId % (uint) pager.Geometry.BlocksPerPage != 0)
+			{
+				context.Add($"page {pageId} does not start on a page boundary");
+				return;
+			}
+			if (!context.Claim(pageId, (uint) pager.Geometry.BlocksPerPage, Owner.TreePage, $"page {pageId}"))
 			{
 				return;
 			}
 
 			var page = pager.ReadBlocks(pageId, pager.Geometry.BlocksPerPage);
+			if (context.Owners is not null && !FdbLitePageHeader.Verify(page, pageId))
+			{
+				context.Add($"page {pageId} does not match its checksum");
+				return;
+			}
+			ulong generation = FdbLitePageHeader.GetGeneration(page);
+			if (generation > parentGeneration)
+			{ // a change in a page also rewrites its ancestors
+				context.Add($"page {pageId} has generation {generation}, above its parent ({parentGeneration})");
+			}
+			var type = FdbLitePageHeader.GetPageType(page);
+			if (type is not (FdbLitePageType.Leaf or FdbLitePageType.Internal))
+			{
+				context.Add($"page {pageId} has type {type}");
+				return;
+			}
 			int count = FdbLitePageHeader.GetCellCount(page);
 
-			if (FdbLitePageHeader.GetPageType(page) == FdbLitePageType.Leaf)
+			if (type == FdbLitePageType.Leaf)
 			{
+				if (context.LeafDepth < 0) { context.LeafDepth = depth; }
+				if (context.LeafDepth != depth)
+				{
+					context.Add($"leaf {pageId} is at depth {depth}, and the first leaf is at depth {context.LeafDepth}");
+				}
+
 				// the two heaps grow towards each other, so they crossing is the page holding more than it can:
 				// checked FIRST because every key it reports past that point is meaningless
 				int keyEnd = FdbLiteTreePage.LeafKeyBase(page) + FdbLitePageHeader.GetKeyAreaLength(page);
 				int valueFloor = FdbLitePageHeader.GetCellAreaOffset(page);
 				if (count > 0 && valueFloor > 0 && keyEnd > valueFloor)
 				{
-					problems.Add($"leaf {pageId} OVERFLOWS: {count} cells, key heap ends at {keyEnd} but the value heap starts at {valueFloor} ({keyEnd - valueFloor} bytes too many) with prefixLen={FdbLitePageHeader.GetPrefixLength(page)} in a {pager.Geometry.PageSize} byte page");
+					context.Add($"leaf {pageId} OVERFLOWS: {count} cells, key heap ends at {keyEnd} but the value heap starts at {valueFloor} ({keyEnd - valueFloor} bytes too many) with prefixLen={FdbLitePageHeader.GetPrefixLength(page)} in a {pager.Geometry.PageSize} byte page");
 				}
 
 				// the stored aggregate block against a recount from the cells: the aggregates are maintained
@@ -91,11 +252,11 @@ namespace FoundationDB.FdbLite
 				 || FdbLitePageHeader.GetSubtreeLiveBytes(page) != 0
 				 || FdbLitePageHeader.GetExtentBlocks(page) != (ulong) extentBlocks)
 				{
-					problems.Add($"leaf {pageId} AGGREGATES DRIFTED: stored entries={FdbLitePageHeader.GetEntryCount(page)} keyBytes={FdbLitePageHeader.GetLogicalKeyBytes(page)} valueBytes={FdbLitePageHeader.GetLogicalValueBytes(page)} leafCount={FdbLitePageHeader.GetLeafCount(page)} subtreeLive={FdbLitePageHeader.GetSubtreeLiveBytes(page)} extentBlocks={FdbLitePageHeader.GetExtentBlocks(page)}, recounted entries={count} keyBytes={keyBytes} valueBytes={valueBytes} extentBlocks={extentBlocks}");
+					context.Add($"leaf {pageId} AGGREGATES DRIFTED: stored entries={FdbLitePageHeader.GetEntryCount(page)} keyBytes={FdbLitePageHeader.GetLogicalKeyBytes(page)} valueBytes={FdbLitePageHeader.GetLogicalValueBytes(page)} leafCount={FdbLitePageHeader.GetLeafCount(page)} subtreeLive={FdbLitePageHeader.GetSubtreeLiveBytes(page)} extentBlocks={FdbLitePageHeader.GetExtentBlocks(page)}, recounted entries={count} keyBytes={keyBytes} valueBytes={valueBytes} extentBlocks={extentBlocks}");
 				}
 
 				byte[]? previous = null;
-				for (int i = 0; i < count && problems.Count < maxProblems; i++)
+				for (int i = 0; i < count && !context.IsFull; i++)
 				{
 					var key = WholeLeafKey(page, i);
 
@@ -104,15 +265,15 @@ namespace FoundationDB.FdbLite
 					// what a page-internal check can never produce.
 					if (lower is not null && key.AsSpan().SequenceCompareTo(lower) < 0)
 					{
-						problems.Add($"leaf {pageId} cell {i}/{count} (prefixLen={FdbLitePageHeader.GetPrefixLength(page)}) is BELOW the separator its parent routes by: {Describe(key)} < {Describe(lower)}");
+						context.Add($"leaf {pageId} cell {i}/{count} (prefixLen={FdbLitePageHeader.GetPrefixLength(page)}) is BELOW the separator its parent routes by: {Describe(key)} < {Describe(lower)}");
 					}
 					if (upper is not null && key.AsSpan().SequenceCompareTo(upper) >= 0)
 					{
-						problems.Add($"leaf {pageId} cell {i}/{count} is at or ABOVE its parent's next separator: {Describe(key)} >= {Describe(upper)}");
+						context.Add($"leaf {pageId} cell {i}/{count} is at or ABOVE its parent's next separator: {Describe(key)} >= {Describe(upper)}");
 					}
 					if (previous is not null && previous.AsSpan().SequenceCompareTo(key) >= 0)
 					{
-						problems.Add($"leaf {pageId} cells {i - 1},{i} are out of order: {Describe(previous)} then {Describe(key)}");
+						context.Add($"leaf {pageId} cells {i - 1},{i} are out of order: {Describe(previous)} then {Describe(key)}");
 					}
 					previous = key;
 
@@ -120,10 +281,14 @@ namespace FoundationDB.FdbLite
 					{ // the read path verifies a page or extent only on its FIRST touch per open; the audit
 					  // re-verifies unconditionally, so it also catches rot that develops after that first touch
 						var (start, blockCount, totalLength, checksum) = FdbLiteTreePage.GetLeafExtentDescriptor(page, i);
+						if (!context.Claim(start, (uint) blockCount, Owner.Extent, $"leaf {pageId} cell {i}"))
+						{
+							continue;
+						}
 						var payload = pager.ReadBlocks(start, blockCount)[..(int) totalLength];
 						if (FdbLiteTreePage.ComputeExtentChecksum(payload, start) != checksum)
 						{
-							problems.Add($"leaf {pageId} cell {i}: extent at block {start} ({totalLength} bytes) fails its checksum");
+							context.Add($"leaf {pageId} cell {i}: extent at block {start} ({totalLength} bytes) fails its checksum");
 						}
 					}
 				}
@@ -138,7 +303,13 @@ namespace FoundationDB.FdbLite
 				int childCount = FdbLiteTreePage.GetChildCount(page);
 				for (int i = 0; i < childCount; i++)
 				{
-					var agg = FdbLiteTreeAggregates.ReadFrom(pager.ReadBlocks(FdbLiteTreePage.GetChild(page, i), pager.Geometry.BlocksPerPage));
+					uint child = FdbLiteTreePage.GetChild(page, i);
+					if (child < 3 || child + (ulong) pager.Geometry.BlocksPerPage > pager.BlockCount)
+					{
+						context.Add($"internal {pageId} child {i} is page {child}, outside of the store ({pager.BlockCount} blocks)");
+						return;
+					}
+					var agg = FdbLiteTreeAggregates.ReadFrom(pager.ReadBlocks(child, pager.Geometry.BlocksPerPage));
 					entries += agg.EntryCount;
 					keyBytes += agg.LogicalKeyBytes;
 					valueBytes += agg.LogicalValueBytes;
@@ -153,34 +324,34 @@ namespace FoundationDB.FdbLite
 				 || FdbLitePageHeader.GetLeafCount(page) != leaves
 				 || FdbLitePageHeader.GetExtentBlocks(page) != extentBlocks)
 				{
-					problems.Add($"internal {pageId} AGGREGATES DRIFTED: stored entries={FdbLitePageHeader.GetEntryCount(page)} keyBytes={FdbLitePageHeader.GetLogicalKeyBytes(page)} valueBytes={FdbLitePageHeader.GetLogicalValueBytes(page)} subtreeLive={FdbLitePageHeader.GetSubtreeLiveBytes(page)} leafCount={FdbLitePageHeader.GetLeafCount(page)} extentBlocks={FdbLitePageHeader.GetExtentBlocks(page)}, children sum to entries={entries} keyBytes={keyBytes} valueBytes={valueBytes} subtreeLive={liveBytes} leafCount={leaves} extentBlocks={extentBlocks}");
+					context.Add($"internal {pageId} AGGREGATES DRIFTED: stored entries={FdbLitePageHeader.GetEntryCount(page)} keyBytes={FdbLitePageHeader.GetLogicalKeyBytes(page)} valueBytes={FdbLitePageHeader.GetLogicalValueBytes(page)} subtreeLive={FdbLitePageHeader.GetSubtreeLiveBytes(page)} leafCount={FdbLitePageHeader.GetLeafCount(page)} extentBlocks={FdbLitePageHeader.GetExtentBlocks(page)}, children sum to entries={entries} keyBytes={keyBytes} valueBytes={valueBytes} subtreeLive={liveBytes} leafCount={leaves} extentBlocks={extentBlocks}");
 				}
 			}
 
 			// separators must ascend, and each child inherits the pair around it as its own bounds
 			byte[]? previousSeparator = null;
-			for (int i = 0; i < count && problems.Count < maxProblems; i++)
+			for (int i = 0; i < count && !context.IsFull; i++)
 			{
 				var separator = FdbLiteTreePage.GetSeparator(page, i).ToArray();
 				if (previousSeparator is not null && previousSeparator.AsSpan().SequenceCompareTo(separator) >= 0)
 				{
-					problems.Add($"internal {pageId} separators {i - 1},{i} are out of order: {Describe(previousSeparator)} then {Describe(separator)}");
+					context.Add($"internal {pageId} separators {i - 1},{i} are out of order: {Describe(previousSeparator)} then {Describe(separator)}");
 				}
 				if (lower is not null && separator.AsSpan().SequenceCompareTo(lower) < 0)
 				{
-					problems.Add($"internal {pageId} separator {i} is below its own parent's bound: {Describe(separator)} < {Describe(lower)}");
+					context.Add($"internal {pageId} separator {i} is below its own parent's bound: {Describe(separator)} < {Describe(lower)}");
 				}
 				previousSeparator = separator;
 			}
 
 			int children = FdbLiteTreePage.GetChildCount(page);
-			for (int i = 0; i < children && problems.Count < maxProblems; i++)
+			for (int i = 0; i < children && !context.IsFull; i++)
 			{
 				// child i is bounded below by the separator before it and above by the one after it: the first child
 				// inherits this page's lower bound, the last inherits its upper
 				var childLower = i == 0 ? lower : FdbLiteTreePage.GetSeparator(page, i - 1).ToArray();
 				var childUpper = i < count ? FdbLiteTreePage.GetSeparator(page, i).ToArray() : upper;
-				Walk(pager, FdbLiteTreePage.GetChild(page, i), childLower, childUpper, depth + 1, problems, maxProblems);
+				Walk(context, FdbLiteTreePage.GetChild(page, i), childLower, childUpper, depth + 1, generation);
 			}
 		}
 

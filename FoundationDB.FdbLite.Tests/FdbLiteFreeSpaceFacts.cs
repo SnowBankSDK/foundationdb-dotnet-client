@@ -493,6 +493,8 @@ namespace FoundationDB.FdbLite.Tests
 		/// <summary>Asserts the conservation equation of one committed generation, in blocks: frontier = 3 headers + tree pages + extent blocks + chain blocks + reusable + pending.</summary>
 		internal static void AssertConservation(FdbLiteEngine engine, string site)
 		{
+			Assert.That(engine.CheckIntegrity(), Is.Empty, $"{site}: the store is not valid");
+
 			var durable = engine.Durable;
 			var geometry = engine.Pager.Geometry;
 			var (treePages, extentBlocks) = MeasureFootprint(engine.Pager, durable.RootPageId);

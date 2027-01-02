@@ -449,6 +449,11 @@ namespace FoundationDB.FdbLite
 				return false;
 			}
 			writer.RollbackAllocations();
+			foreach (var block in this.NewChain)
+			{
+				this.FreeSpace.FreeImmediately(block, 1);
+			}
+			this.NewChain.Clear();
 			this.ActiveWriter = null;
 			return true;
 		}
@@ -536,6 +541,9 @@ namespace FoundationDB.FdbLite
 			}
 		}
 
+		/// <summary>Blocks allocated by the current commit for the list of free ranges. They are free again if the commit fails.</summary>
+		private List<uint> NewChain { get; } = [ ];
+
 		/// <summary>What the current commit writes. Reused by each commit.</summary>
 		private FdbLiteCommitManifest Manifest { get; } = new();
 
@@ -596,7 +604,7 @@ namespace FoundationDB.FdbLite
 			// the count cannot move after the decision); a list that does not fit chains exactly as before
 			uint freeRoot = this.FreeSpace.TotalRangeCount <= FdbLiteSnapshotHeader.FreeRangeCapacity(this.Pager.Geometry.BlockSize, manifest is null ? 0 : FdbLiteCommitManifest.SizeOf(manifest.Pages.Count, manifest.Extents.Count))
 				? 0
-				: FdbLiteFreeListChain.Persist(this.FreeSpace, this.Allocator, this.Pager, writer.Generation, manifest);
+				: FdbLiteFreeListChain.Persist(this.FreeSpace, this.Allocator, this.Pager, writer.Generation, manifest, this.NewChain);
 
 			// barrier 1: every data and free-list block of this generation is durable before the header moves.
 			// A manifest commit SKIPS it: the manifest is what makes the missing ordering detectable.
@@ -631,6 +639,7 @@ namespace FoundationDB.FdbLite
 				this.DurableSlot = slot;
 			}
 			this.FailedSlot = 0;
+			this.NewChain.Clear();
 			this.ActiveWriter = null; // committed: from here on, an exception must not roll this generation back
 			if (singleFlush) { this.SingleFsyncCommitCount++; }
 			if (freeRoot == 0) { this.InlineFreeListCommitCount++; }
@@ -776,6 +785,20 @@ namespace FoundationDB.FdbLite
 			{
 				EndRead(in pin);
 			}
+		}
+
+		/// <summary>Checks the last commit: the structure of the tree, the checksum of every page and large value, the number of keys, and the use of every block of the file.</summary>
+		/// <param name="maxProblems">The check stops once this many problems are found.</param>
+		/// <returns>The problems, or an empty list when the store is sound.</returns>
+		/// <remarks>This reads the whole store. Never call it while a writer is open.</remarks>
+		public List<string> CheckIntegrity(int maxProblems = 16)
+		{
+			Contract.Positive(maxProblems);
+			if (this.ActiveWriter is not null)
+			{
+				throw new InvalidOperationException("The store cannot be checked while a write is in flight.");
+			}
+			return FdbLiteTreeAudit.Check(this.Pager, this.DurableSlot, this.Durable, this.Allocator.Frontier, this.FreeSpace, maxProblems);
 		}
 
 		/// <summary>Sums the free-space map: bytes already reusable, and bytes awaiting their promotion generation.</summary>

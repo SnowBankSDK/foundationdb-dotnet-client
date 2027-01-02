@@ -71,7 +71,7 @@ namespace FoundationDB.FdbLite.Tests
 		private static void Verify(FdbLiteEngine engine, SortedDictionary<byte[], byte[]> model, string site)
 		{
 			uint root = engine.Durable.RootPageId;
-			Assert.That(FdbLiteTreeAudit.Check(engine.Pager, root), Is.Empty, $"{site}: the tree is not valid");
+			Assert.That(engine.CheckIntegrity(), Is.Empty, $"{site}: the store is not valid");
 			Assert.That(engine.Durable.KeyCount, Is.EqualTo((ulong) model.Count), $"{site}: wrong number of keys");
 
 			var cursor = new FdbLiteTreeCursor(engine.Pager, root);
