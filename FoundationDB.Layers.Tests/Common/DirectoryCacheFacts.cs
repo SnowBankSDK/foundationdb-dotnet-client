@@ -46,6 +46,8 @@ namespace FoundationDB.Client.Tests
 
 		private static FdbPath Dir(params string[] names) => FdbPath.Absolute(names);
 
+		private static FdbPath Partition(string name) => FdbPath.Absolute(FdbPathSegment.Partition(name));
+
 		private Task Create(IFdbDatabase db, FdbDirectoryLayer dl, FdbPath path)
 			=> db.WriteAsync(async tr => { await dl.CreateAsync(tr, path); }, this.Cancellation);
 
@@ -53,7 +55,7 @@ namespace FoundationDB.Client.Tests
 			=> db.WriteAsync(tr => dl.RemoveAsync(tr, path), this.Cancellation);
 
 		private static async Task<string> DescribeAsync(Task<FdbDirectorySubspace?> task)
-			=> await task switch { null => "missing", var subspace => subspace.GetPrefix().ToString("K") };
+			=> await task switch { null => "missing", FdbDirectoryPartition => "partition", var subspace => subspace.GetPrefix().ToString("K") };
 
 		/// <summary>Returns the prefix of a directory as the cache of this instance gives it</summary>
 		private Task<string> Cached(IFdbDatabase db, FdbDirectoryLayer dl, FdbPath path)
@@ -219,6 +221,24 @@ namespace FoundationDB.Client.Tests
 
 			Assert.That(logs, Has.Count.EqualTo(1));
 			Assert.That(logs[0].Commands.Count(cmd => cmd.Op is FdbTransactionLog.Operation.Get or FdbTransactionLog.Operation.GetValues), Is.LessThanOrEqualTo(1), logs[0].GetTimingsReport(true));
+		}
+
+		[Test]
+		public async Task Test_Creating_A_Partition_Does_Not_Hide_A_Removal()
+		{
+			using var db = await OpenTestDatabaseAsync();
+			var location = await CleanDirectoryLocation(db);
+			var dl = FdbDirectoryLayer.Create(location);
+			var other = FdbDirectoryLayer.Create(location);
+
+			await Create(db, dl, Dir("Foo"));
+			Assert.That(await Cached(db, other, Dir("Foo")), Is.EqualTo(await Stored(db, dl, Dir("Foo"))));
+
+			await Remove(db, dl, Dir("Foo"));
+			await Create(db, dl, Partition("Part"));
+			await Create(db, dl, Dir("Foo"));
+
+			Assert.That(await Cached(db, other, Dir("Foo")), Is.EqualTo(await Stored(db, dl, Dir("Foo"))));
 		}
 
 		[Test]
