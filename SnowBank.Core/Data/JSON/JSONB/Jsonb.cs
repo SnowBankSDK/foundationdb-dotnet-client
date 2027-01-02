@@ -368,15 +368,41 @@ namespace SnowBank.Data.Json.Binary
 				}
 				if (this.Data.Length  < checked(4 + numPairs * 2 * 4)) throw ThrowHelper.FormatException($"Json container is too small for an object of size {numPairs}.");
 
-				//TODO: scan the entries, instead of calling GetArrayEntry(..) for each of them
+				// The keys are the first half of the entries, and the values are the second half.
+				// Each half is read with a running offset: the offset of an entry is not searched again from the entries before it,
+				// which would cost the square of the number of pairs in a container that only stores lengths.
+				var data = this.Data;
+				int keyOffset = 0;
+				int valueOffset = GetJsonbOffset(numPairs);
+				int keyEntryOffset = JCONTAINER_CHILDREN_OFFSET;
+				int valueEntryOffset = JCONTAINER_CHILDREN_OFFSET + numPairs * JENTRY_SIZEOF;
 
 				// decode the keys and values in a single pass
 				var map = new JsonObject(numPairs);
 				for (int i = 0; i < numPairs; i++)
 				{
-					GetContainerEntry(i, numPairs * 2, out var keyItem);
-					GetContainerEntry(i + numPairs, numPairs * 2, out var valueItem);
+					uint keyEntry = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(keyEntryOffset));
+					int keyLen = (int) (keyEntry & JENTRY_OFFLENMASK);
+					if ((keyEntry & JENTRY_HAS_OFF) != 0)
+					{
+						keyLen -= keyOffset;
+					}
+					GetEntryAt(i, keyEntry, keyOffset, keyLen, out var keyItem);
+
+					uint valueEntry = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(valueEntryOffset));
+					int valueLen = (int) (valueEntry & JENTRY_OFFLENMASK);
+					if ((valueEntry & JENTRY_HAS_OFF) != 0)
+					{
+						valueLen -= valueOffset;
+					}
+					GetEntryAt(i + numPairs, valueEntry, valueOffset, valueLen, out var valueItem);
+
 					map[keyItem.ToKey(table)] = valueItem.ToJsonValue(table, depth);
+
+					keyOffset += keyLen;
+					valueOffset += valueLen;
+					keyEntryOffset += JENTRY_SIZEOF;
+					valueEntryOffset += JENTRY_SIZEOF;
 				}
 				//note: by default we will create immutable objects!
 				//REVIEW: if we need to make this configurable, we would need to add a way to pass settings to this method!
