@@ -76,6 +76,9 @@ namespace FoundationDB.FakeDb
 		public bool CopiesData => false;
 
 		/// <inheritdoc />
+		public bool HasFailedCommit => false;
+
+		/// <inheritdoc />
 		public void Pin(long version)
 		{
 		}

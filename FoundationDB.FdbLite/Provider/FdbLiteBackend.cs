@@ -145,6 +145,9 @@ namespace FoundationDB.FdbLite
 		public bool CopiesData => true;
 
 		/// <inheritdoc />
+		public bool HasFailedCommit => this.Engine.HasFailedSlot;
+
+		/// <inheritdoc />
 		public void Pin(long version)
 		{
 			if (this.RetainEveryVersion)

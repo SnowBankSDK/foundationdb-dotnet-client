@@ -170,6 +170,69 @@ namespace FoundationDB.FdbLite.Tests
 		}
 
 		[Test]
+		public async Task Test_Watch_Of_An_Open_Transaction_Ends_When_The_Store_Is_Disposed([Values] Kind kind, [Values] bool ownWrite)
+		{
+			var store = Create(kind);
+			using var db = store.OpenDatabase(FdbPath.Root, readOnly: false, ownsStore: false);
+			await Write(db, "a", 1, this.Cancellation);
+
+			using var tr = db.BeginTransaction(this.Cancellation);
+			if (ownWrite) tr.Set(Key("a"), Val(2));
+			var watch = tr.Watch(Key("a"), CancellationToken.None);
+			store.Dispose();
+
+			var done = await Task.WhenAny(watch.Task, Task.Delay(2000));
+			Assert.That(done, Is.SameAs(watch.Task), "a watch must end when its store is disposed, even if its transaction never commits");
+		}
+
+		[Test]
+		public void Test_Two_Threads_Can_Dispose_The_Store([Values] Kind kind)
+		{
+			var errors = new List<Exception>();
+			for (int i = 0; i < 3_000 && errors.Count == 0; i++)
+			{
+				var store = Create(kind);
+				using var barrier = new Barrier(2);
+				void Run()
+				{
+					barrier.SignalAndWait();
+					try { store.Dispose(); } catch (Exception e) { lock (errors) { errors.Add(e); } }
+				}
+				var other = Task.Run(Run);
+				Run();
+				Assert.That(other.Wait(Limit), Is.True, $"iteration {i}: the second Dispose did not end");
+			}
+			Assert.That(errors, Is.Empty);
+		}
+
+		[Test]
+		public async Task Test_Retries_Wait_While_A_Failed_Commit_Cannot_Be_Erased()
+		{
+			var pager = new FdbLiteStorageFaultFacts.DiskPager(FdbLiteGeometry.Uniform(14), 1 << 16);
+			using var store = new FdbLiteStore(FdbLiteEngine.Create(pager));
+			using var db = store.OpenDatabase(FdbPath.Root, readOnly: false);
+			await Write(db, "a", 1, this.Cancellation);
+
+			pager.EveryFlushAfterSlotFails = true;
+			foreach (string key in new[] { "b", "c" })
+			{ // the first one makes the commit that fails, and the second one never reaches the disk
+				int attempts = 0;
+				using var cts = CancellationTokenSource.CreateLinkedTokenSource(this.Cancellation);
+				cts.CancelAfter(1_000);
+				Assert.That(async () => await db.WriteAsync(tr => { attempts++; tr.Set(Key(key), Val(2)); }, cts.Token), Throws.InstanceOf<OperationCanceledException>());
+				Log($"{key}: {attempts:N0} attempts in one second");
+				Assert.That(attempts, Is.InRange(2, 100), "the retry loop must wait between two attempts");
+			}
+			Assert.That(await db.ReadAsync(tr => tr.GetAsync(Key("a")), this.Cancellation), Is.EqualTo(Val(1)), "reads still work");
+
+			pager.EveryFlushAfterSlotFails = false;
+			await Write(db, "d", 4, this.Cancellation);
+			Assert.That(await db.ReadAsync(tr => tr.GetAsync(Key("b")), this.Cancellation), Is.EqualTo(Slice.Nil));
+			Assert.That(await db.ReadAsync(tr => tr.GetAsync(Key("d")), this.Cancellation), Is.EqualTo(Val(4)));
+			Assert.That(store.Engine.CheckIntegrity(), Is.Empty);
+		}
+
+		[Test]
 		public async Task Test_Watches_Of_A_Commit_With_An_Unknown_Result_Fail([Values] Kind kind)
 		{
 			using var store = Create(kind);

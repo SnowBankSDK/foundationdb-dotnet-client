@@ -1772,9 +1772,8 @@ namespace FoundationDB.Storage
 		public void Dispose()
 		{
 			EndStartedTransactions();
-			if (!this.IsClosed)
+			if (Interlocked.Exchange(ref this.Closed, 1) == 0)
 			{
-				this.IsClosed = true;
 				FailActiveWatches();
 				try
 				{
@@ -2349,7 +2348,9 @@ namespace FoundationDB.Storage
 
 		public bool IsInvalid { get; private set; }
 
-		public bool IsClosed { get; private set; }
+		public bool IsClosed => Volatile.Read(ref this.Closed) != 0;
+
+		private int Closed;
 
 		/// <summary>Options of the database that owns this store</summary>
 		public Dictionary<FdbDatabaseOption, Slice> Options => this.Settings.Options;
@@ -2595,6 +2596,7 @@ namespace FoundationDB.Storage
 					EndSnapshot();
 					this.IsClosed = true;
 				}
+				FailPendingWatches(ErrorClosed()); // after the lock, no other thread can add one
 			}
 
 			private long CommittedVersion { get; set; } = -1;
@@ -4007,6 +4009,10 @@ namespace FoundationDB.Storage
 						// The default policy is no wait (RetryDelayMaximum == 0), so normal tests retry instantly - a
 						// "broken cluster" test raises FdbEmulatedDatabase.RetryDelayMaximum to emulate recovery timing.
 						var maximum = this.Store.RetryDelayMaximum;
+						if (maximum <= TimeSpan.Zero && this.Store.Backend.HasFailedCommit)
+						{ // each attempt will fail until the disk works again. One second is the default maximum of a cluster.
+							maximum = TimeSpan.FromSeconds(1);
+						}
 						if (maximum > TimeSpan.Zero)
 						{
 							if (this.OptionMaxRetryDelay > 0)

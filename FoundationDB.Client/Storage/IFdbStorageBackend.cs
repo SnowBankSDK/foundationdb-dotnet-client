@@ -60,6 +60,10 @@ namespace FoundationDB.Storage
 		/// <remarks>When this is <see langword="false"/>, the committed data points to the memory of <see cref="Snapshot.Arena"/>, which must live as long as the store.</remarks>
 		bool CopiesData { get; }
 
+		/// <summary>Whether a commit failed on the disk and could not be erased yet.</summary>
+		/// <remarks>Until the disk works again, every commit fails with <see cref="FdbError.CommitUnknownResult"/>, and the store adds a delay between two attempts.</remarks>
+		bool HasFailedCommit { get; }
+
 		/// <summary>Holds a published version readable for as long as a transaction is reading it.</summary>
 		/// <remarks>Called under the store's read lock, so the version is always one the store still retains. A backend that reclaims storage counts readers here; one that never reclaims does nothing.</remarks>
 		void Pin(long version);
