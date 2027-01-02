@@ -26,6 +26,7 @@
 
 namespace FoundationDB.Storage
 {
+	using FoundationDB.Client;
 
 	/// <summary>The transaction's local write buffer: every mutation marked so far, plus its write-conflict extent.</summary>
 	/// <remarks>
@@ -40,12 +41,13 @@ namespace FoundationDB.Storage
 		/// <remarks>A class rather than a struct so the carved view and the storage share instances, and so the <see cref="Cursor"/> can hand out <see langword="null"/> past either end, which is what the merge iterator's state machine expects.</remarks>
 		internal sealed class Entry
 		{
-			public Entry(Key begin, Key end, Mutation? value, int seq)
+			public Entry(Key begin, Key end, Mutation? value, int seq, bool noConflict = false)
 			{
 				this.Begin = begin;
 				this.End = end;
 				this.Value = value;
 				this.Seq = seq;
+				this.NoConflict = noConflict;
 			}
 
 			public readonly Key Begin;
@@ -56,6 +58,9 @@ namespace FoundationDB.Storage
 
 			/// <summary>Global mark order, the tiebreaker of the carve: at any key the highest sequence wins.</summary>
 			public readonly int Seq;
+
+			/// <summary>Whether this write does not conflict with the reads of other transactions</summary>
+			public readonly bool NoConflict;
 
 			public override string ToString() => $"[{this.Begin}, {this.End}) = {this.Value} (#{this.Seq})";
 		}
@@ -77,6 +82,42 @@ namespace FoundationDB.Storage
 
 		private int SeqCounter;
 
+		/// <summary>Whether the next mutation must not add a write conflict range. Applies to one mutation.</summary>
+		public bool SkipNextConflict { get; set; }
+
+		/// <summary>Whether a mutation of this transaction does not have a write conflict range</summary>
+		public bool HasWritesWithoutConflict { get; private set; }
+
+		/// <summary>Whether the transaction tried to read a key with a pending versionstamp, which prevents its commit</summary>
+		public bool AccessedUnreadable { get; private set; }
+
+		/// <summary>Applies an atomic mutation for a read made by the transaction</summary>
+		public Value Coalesce(Arena arena, Value previous, Mutation mutation)
+		{
+			if (mutation.Op is Operation.VersionStampedKey or Operation.VersionStampedValue)
+			{
+				this.AccessedUnreadable = true;
+				throw new FdbException(FdbError.AccessedUnreadable, "Read or wrote an unreadable key: its versionstamp is only known after the commit");
+			}
+			return FdbEmulatedDatabase.ReadYourWritesSnapshot.CoalesceAtomic(arena, previous, mutation);
+		}
+
+		/// <summary>Consumes <see cref="SkipNextConflict"/>, and keeps the conflict ranges of the previous writes that the next mutation replaces.</summary>
+		private bool ConsumeSkipNextConflict(Key begin, Key end)
+		{
+			if (!this.SkipNextConflict) return false;
+			this.SkipNextConflict = false;
+			this.HasWritesWithoutConflict = true;
+			foreach (var e in GetView())
+			{
+				if (!e.NoConflict && e.Begin < end && e.End > begin)
+				{
+					this.ExtraConflicts.Add((e.Begin < begin ? begin : e.Begin, e.End > end ? end : e.End));
+				}
+			}
+			return true;
+		}
+
 		/// <summary>The carved disjoint view, or null when a mark has invalidated it.</summary>
 		private Entry[]? View;
 
@@ -91,14 +132,23 @@ namespace FoundationDB.Storage
 		/// <remarks>Pure append: a mark never pays for order. The tail is settled by the operations that need order (a point lookup over a large tail, or a view build), so a write-only transaction sorts exactly once, at commit.</remarks>
 		public void MarkPoint(Key begin, Key end, Mutation value)
 		{
-			this.Tail.Add(new(begin, end, value, ++this.SeqCounter));
+			bool noConflict = ConsumeSkipNextConflict(begin, end);
+			this.Tail.Add(new(begin, end, value, ++this.SeqCounter, noConflict));
+			this.View = null;
+		}
+
+		/// <summary>Replaces the mutation of a key by its result. This is not a new write: the key keeps its conflict range, or stays without one.</summary>
+		public void ReplacePoint(Key begin, Key end, Mutation value)
+		{
+			this.Tail.Add(new(begin, end, value, ++this.SeqCounter, FindCoveringEntry(begin) is { NoConflict: true }));
 			this.View = null;
 		}
 
 		/// <summary>Marks a range mutation (a clear-range), superseding every earlier mark inside <c>[begin, end)</c>.</summary>
 		public void MarkRange(Key begin, Key end, Mutation value)
 		{
-			this.Ranges.Add(new(begin, end, value, ++this.SeqCounter));
+			bool noConflict = ConsumeSkipNextConflict(begin, end);
+			this.Ranges.Add(new(begin, end, value, ++this.SeqCounter, noConflict));
 			this.View = null;
 		}
 
@@ -110,7 +160,9 @@ namespace FoundationDB.Storage
 
 		/// <summary>Finds the mutation covering <paramref name="key"/> (its begin at or before the key, its END strictly after), or null.</summary>
 		/// <remarks>Point-op fast path: does NOT build the carved view. The winner is the LATEST mark covering the key, which is exactly what the eager carve would have left there.</remarks>
-		public Mutation? FindCovering(Key key)
+		public Mutation? FindCovering(Key key) => FindCoveringEntry(key)?.Value;
+
+		private Entry? FindCoveringEntry(Key key)
 		{
 			Entry? best = null;
 
@@ -147,7 +199,7 @@ namespace FoundationDB.Storage
 				}
 			}
 
-			return best?.Value;
+			return best;
 		}
 
 		/// <summary>Point-read form: the effective mutation at <paramref name="key"/>, if any.</summary>
@@ -255,12 +307,12 @@ namespace FoundationDB.Storage
 					segs.RemoveAt(i);
 					if (s.Begin < r.Begin)
 					{
-						segs.Insert(i, new(s.Begin, r.Begin, s.Value, s.Seq));
+						segs.Insert(i, new(s.Begin, r.Begin, s.Value, s.Seq, s.NoConflict));
 						i++;
 					}
 					if (s.End > r.End)
 					{
-						segs.Insert(i, new(r.End, s.End, s.Value, s.Seq));
+						segs.Insert(i, new(r.End, s.End, s.Value, s.Seq, s.NoConflict));
 						break;
 					}
 				}
@@ -302,13 +354,13 @@ namespace FoundationDB.Storage
 				}
 				if (seg.Begin < pt.Begin)
 				{
-					view.Add(new(seg.Begin, pt.Begin, seg.Value, seg.Seq));
+					view.Add(new(seg.Begin, pt.Begin, seg.Value, seg.Seq, seg.NoConflict));
 				}
 				view.Add(pt);
 				p++;
 				var resume = pt.End > seg.Begin ? pt.End : seg.Begin;
 				seg = resume < seg.End
-					? new(resume, seg.End, seg.Value, seg.Seq)
+					? new(resume, seg.End, seg.Value, seg.Seq, seg.NoConflict)
 					: (++g < segs.Count ? segs[g] : null);
 			}
 			return view.ToArray();
@@ -320,7 +372,7 @@ namespace FoundationDB.Storage
 			var all = new List<(Key Begin, Key End)>();
 			foreach (var e in GetView())
 			{
-				all.Add((e.Begin, e.End));
+				if (!e.NoConflict) all.Add((e.Begin, e.End));
 			}
 			all.AddRange(this.ExtraConflicts);
 			all.Sort(static (a, b) => a.Begin.CompareTo(b.Begin));

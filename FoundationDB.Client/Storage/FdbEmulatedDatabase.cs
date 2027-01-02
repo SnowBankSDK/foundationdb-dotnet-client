@@ -141,7 +141,7 @@ namespace FoundationDB.Storage
 						value = prev;
 						do
 						{
-							value = CoalesceAtomic(this.Arena, value, mutation);
+							value = this.Writes.Coalesce(this.Arena, value, mutation);
 							mutation = mutation.Next;
 						}
 						while (mutation != null);
@@ -153,7 +153,7 @@ namespace FoundationDB.Storage
 							// same result at commit time), and establishes a conflict range on the key if the value
 							// depended on the database; a snapshot read observes the value transiently and leaves the
 							// chain to apply over the committed value at commit time (oracle-pinned)
-							this.Writes.MarkPoint(key.Begin, key.End, Mutation.Set(value));
+							this.Writes.ReplacePoint(key.Begin, key.End, Mutation.Set(value));
 							if (readThrough)
 							{
 								this.ReadConflicts.Mark(key.Begin, key.End);
@@ -208,11 +208,11 @@ namespace FoundationDB.Storage
 
 					case Operation.VersionStampedKey:
 					{
-						throw new NotSupportedException("TODO: cannot combine VersionStampedKey atomic operation");
+						throw new FdbException(FdbError.AccessedUnreadable, "The key is not known before the commit");
 					}
 					case Operation.VersionStampedValue:
 					{
-						throw new NotSupportedException("TODO: cannot combine VersionStampedValue atomic operation");
+						throw new FdbException(FdbError.AccessedUnreadable, "The value is not known before the commit");
 					}
 
 					case Operation.CompareAndClear:
@@ -858,7 +858,7 @@ namespace FoundationDB.Storage
 						var value = (mutation.Op is Operation.Set or Operation.Clear) ? default : this.Inner.Read(key);
 						for (var m = mutation; m != null; m = m.Next)
 						{
-							value = CoalesceAtomic(this.Arena, value, m);
+							value = this.Writes.Coalesce(this.Arena, value, m);
 						}
 						return !value.IsNull;
 					}
@@ -1005,7 +1005,7 @@ namespace FoundationDB.Storage
 								// interning boundary (null means "immutable, safe to keep"), and the committed store
 								// would end up aliasing recycled transaction-arena memory
 								var key = new Key(kv.Key.Copy());
-								this.Writes.MarkPoint(key, key.GetSuccessor(this.Arena), Mutation.Set(new Value(kv.Value.Copy())));
+								this.Writes.ReplacePoint(key, key.GetSuccessor(this.Arena), Mutation.Set(new Value(kv.Value.Copy())));
 							}
 						}
 					}
@@ -1388,6 +1388,82 @@ namespace FoundationDB.Storage
 		/// <summary>Base delay before the first retry after a retryable error (when <see cref="RetryDelayMaximum"/> enables the backoff); defaults to 1 ms</summary>
 		public TimeSpan RetryDelayInitial { get; set; } = TimeSpan.FromMilliseconds(1);
 
+		private int m_watchCount;
+
+		/// <summary>Number of watches that ended since the last removal of the ended watches from <see cref="ActiveWatches"/></summary>
+		private int m_endedWatchCount;
+
+		/// <summary>Maximum number of pending watches of this store</summary>
+		private int MaximumWatches { get; set; } = 10_000;
+
+		/// <summary>Counts a new watch, or returns <see langword="false"/> if there are too many already</summary>
+		internal bool TryAddWatch()
+		{
+			if (Interlocked.Increment(ref m_watchCount) <= this.MaximumWatches) return true;
+			Interlocked.Decrement(ref m_watchCount);
+			return false;
+		}
+
+		/// <summary>A watch was triggered, failed or canceled</summary>
+		internal void RemoveWatch()
+		{
+			Interlocked.Decrement(ref m_watchCount);
+			Interlocked.Increment(ref m_endedWatchCount);
+		}
+
+		/// <summary>Removes the canceled watches, once they outnumber the pending ones. Called under the global write lock.</summary>
+		private void RemoveEndedWatches()
+		{
+			int ended = Volatile.Read(ref m_endedWatchCount);
+			if (ended <= 64 || ended <= Volatile.Read(ref m_watchCount)) return;
+			Interlocked.Add(ref m_endedWatchCount, -ended);
+
+			List<Slice>? emptyKeys = null;
+			foreach (var kv in this.ActiveWatches)
+			{
+				kv.Value.RemoveAll(static w => w.Future.IsReady);
+				if (kv.Value.Count == 0) (emptyKeys ??= [ ]).Add(kv.Key);
+			}
+			if (emptyKeys == null) return;
+			foreach (var key in emptyKeys)
+			{
+				this.ActiveWatches.Remove(key);
+			}
+		}
+
+		/// <summary>Returns the watched keys that this transaction may have changed</summary>
+		private List<KeyValuePair<Slice, List<WatchNode>>> GetWatchesToCheck(ReadYourWritesSnapshot snapshot)
+		{
+			var view = snapshot.Writes.GetView();
+			var res = new List<KeyValuePair<Slice, List<WatchNode>>>();
+			if (this.BuggifyState is null && view.Length < this.ActiveWatches.Count)
+			{ // look for each written key, unless one of them is a range or is not known yet
+				bool onlyKeys = true;
+				foreach (var entry in view)
+				{
+					if (entry.Value!.Op is Operation.ClearRange or Operation.VersionStampedKey || (entry.Value.Tail is not null && HasStampedKey(entry.Value)))
+					{
+						onlyKeys = false;
+						break;
+					}
+					if (this.ActiveWatches.TryGetValue(entry.Begin.Slice, out var nodes)) res.Add(new(entry.Begin.Slice, nodes));
+				}
+				if (onlyKeys) return res;
+				res.Clear();
+			}
+			res.AddRange(this.ActiveWatches);
+			return res;
+
+			static bool HasStampedKey(Mutation mutation)
+			{
+				for (var m = mutation; m != null; m = m.Next)
+				{
+					if (m.Op is Operation.VersionStampedKey) return true;
+				}
+				return false;
+			}
+		}
+
 		/// <summary>Maximum age of the read version of a transaction. Older transactions fail with <see cref="FdbError.TransactionTooOld"/>, and the store takes back the pages that they use. Defaults to the 5 seconds of a real cluster.</summary>
 		/// <remarks>The age is measured with <see cref="Time"/>. Use <see cref="Timeout.InfiniteTimeSpan"/> to remove the limit: the store then grows for as long as a transaction stays open.</remarks>
 		public TimeSpan MaximumTransactionAge { get; set; } = FdbSnapshotRetention.DefaultWindow;
@@ -1755,7 +1831,9 @@ namespace FoundationDB.Storage
 				if (this.IsClosing) return Task.FromException<ReadYourWritesSnapshot>(ErrorClosed());
 				if (!this.Snapshots.TryGetValue(version, out var snapshot))
 				{ // outside the backend's retention window (or never a published version at all)
-					return Task.FromException<ReadYourWritesSnapshot>(new FdbException(FdbError.TransactionTooOld, $"Version {version} is no longer retained by this store"));
+					return Task.FromException<ReadYourWritesSnapshot>(version > this.ReadVersion
+						? new FdbException(FdbError.FutureVersion, $"Version {version} does not exist yet")
+						: new FdbException(FdbError.TransactionTooOld, $"Version {version} is no longer retained by this store"));
 				}
 				StartTransaction(handler, target, snapshot);
 				return Task.FromResult(target);
@@ -1821,7 +1899,7 @@ namespace FoundationDB.Storage
 				var current = this.CurrentSnapshotUnsafe;
 				Contract.Debug.Assert(current.Version == rv);
 				if (!handler.HasReadVersion)
-				{ // the transaction did not read anything
+				{ // the transaction did not read anything, or its read version is in the future (nothing can conflict with it)
 					StartTransaction(handler, snapshot, current);
 					handler.SnapshotTask = Task.FromResult(snapshot);
 				}
@@ -1861,6 +1939,8 @@ namespace FoundationDB.Storage
 							if (!handler.IdempotencyId.IsNull) RecordIdempotencyId(handler.IdempotencyId, commitVersion);
 						}
 
+						RemoveEndedWatches();
+
 						if (handler.Watches != null)
 						{ // the transaction has some watches to add
 
@@ -1868,6 +1948,8 @@ namespace FoundationDB.Storage
 
 							foreach (var w in handler.Watches)
 							{
+								if (w.Future.IsReady) continue; // already canceled
+
 								// set the version of the watch
 								w.ReadVersion = snapshot.Version;
 								w.CommitVersion = commitVersion;
@@ -1921,7 +2003,8 @@ namespace FoundationDB.Storage
 						if (updated != null)
 						{
 							// look for all active watches and check them against the new write conflict map
-							foreach (var kv in this.ActiveWatches)
+							bool checkAll = snapshot.Writes.HasWritesWithoutConflict;
+							foreach (var kv in GetWatchesToCheck(snapshot))
 							{
 								var ver = updated.Conflicts.GetValueOrDefault(new(kv.Key), 0);
 								Kenobi($"WWW checking watch key {kv.Key} for version {ver} (at rv {snapshot.Version} and cv {commitVersion})");
@@ -1929,7 +2012,7 @@ namespace FoundationDB.Storage
 								for (int i = 0; i < kv.Value.Count; i++)
 								{
 									var w = kv.Value[i];
-									if (ver > w.ReadVersion)
+									if (checkAll || ver > w.ReadVersion)
 									{
 										// we have to check if the value has changed!
 										var updatedValue = updated.Read(new(w.Key));
@@ -1981,6 +2064,10 @@ namespace FoundationDB.Storage
 					if (stamp != default)
 					{
 						handler.StampSignal?.TrySetResult(stamp);
+					}
+					else
+					{ // nothing was written
+						handler.StampSignal?.TrySetException(new FdbException(FdbError.NoCommitVersion, "Transaction is read-only and therefore does not have a commit version"));
 					}
 
 					// buggify: after arming and the commit-time scan, chaos may inject a spurious fire on one armed key (no-op unless Buggify.Chaos is set)
@@ -2091,10 +2178,9 @@ namespace FoundationDB.Storage
 
 			var directory = FdbDirectoryLayer.Create(SubspaceLocation.Root);
 			var root = new FdbDirectorySubspaceLocation(rootPath ?? FdbPath.Root);
-			bool hasPartition = root.Path.Count != 0;
 
 			IFdbDatabaseHandler handler = ownsStore ? this : new NonOwningHandler(this);
-			return FdbDatabase.Create(handler, directory, root, !hasPartition && readOnly, this.LifeTime.Token, this.Time);
+			return FdbDatabase.Create(handler, directory, root, readOnly, this.LifeTime.Token, this.Time);
 		}
 
 		/// <summary>Handler that shares a <see cref="FakeDbStore"/> without owning it: its <see cref="Dispose"/> is a no-op, so one database's disposal leaves the shared store alive for the other databases. Every other member forwards to the store, so the shared store still fails all databases when its own owner disposes it (which cancels the shared lifetime), matching a real cluster where one database handle's disposal never severs another's connection.</summary>
@@ -2139,6 +2225,12 @@ namespace FoundationDB.Storage
 
 		public void SetOption(FdbDatabaseOption option, ReadOnlySpan<byte> data)
 		{
+			if (option == FdbDatabaseOption.MaxWatches)
+			{
+				long count = data.Length == 8 ? BinaryPrimitives.ReadInt64LittleEndian(data) : -1;
+				if (count is < 0 or > 1_000_000) throw new FdbException(FdbError.InvalidOptionValue, "MaxWatches option value must be between 0 and 1,000,000");
+				this.MaximumWatches = (int) count;
+			}
 			this.Options[option] = Slice.FromBytes(data);
 		}
 
@@ -2191,6 +2283,31 @@ namespace FoundationDB.Storage
 				this.Context = context;
 				this.Scratch = new Arena(16 * 1024, 128 * 1024, BufferPool);
 				this.CreatedAt = store.Time.GetTimestamp();
+				ApplyDatabaseOptions(created: true);
+			}
+
+			/// <summary>Sets the options that the database gives to each of its transactions</summary>
+			/// <param name="created">The transaction is new or was reset by the caller. The timeout and the retry options stay after <see cref="OnErrorAsync"/>.</param>
+			private void ApplyDatabaseOptions(bool created)
+			{
+				if (this.Store.Options.Count == 0) return;
+
+				if (created)
+				{
+					Apply(FdbDatabaseOption.TransactionTimeout, FdbTransactionOption.Timeout);
+					Apply(FdbDatabaseOption.TransactionRetryLimit, FdbTransactionOption.RetryLimit);
+					Apply(FdbDatabaseOption.TransactionMaxRetryDelay, FdbTransactionOption.MaxRetryDelay);
+				}
+				Apply(FdbDatabaseOption.TransactionSizeLimit, FdbTransactionOption.SizeLimit);
+				Apply(FdbDatabaseOption.TransactionReportConflictingKeys, FdbTransactionOption.ReportConflictingKeys);
+				Apply(FdbDatabaseOption.TransactionAutomaticIdempotency, FdbTransactionOption.AutomaticIdempotency);
+				Apply(FdbDatabaseOption.SnapshotReadYourWritesEnable, FdbTransactionOption.SnapshotReadYourWritesEnable);
+				Apply(FdbDatabaseOption.SnapshotReadYourWritesDisable, FdbTransactionOption.SnapshotReadYourWritesDisable);
+
+				void Apply(FdbDatabaseOption source, FdbTransactionOption target)
+				{
+					if (this.Store.Options.TryGetValue(source, out var value)) SetOption(target, value.Span);
+				}
 			}
 
 			/// <summary>Timestamp of the creation, or of the last explicit reset: a timeout starts there, and not at the last retry</summary>
@@ -2340,7 +2457,27 @@ namespace FoundationDB.Storage
 			/// <summary>Maximum number of retries, or -1 without limit</summary>
 			private int OptionRetryLimit { get; set; } = -1;
 
-			private bool OptionSnapshotReadYourWritesDisable { get; set; }
+			/// <summary>Snapshot reads see the writes of the transaction while this is positive: the client counts the calls of the two options</summary>
+			private int OptionSnapshotReadYourWrites { get; set; } = 1;
+
+			/// <summary>Whether the next write does not add a write conflict range</summary>
+			private bool OptionNextWriteNoConflict { get; set; }
+
+			/// <summary>Maximum size of a transaction on a cluster</summary>
+			private const long MaximumTransactionSize = 10_000_000;
+
+			private long OptionSizeLimit { get; set; } = MaximumTransactionSize;
+
+			/// <summary>Whether the commit of a write fails (<see cref="FdbTransactionOption.ReadLockAware"/>)</summary>
+			private bool OptionReadOnly { get; set; }
+
+			/// <summary>First error of an operation that does not return a result. The next read or the commit reports it, like the native client.</summary>
+			private FdbError DeferredError { get; set; }
+
+			private void SetDeferredError(FdbError error)
+			{
+				if (this.DeferredError == FdbError.Success) this.DeferredError = error;
+			}
 
 			/// <summary>Idempotency id set for the current attempt via <see cref="FdbTransactionOption.IdempotencyId"/> or <see cref="FdbTransactionOption.AutomaticIdempotency"/>, or <see cref="Slice.Nil"/>. Non-persistent: cleared by <see cref="Reset"/>, matching the real cluster dropping the option on the on_error reset.</summary>
 			internal Slice IdempotencyId { get; private set; }
@@ -2403,7 +2540,40 @@ namespace FoundationDB.Storage
 					case FdbTransactionOption.SnapshotReadYourWritesDisable:
 					{
 						if (data.Length != 0) throw new FdbException(FdbError.InvalidOptionValue, "SnapshotReadYourWritesDisable option value must be empty");
-						this.OptionSnapshotReadYourWritesDisable = true;
+						this.OptionSnapshotReadYourWrites--;
+						break;
+					}
+					case FdbTransactionOption.SnapshotReadYourWritesEnable:
+					{
+						if (data.Length != 0) throw new FdbException(FdbError.InvalidOptionValue, "SnapshotReadYourWritesEnable option value must be empty");
+						this.OptionSnapshotReadYourWrites++;
+						break;
+					}
+					case FdbTransactionOption.NextWriteNoWriteConflictRange:
+					{
+						this.OptionNextWriteNoConflict = true;
+						break;
+					}
+					case FdbTransactionOption.SizeLimit:
+					{
+						if (data.Length != 8) throw new FdbException(FdbError.InvalidOptionValue, "SizeLimit option value must be exactly 8 bytes");
+						long v = BinaryPrimitives.ReadInt64LittleEndian(data);
+						if (v is < 32 or > MaximumTransactionSize)
+						{ // the client only reports it at the next operation
+							SetDeferredError(FdbError.InvalidOptionValue);
+							break;
+						}
+						this.OptionSizeLimit = v;
+						break;
+					}
+					case FdbTransactionOption.ReadLockAware:
+					{
+						this.OptionReadOnly = true;
+						break;
+					}
+					case FdbTransactionOption.LockAware:
+					{
+						this.OptionReadOnly = false;
 						break;
 					}
 				case FdbTransactionOption.ReportConflictingKeys:
@@ -2425,6 +2595,35 @@ namespace FoundationDB.Storage
 						if (this.IdempotencyId.IsNull) this.IdempotencyId = this.Store.NewIdempotencyId();
 						break;
 					}
+					case FdbTransactionOption.CausalWriteRisky:
+					case FdbTransactionOption.CausalReadRisky:
+					case FdbTransactionOption.CausalReadDisable:
+					case FdbTransactionOption.IncludePortInAddress:
+					case FdbTransactionOption.PrioritySystemImmediate:
+					case FdbTransactionOption.PriorityBatch:
+					case FdbTransactionOption.RawAccess:
+					case FdbTransactionOption.BypassStorageQuota:
+					case FdbTransactionOption.DebugRetryLogging:
+					case FdbTransactionOption.DebugTransactionIdentifier:
+					case FdbTransactionOption.LogTransaction:
+					case FdbTransactionOption.TransactionLoggingMaxFieldLength:
+					case FdbTransactionOption.ServerRequestTracing:
+					case FdbTransactionOption.ReadServerSizeCacheEnable:
+					case FdbTransactionOption.ReadServerSizeCacheDisable:
+					case FdbTransactionOption.ReadPriorityNormal:
+					case FdbTransactionOption.ReadPriorityLow:
+					case FdbTransactionOption.ReadPriorityHigh:
+					case FdbTransactionOption.UsedDuringCommitProtectionDisable:
+					case FdbTransactionOption.FirstInBatch:
+					case FdbTransactionOption.SpecialKeySpaceRelaxed:
+					case FdbTransactionOption.SpecialKeySpaceEnableWrites:
+					case FdbTransactionOption.Tag:
+					case FdbTransactionOption.AutoThrottleTag:
+					case FdbTransactionOption.SpanParent:
+					case FdbTransactionOption.ExpensiveClearCostEstimationEnable:
+					{ // priorities, tracing, quotas, locks and special keys do not exist here: the result is the same without them
+						break;
+					}
 					default:
 					{
 						throw new InvalidOperationException("TODO: unsupported transaction option " + option);
@@ -2438,6 +2637,10 @@ namespace FoundationDB.Storage
 			private void ThrowIfPoisoned()
 			{
 				ThrowIfTimedOut();
+				if (this.DeferredError != FdbError.Success)
+				{
+					throw CreateError(this.DeferredError);
+				}
 				if (this.OptionPoisoned)
 				{
 					throw new FdbException(FdbError.ClientInvalidOperation, "The transaction options were changed after the transaction already performed reads");
@@ -2510,7 +2713,11 @@ namespace FoundationDB.Storage
 			{
 				lock (this.Lock)
 				{
-					if (this.SnapshotTask != null) throw new InvalidOperationException("Version already set"); //BUGBUG: same as the real one!
+					if (this.SnapshotTask != null)
+					{
+						SetDeferredError(FdbError.ReadVersionAlreadySet);
+						return;
+					}
 					this.SnapshotTask = this.Store.StartSnapshotAtVersion(this, GetWriteSnapshot(), version, this.LifeTime.Token);
 				}
 			}
@@ -2533,7 +2740,7 @@ namespace FoundationDB.Storage
 
 			private bool GetEffectiveRyw(bool snapshot)
 			{
-				return this.OptionReadYourWrites && (!snapshot || !this.OptionSnapshotReadYourWritesDisable);
+				return this.OptionReadYourWrites && (!snapshot || this.OptionSnapshotReadYourWrites > 0);
 			}
 
 			public Task<Slice> GetAsync(ReadOnlySpan<byte> key, bool snapshot, CancellationToken ct)
@@ -3238,6 +3445,42 @@ namespace FoundationDB.Storage
 				}
 			}
 
+			/// <summary>Returns the snapshot for the next mutation, or <see langword="false"/> if the transaction cannot write in this range. The caller holds the lock.</summary>
+			private bool TryGetSnapshotForMutation(Key begin, [MaybeNullWhen(false)] out ReadYourWritesSnapshot snapshot, Key end = default)
+			{
+				snapshot = GetWriteSnapshot();
+				if (!this.OptionWriteSystemKeys && (IsSystemWritableKey(begin) || (end.Count > 1 && IsSystemWritableKey(end))))
+				{
+					SetDeferredError(FdbError.KeyOutsideLegalRange);
+					return false;
+				}
+				snapshot.Writes.SkipNextConflict = this.OptionNextWriteNoConflict;
+				this.OptionNextWriteNoConflict = false;
+				return true;
+			}
+
+			/// <summary>Computes the size of the transaction like the native client: the mutations and the conflict ranges, with the overhead of each</summary>
+			private static long ComputeTransactionSize(ReadYourWritesSnapshot snapshot)
+			{
+				long size = 0;
+				foreach (var entry in snapshot.Writes.GetView())
+				{
+					for (var m = entry.Value; m != null; m = m.Next)
+					{
+						size += 44 + entry.Begin.Count + (m.Op is Operation.Clear or Operation.ClearRange ? entry.End.Count : m.Parameter.Count);
+					}
+				}
+				foreach (var (begin, end) in snapshot.Writes.GetConflictRanges())
+				{
+					size += 24 + begin.Count + end.Count;
+				}
+				foreach (var range in snapshot.ReadConflicts)
+				{
+					size += 24 + range.Begin.Count + range.End.Count;
+				}
+				return size;
+			}
+
 			private void AccountWriteOperation(int payload)
 			{
 				Interlocked.Increment(ref m_keyWriteCount);
@@ -3250,8 +3493,7 @@ namespace FoundationDB.Storage
 				{
 					var k = this.Scratch.InternKeyRange(key);
 					var v = this.Scratch.InternValue(value);
-					var snapshot = GetWriteSnapshot();
-					snapshot.Set(k, v, this.OptionWriteSystemKeys);
+					if (TryGetSnapshotForMutation(k.Begin, out var snapshot)) snapshot.Set(k, v, this.OptionWriteSystemKeys);
 				}
 				AccountWriteOperation(key.Length + value.Length + 28);
 				AccountApproximateSize(69 + (3 * key.Length) + value.Length);
@@ -3273,8 +3515,7 @@ namespace FoundationDB.Storage
 				{
 					var k = this.Scratch.InternKeyRange(key);
 					var v = this.Scratch.InternValue(param);
-					var snapshot = GetWriteSnapshot();
-					snapshot.Atomic(k, v, mutation, this.OptionWriteSystemKeys);
+					if (TryGetSnapshotForMutation(k.Begin, out var snapshot)) snapshot.Atomic(k, v, mutation, this.OptionWriteSystemKeys);
 				}
 				AccountWriteOperation(key.Length + param.Length);
 				AccountApproximateSize(69 + (3 * key.Length) + param.Length); // same native accounting as a Set
@@ -3285,8 +3526,7 @@ namespace FoundationDB.Storage
 				lock (this.Lock)
 				{
 					var k = this.Scratch.InternKeyRange(key);
-					var snapshot = GetWriteSnapshot();
-					snapshot.Clear(k, this.OptionWriteSystemKeys);
+					if (TryGetSnapshotForMutation(k.Begin, out var snapshot)) snapshot.Clear(k, this.OptionWriteSystemKeys);
 				}
 				// The key is converted to range [key, key.'\0'), and there is an overhead of 28-byte per operation
 				AccountWriteOperation((key.Length * 2) + 28 + 1);
@@ -3297,10 +3537,17 @@ namespace FoundationDB.Storage
 			{
 				lock (this.Lock)
 				{
-					var beginCopy = this.Scratch.InternKey(beginKeyInclusive);
-					var endCopy = this.Scratch.InternKey(endKeyExclusive);
-					var snapshot = GetWriteSnapshot();
-					snapshot.ClearRange(beginCopy, endCopy, this.OptionWriteSystemKeys);
+					int order = beginKeyInclusive.SequenceCompareTo(endKeyExclusive);
+					if (order > 0)
+					{
+						SetDeferredError(FdbError.InvertedRange);
+					}
+					else if (order < 0)
+					{
+						var beginCopy = this.Scratch.InternKey(beginKeyInclusive);
+						var endCopy = this.Scratch.InternKey(endKeyExclusive);
+						if (TryGetSnapshotForMutation(beginCopy, out var snapshot, endCopy)) snapshot.ClearRange(beginCopy, endCopy, this.OptionWriteSystemKeys);
+					}
 				}
 				// There is an overhead of 28-byte per operation
 				AccountWriteOperation(beginKeyInclusive.Length + endKeyExclusive.Length + 28);
@@ -3309,6 +3556,11 @@ namespace FoundationDB.Storage
 
 			public void AddConflictRange(ReadOnlySpan<byte> beginKeyInclusive, ReadOnlySpan<byte> endKeyExclusive, FdbConflictRangeType type)
 			{
+				int order = beginKeyInclusive.SequenceCompareTo(endKeyExclusive);
+				if (order > 0) throw CreateError(FdbError.InvertedRange);
+				if (order == 0) return;
+
+				AccountApproximateSize(24 + beginKeyInclusive.Length + endKeyExclusive.Length);
 				lock (this.Lock)
 				{
 					var beginCopy = this.Scratch.InternKey(beginKeyInclusive);
@@ -3356,21 +3608,44 @@ namespace FoundationDB.Storage
 				// as well as read some state before deciding to watch the key...
 				lock (this.Lock)
 				{
-					var snap = GetSnapshotBlocking();
-					EnsureCurrent(snap);
-					var v = snap.Read(this.Scratch.InternKeyRange(key), GetEffectiveRyw(true), snapshotRead: true, this.OptionReadSystemKeys);
-					//note: this is a "shadow read", so we will not account for it.
-
-					var node = new WatchNode()
+					var error = !this.OptionReadYourWrites ? FdbError.WatchesDisabled
+						: !this.OptionReadSystemKeys && IsSystemReadableKey(key) ? FdbError.KeyOutsideLegalRange
+						: !this.Store.TryAddWatch() ? FdbError.TooManyWatches
+						: FdbError.Success;
+					if (error != FdbError.Success)
 					{
-						Key = key.Copy(),
-						Value = v.Slice.Copy(),
-						//Version: will be set when the transaction commits!
-						Future = FdbFuture.Create<Slice>(ct, TaskCreationOptions.RunContinuationsAsynchronously),
-					};
-					(this.Watches ??= [ ]).Add(node);
-					return new FdbWatch(node.Future, node.Key);
+						var failed = FdbFuture.Create<Slice>(ct, TaskCreationOptions.RunContinuationsAsynchronously);
+						failed.TrySetException(CreateError(error));
+						return new FdbWatch(failed, key.Copy());
+					}
+					try
+					{
+						return AddWatch(key, ct);
+					}
+					catch
+					{
+						this.Store.RemoveWatch();
+						throw;
+					}
 				}
+			}
+
+			private FdbWatch AddWatch(Slice key, CancellationToken ct)
+			{
+				var snap = GetSnapshotBlocking();
+				EnsureCurrent(snap);
+				var v = snap.Read(this.Scratch.InternKeyRange(key), GetEffectiveRyw(true), snapshotRead: true, this.OptionReadSystemKeys);
+				//note: this is a "shadow read", so we will not account for it.
+
+				var node = new WatchNode()
+				{
+					Key = key.Copy(),
+					Value = v.Slice.Copy(),
+					//Version: will be set when the transaction commits!
+					Future = new WatchFuture(this.Store, ct),
+				};
+				(this.Watches ??= [ ]).Add(node);
+				return new FdbWatch(node.Future, node.Key);
 			}
 
 			/// <summary>Creates an <see cref="FdbException"/> without the native message lookup: the code-only constructor resolves its text through <c>fdb_get_error</c>, and the emulator must work on machines where the <c>fdb_c</c> library is not installed.</summary>
@@ -3391,7 +3666,7 @@ namespace FoundationDB.Storage
 				if (pending is null) return;
 				foreach (var node in pending)
 				{
-					node.Future.TrySetException(cause);
+					node.Future.Fail(cause);
 				}
 			}
 
@@ -3419,7 +3694,20 @@ namespace FoundationDB.Storage
 					ThrowIfPoisoned();
 					lock (this.Lock)
 					{ // no other thread can change the writes during the commit
-						if (this.Current is { HasReadVersion: true, Writes.Count: > 0 } current) EnsureCurrent(current);
+						if (this.Current is { Writes.Count: > 0 } current)
+						{
+							if (this.SnapshotTask is { IsFaulted: true } failed && failed.Exception!.InnerException is FdbException { Code: not FdbError.FutureVersion } error)
+							{ // the version given to SetReadVersion is too old
+								throw CreateError(error.Code);
+							}
+							if (current.HasReadVersion) EnsureCurrent(current);
+							if (this.OptionReadOnly) throw CreateError(FdbError.TransactionReadOnly);
+							if (Volatile.Read(ref m_approximateSize) > this.OptionSizeLimit && ComputeTransactionSize(current) > this.OptionSizeLimit)
+							{
+								throw CreateError(FdbError.TransactionTooLarge);
+							}
+						}
+						if (this.Current is { Writes.AccessedUnreadable: true }) throw CreateError(FdbError.AccessedUnreadable);
 						this.CommittedVersion = this.Store.Commit(this, ct);
 					}
 				}
@@ -3450,6 +3738,7 @@ namespace FoundationDB.Storage
 
 			public async Task OnErrorAsync(FdbError code, CancellationToken ct)
 			{
+				if (code == FdbError.Success) throw CreateError(FdbError.ClientInvalidOperation);
 				ct.ThrowIfCancellationRequested();
 				ThrowIfTimedOut();
 				switch (code)
@@ -3500,18 +3789,19 @@ namespace FoundationDB.Storage
 			{
 				lock (this.Lock)
 				{
-					ResetAttempt();
+					ResetAttempt(applyOptions: false);
 					this.CreatedAt = this.Store.Time.GetTimestamp();
 					this.RetryCount = 0;
 					this.RetryBackoff = null;
 					this.OptionTimeout = 0;
 					this.OptionRetryLimit = -1;
 					this.OptionMaxRetryDelay = 0;
+					ApplyDatabaseOptions(created: true);
 				}
 			}
 
 			/// <summary>Prepares the next attempt: the timeout, the retry limit and the maximum retry delay stay, and every other option is lost, like on a real cluster</summary>
-			private void ResetAttempt()
+			private void ResetAttempt(bool applyOptions = true)
 			{
 				// resetting wipes the transaction state: watches created before the reset are cancelled
 				FailPendingWatches(FdbError.TransactionCancelled);
@@ -3532,9 +3822,14 @@ namespace FoundationDB.Storage
 					this.OptionReadSystemKeys = false;
 					this.OptionWriteSystemKeys = false;
 					this.OptionReadYourWrites = true;
-					this.OptionSnapshotReadYourWritesDisable = false;
+					this.OptionSnapshotReadYourWrites = 1;
+					this.OptionNextWriteNoConflict = false;
+					this.OptionSizeLimit = MaximumTransactionSize;
+					this.OptionReadOnly = false;
+					this.DeferredError = FdbError.Success;
 					this.OptionReportConflictingKeys = false;
 					this.OptionPoisoned = false;
+					if (applyOptions) ApplyDatabaseOptions(created: false);
 				}
 			}
 
@@ -3576,6 +3871,8 @@ namespace FoundationDB.Storage
 			// non-readonly: the cursor is a mutable struct whose position advances in place (copying it would fork the position for a value-state backend cursor)
 			private TCursor Inner;
 
+			private readonly FdbWriteMap Writes;
+
 			private readonly Arena Arena;
 
 			internal long Id;
@@ -3584,6 +3881,7 @@ namespace FoundationDB.Storage
 			{
 				this.OuterState = STATE_UNKNOWN;
 				this.InnerState = STATE_UNKNOWN;
+				this.Writes = outer;
 				this.Outer = outer.GetCursor();
 				this.Inner = inner.GetCursor();
 				this.Current = default;
@@ -3757,7 +4055,7 @@ namespace FoundationDB.Storage
 							var value = Value.Nil;
 							do
 							{
-								value = ReadYourWritesSnapshot.CoalesceAtomic(this.Arena, value, mutation);
+								value = this.Writes.Coalesce(this.Arena, value, mutation);
 								mutation = mutation.Next;
 							}
 							while (mutation != null);
@@ -3818,7 +4116,7 @@ namespace FoundationDB.Storage
 								var value = this.Inner.CopyValue();
 								for (var m = mutation; m != null; m = m.Next)
 								{
-									value = ReadYourWritesSnapshot.CoalesceAtomic(this.Arena, value, m);
+									value = this.Writes.Coalesce(this.Arena, value, m);
 								}
 								this.InnerState = STATE_UNKNOWN;
 								this.OuterState = STATE_UNKNOWN;
@@ -3867,7 +4165,7 @@ namespace FoundationDB.Storage
 								var value = Value.Nil;
 								do
 								{
-									value = ReadYourWritesSnapshot.CoalesceAtomic(this.Arena, value, mutation);
+									value = this.Writes.Coalesce(this.Arena, value, mutation);
 									mutation = mutation.Next;
 								}
 								while (mutation != null);
@@ -3901,13 +4199,52 @@ namespace FoundationDB.Storage
 			/// <summary>CommitVersion of the transaction that set the watch</summary>
 			public long? CommitVersion { get; internal set; }
 
-			public required FdbFuture<Slice> Future { get; init; }
+			internal WatchFuture Future { get; init; } = null!;
 
 			public void Trigger()
 			{
 				Kenobi($"*** trigger watch for '{this.Key:K}'");
-				this.Future.TrySetResult(this.Key);
+				this.Future.Complete(this.Key);
 			}
+
+		}
+
+		/// <summary>Future of a watch, counted by the store until it completes, fails or is canceled</summary>
+		internal sealed class WatchFuture : FdbFuture<Slice>
+		{
+
+			internal WatchFuture(FdbEmulatedDatabase store, CancellationToken ct) : base(TaskCreationOptions.RunContinuationsAsynchronously)
+			{
+				this.Store = store;
+				if (ct.CanBeCanceled)
+				{
+					RegisterForCancellation(ct);
+				}
+			}
+
+			private FdbEmulatedDatabase Store { get; }
+
+			internal void Complete(Slice key)
+			{
+				TrySetResult(key);
+				TryCleanup();
+			}
+
+			internal void Fail(Exception cause)
+			{
+				TrySetException(cause);
+				TryCleanup();
+			}
+
+			/// <inheritdoc />
+			/// <remarks>Called once, when the watch ends for any reason</remarks>
+			protected override void CloseHandles() => this.Store.RemoveWatch();
+
+			/// <inheritdoc />
+			protected override void CancelHandles() { }
+
+			/// <inheritdoc />
+			protected override void ReleaseMemory() { }
 
 		}
 

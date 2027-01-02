@@ -5747,6 +5747,378 @@ namespace FoundationDB.Client.Tests
 			}
 		}
 
+		[Test]
+		public async Task Test_Transaction_Size_Limit()
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+			var value = Slice.Zero(90_000);
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{ // 9 MB
+				var subspace = await db.Root.Resolve(tr);
+				for (int i = 0; i < 100; i++) tr.Set(subspace.Key("v", i), value);
+				await tr.CommitAsync();
+			}
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{ // 11 MB
+				var subspace = await db.Root.Resolve(tr);
+				for (int i = 0; i < 123; i++) tr.Set(subspace.Key("v", i), value);
+				await AssertThrowsFdbErrorAsync(() => tr.CommitAsync(), FdbError.TransactionTooLarge, "values");
+			}
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{ // 12 MB of read conflict ranges
+				var subspace = await db.Root.Resolve(tr);
+				var padding = new string('x', 5_000);
+				for (int i = 0; i < 1_200; i++) tr.AddReadConflictRange(subspace.Key("r", i, padding, 0).ToSlice(), subspace.Key("r", i, padding, 1).ToSlice());
+				tr.Set(subspace.Key("small"), Text("x"));
+				await AssertThrowsFdbErrorAsync(() => tr.CommitAsync(), FdbError.TransactionTooLarge, "read conflict ranges");
+			}
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				tr.Options.WithSizeLimit(1_000);
+				var subspace = await db.Root.Resolve(tr);
+				tr.Set(subspace.Key("small"), Slice.Zero(5_000));
+				await AssertThrowsFdbErrorAsync(() => tr.CommitAsync(), FdbError.TransactionTooLarge, "size limit option");
+			}
+
+			foreach (var limit in new[] { 31, 10_000_001 })
+			{
+				using var tr = db.BeginTransaction(this.Cancellation);
+				tr.Options.WithSizeLimit(limit);
+				await AssertThrowsFdbErrorAsync(() => tr.GetAsync(Slice.FromStringAscii("hello")), FdbError.InvalidOptionValue, $"read with a limit of {limit}");
+				await AssertThrowsFdbErrorAsync(() => tr.CommitAsync(), FdbError.InvalidOptionValue, $"commit with a limit of {limit}");
+			}
+		}
+
+		[Test]
+		public async Task Test_The_Options_Of_The_Database_Apply_To_Its_Transactions()
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+			db.Options.SetOption(FdbDatabaseOption.TransactionSizeLimit, 1_000);
+			db.Options.SetOption(FdbDatabaseOption.TransactionRetryLimit, 1);
+			db.Options.SetOption(FdbDatabaseOption.SnapshotReadYourWritesDisable);
+
+			using var tr = db.BeginTransaction(this.Cancellation);
+			for (int i = 0; i < 2; i++)
+			{
+				var subspace = await db.Root.Resolve(tr);
+				tr.Set(subspace.Key("small"), Slice.Zero(5_000));
+				Assert.That(await tr.Snapshot.GetAsync(subspace.Key("small")), Is.EqualTo(Slice.Nil), $"snapshot read {i}");
+				await AssertThrowsFdbErrorAsync(() => tr.CommitAsync(), FdbError.TransactionTooLarge, $"size limit {i}");
+				if (i == 0) await tr.OnErrorAsync(FdbError.NotCommitted);
+			}
+			await AssertThrowsFdbErrorAsync(() => tr.OnErrorAsync(FdbError.NotCommitted), FdbError.NotCommitted, "retry limit");
+
+			tr.Reset();
+			tr.Options.WithSizeLimit(10_000);
+			tr.Set((await db.Root.Resolve(tr)).Key("small"), Slice.Zero(5_000));
+			await tr.CommitAsync();
+		}
+
+		[Test]
+		public async Task Test_Options_Without_Effect_On_The_Result_Are_Supported()
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+
+			foreach (var option in new[]
+			{
+				FdbTransactionOption.PrioritySystemImmediate, FdbTransactionOption.PriorityBatch,
+				FdbTransactionOption.ReadPriorityLow, FdbTransactionOption.ReadPriorityNormal, FdbTransactionOption.ReadPriorityHigh,
+				FdbTransactionOption.CausalReadRisky, FdbTransactionOption.CausalWriteRisky, FdbTransactionOption.CausalReadDisable,
+				FdbTransactionOption.FirstInBatch, FdbTransactionOption.LockAware, FdbTransactionOption.RawAccess,
+				FdbTransactionOption.BypassStorageQuota, FdbTransactionOption.ServerRequestTracing, FdbTransactionOption.UsedDuringCommitProtectionDisable,
+				FdbTransactionOption.IncludePortInAddress, FdbTransactionOption.SpecialKeySpaceRelaxed, FdbTransactionOption.SpecialKeySpaceEnableWrites,
+				FdbTransactionOption.ReadServerSizeCacheEnable, FdbTransactionOption.ReadServerSizeCacheDisable,
+			})
+			{
+				using var tr = db.BeginTransaction(this.Cancellation);
+				try
+				{
+					tr.Options.SetOption(option);
+					var subspace = await db.Root.Resolve(tr);
+					tr.Set(subspace.Key("hello"), Text(option.ToString()));
+					await tr.CommitAsync();
+				}
+				catch (Exception e)
+				{
+					Assert.Fail($"{option}: {e}");
+				}
+			}
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				tr.Options.SetOption(FdbTransactionOption.ReadLockAware);
+				_ = await tr.GetAsync(Slice.FromStringAscii("hello"));
+				tr.Set((await db.Root.Resolve(tr)).Key("hello"), Text("x"));
+				await AssertThrowsFdbErrorAsync(() => tr.CommitAsync(), FdbError.TransactionReadOnly, "write with the ReadLockAware option");
+			}
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				tr.Options.SetOption(FdbTransactionOption.DebugTransactionIdentifier, "hello");
+				tr.Options.SetOption(FdbTransactionOption.LogTransaction);
+				tr.Options.SetOption(FdbTransactionOption.TransactionLoggingMaxFieldLength, 100);
+				tr.Options.SetOption(FdbTransactionOption.Tag, "tag");
+				tr.Options.SetOption(FdbTransactionOption.AutoThrottleTag, "tag2");
+				var subspace = await db.Root.Resolve(tr);
+				tr.Set(subspace.Key("hello"), Text("world"));
+				await tr.CommitAsync();
+			}
+		}
+
+		[Test]
+		public async Task Test_NextWriteNoWriteConflictRange()
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+
+			async Task<bool> Conflicts(Action<IFdbTransaction, IKeySubspace> write, bool readAfter = false)
+			{
+				using var reader = db.BeginTransaction(this.Cancellation);
+				var s1 = await db.Root.Resolve(reader);
+				_ = await reader.GetAsync(s1.Key("a"));
+				_ = await reader.GetAsync(s1.Key("b"));
+				reader.Set(s1.Key("other"), Text("x"));
+
+				using (var writer = db.BeginTransaction(this.Cancellation))
+				{
+					var s2 = await db.Root.Resolve(writer);
+					write(writer, s2);
+					if (readAfter) _ = await writer.GetAsync(s2.Key("a"));
+					await writer.CommitAsync();
+				}
+				try
+				{
+					await reader.CommitAsync();
+					return false;
+				}
+				catch (FdbException e) when (e.Code == FdbError.NotCommitted)
+				{
+					return true;
+				}
+			}
+
+			Assert.That(await Conflicts((tr, s) => tr.Set(s.Key("a"), Text("1"))), Is.True, "set");
+			Assert.That(await Conflicts((tr, s) => { tr.Options.WithNextWriteNoWriteConflictRange(); tr.Set(s.Key("a"), Text("2")); }), Is.False, "set with the option");
+			Assert.That(await Conflicts((tr, s) => { tr.Options.WithNextWriteNoWriteConflictRange(); tr.Set(s.Key("a"), Text("3")); tr.Set(s.Key("b"), Text("3")); }), Is.True, "the option applies to one write");
+			Assert.That(await Conflicts((tr, s) => { tr.Options.WithNextWriteNoWriteConflictRange(); tr.Clear(s.Key("a")); }), Is.False, "clear with the option");
+			Assert.That(await Conflicts((tr, s) => { tr.Options.WithNextWriteNoWriteConflictRange(); tr.ClearRange(s.Key("a").ToSlice(), s.Key("c").ToSlice()); }), Is.False, "clear range with the option");
+			Assert.That(await Conflicts((tr, s) => { tr.Options.WithNextWriteNoWriteConflictRange(); tr.AtomicIncrement64(s.Key("a")); }), Is.False, "atomic with the option");
+			Assert.That(await Conflicts((tr, s) => { tr.Options.WithNextWriteNoWriteConflictRange(); tr.AtomicIncrement64(s.Key("a")); }, readAfter: true), Is.False, "atomic with the option, then a read of the same key");
+			Assert.That(await Conflicts((tr, s) => { tr.Set(s.Key("a"), Text("4")); tr.Options.WithNextWriteNoWriteConflictRange(); tr.Set(s.Key("a"), Text("5")); }), Is.True, "a previous write of the same key");
+			Assert.That(await Conflicts((tr, s) => { tr.Options.WithNextWriteNoWriteConflictRange(); tr.Set(s.Key("a"), Text("6")); tr.Set(s.Key("a"), Text("7")); }), Is.True, "a later write of the same key");
+
+			Assert.That((await db.ReadAsync(async tr => await tr.GetAsync((await db.Root.Resolve(tr)).Key("a")), this.Cancellation)), Is.EqualTo(Text("7")));
+		}
+
+		[Test]
+		public async Task Test_Snapshot_Read_Your_Writes_Options_Are_Counted()
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+
+			async Task<bool> SeesOwnWrites(params FdbTransactionOption[] options)
+			{
+				using var tr = db.BeginTransaction(this.Cancellation);
+				var subspace = await db.Root.Resolve(tr);
+				foreach (var option in options) tr.Options.SetOption(option);
+				tr.Set(subspace.Key("hello"), Text("world"));
+				return (await tr.Snapshot.GetAsync(subspace.Key("hello"))).HasValue;
+			}
+
+			const FdbTransactionOption Enable = FdbTransactionOption.SnapshotReadYourWritesEnable, Disable = FdbTransactionOption.SnapshotReadYourWritesDisable;
+			Assert.That(await SeesOwnWrites(), Is.True, "default");
+			Assert.That(await SeesOwnWrites(Disable), Is.False, "D");
+			Assert.That(await SeesOwnWrites(Disable, Enable), Is.True, "DE");
+			Assert.That(await SeesOwnWrites(Disable, Disable, Enable), Is.False, "DDE");
+			Assert.That(await SeesOwnWrites(Enable, Disable), Is.True, "ED");
+		}
+
+		[Test]
+		public async Task Test_Inverted_Ranges()
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				var subspace = await db.Root.Resolve(tr);
+				var (a, z) = (subspace.Key("a").ToSlice(), subspace.Key("z").ToSlice());
+				tr.ClearRange(z, a);
+				await AssertThrowsFdbErrorAsync(() => tr.GetAsync(a), FdbError.InvertedRange, "read after the clear");
+				await AssertThrowsFdbErrorAsync(() => tr.CommitAsync(), FdbError.InvertedRange, "commit");
+				await tr.OnErrorAsync(FdbError.NotCommitted);
+				_ = await tr.GetAsync(a);
+			}
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				var subspace = await db.Root.Resolve(tr);
+				var (a, z) = (subspace.Key("a").ToSlice(), subspace.Key("z").ToSlice());
+				Assert.That(() => tr.AddConflictRange(z, a, FdbConflictRangeType.Read), Throws.InstanceOf<FdbException>().With.Property("Code").EqualTo(FdbError.InvertedRange), "read conflict");
+				Assert.That(() => tr.AddConflictRange(z, a, FdbConflictRangeType.Write), Throws.InstanceOf<FdbException>().With.Property("Code").EqualTo(FdbError.InvertedRange), "write conflict");
+				tr.Set(a, Text("ok"));
+				await tr.CommitAsync();
+			}
+		}
+
+		[Test]
+		public async Task Test_System_Keys_Without_The_Access_Option()
+		{
+			using var db = await OpenTestPartitionAsync();
+
+			foreach (var (name, write) in new (string, Action<IFdbTransaction>)[]
+			{
+				("set", tr => tr.Set(Slice.FromByteString("\xFF/fdblite/foo"), Text("x"))),
+				("clear", tr => tr.Clear(Slice.FromByteString("\xFF/fdblite/foo"))),
+				("clear range", tr => tr.ClearRange(Slice.FromByteString("\xFF/fdblite/a"), Slice.FromByteString("\xFF/fdblite/b"))),
+				("atomic", tr => tr.AtomicAdd(Slice.FromByteString("\xFF/fdblite/foo"), Slice.FromFixed64(1))),
+			})
+			{
+				using var tr = db.BeginTransaction(this.Cancellation);
+				write(tr);
+				await AssertThrowsFdbErrorAsync(() => tr.CommitAsync(), FdbError.KeyOutsideLegalRange, name);
+			}
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				var watch = tr.Watch(Slice.FromByteString("\xFF/fdblite/foo"), this.Cancellation);
+				await AssertThrowsFdbErrorAsync(() => watch.Task, FdbError.KeyOutsideLegalRange, "watch");
+				await tr.CommitAsync();
+			}
+		}
+
+		[Test]
+		public async Task Test_Versionstamp_Of_A_Read_Only_Commit()
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+			using var tr = db.BeginTransaction(this.Cancellation);
+			var subspace = await db.Root.Resolve(tr);
+			_ = await tr.GetAsync(subspace.Key("hello"));
+			var stamp = tr.GetVersionStampAsync();
+			await tr.CommitAsync();
+			await AssertThrowsFdbErrorAsync(() => stamp, FdbError.NoCommitVersion, "stamp");
+		}
+
+		[Test]
+		public async Task Test_Keys_With_A_Pending_Versionstamp_Are_Unreadable()
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+
+			for (int mode = 0; mode < 3; mode++)
+			{
+				using var tr = db.BeginTransaction(this.Cancellation);
+				var subspace = await db.Root.Resolve(tr);
+				var key = subspace.Key("hello").ToSlice();
+				var value = Slice.Zero(14); // the stamp goes at offset 0
+				tr.Atomic(key, value, FdbMutationType.VersionStampedValue);
+				switch (mode)
+				{
+					case 0: await AssertThrowsFdbErrorAsync(() => tr.GetAsync(key), FdbError.AccessedUnreadable, "get"); break;
+					case 1: await AssertThrowsFdbErrorAsync(() => tr.GetRange(subspace.Key("a").ToSlice(), subspace.Key("z").ToSlice()).ToListAsync(), FdbError.AccessedUnreadable, "range"); break;
+					case 2: await AssertThrowsFdbErrorAsync(() => tr.Snapshot.GetAsync(key), FdbError.AccessedUnreadable, "snapshot get"); break;
+				}
+				await AssertThrowsFdbErrorAsync(() => tr.CommitAsync(), FdbError.AccessedUnreadable, $"commit {mode}");
+			}
+		}
+
+		[Test]
+		public async Task Test_SetReadVersion_Errors()
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+			long version = await db.ReadAsync(tr => tr.GetReadVersionAsync(), this.Cancellation);
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				tr.SetReadVersion(version + 1_000_000_000_000L);
+				await AssertThrowsFdbErrorAsync(() => tr.GetAsync(Slice.FromStringAscii("hello")), FdbError.FutureVersion, "future");
+			}
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				tr.SetReadVersion(version + 1_000_000_000_000L);
+				tr.AddReadConflictRange(Slice.FromStringAscii("a"), Slice.FromStringAscii("b"));
+				tr.Set((await db.ReadAsync(async t => (await db.Root.Resolve(t)).Key("x").ToSlice(), this.Cancellation)), Text("x"));
+				await tr.CommitAsync(); // the cluster only checks that the version is not too old
+			}
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				_ = await tr.GetAsync(Slice.FromStringAscii("hello"));
+				tr.SetReadVersion(version);
+				await AssertThrowsFdbErrorAsync(() => tr.GetAsync(Slice.FromStringAscii("hello")), FdbError.ReadVersionAlreadySet, "after a read");
+			}
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				tr.SetReadVersion(version);
+				tr.SetReadVersion(version);
+				await AssertThrowsFdbErrorAsync(() => tr.GetAsync(Slice.FromStringAscii("hello")), FdbError.ReadVersionAlreadySet, "twice");
+				tr.AddWriteConflictRange(Slice.FromStringAscii("a"), Slice.FromStringAscii("b"));
+				await AssertThrowsFdbErrorAsync(() => tr.CommitAsync(), FdbError.ReadVersionAlreadySet, "commit after two versions");
+			}
+		}
+
+		[Test]
+		public async Task Test_OnError_With_Success()
+		{
+			using var db = await OpenTestPartitionAsync();
+			using var tr = db.BeginTransaction(this.Cancellation);
+			await AssertThrowsFdbErrorAsync(() => tr.OnErrorAsync(FdbError.Success), FdbError.ClientInvalidOperation, "on error");
+		}
+
+		[Test]
+		public async Task Test_The_Number_Of_Watches_Is_Limited()
+		{
+			RequireCleanWatches();
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+
+			async Task<List<FdbWatch>> Watch(int count, CancellationToken ct)
+			{
+				using var tr = db.BeginTransaction(this.Cancellation);
+				var subspace = await db.Root.Resolve(tr);
+				var res = new List<FdbWatch>();
+				for (int i = 0; i < count; i++) res.Add(tr.Watch(subspace.Key("w", i), ct));
+				await tr.CommitAsync();
+				return res;
+			}
+			static int Failed(List<FdbWatch> watches) => watches.Count(w => w.Task.Exception?.InnerException is FdbException { Code: FdbError.TooManyWatches });
+
+			using (var cts = CancellationTokenSource.CreateLinkedTokenSource(this.Cancellation))
+			{
+				var watches = await Watch(10_500, cts.Token);
+				await Task.Delay(200, this.Cancellation);
+				Assert.That(Failed(watches), Is.EqualTo(500));
+				cts.Cancel();
+				await Task.Delay(500, this.Cancellation);
+			}
+
+			using (var cts = CancellationTokenSource.CreateLinkedTokenSource(this.Cancellation))
+			{ // the canceled watches are not counted anymore
+				var watches = await Watch(2_000, cts.Token);
+				await Task.Delay(200, this.Cancellation);
+				Assert.That(Failed(watches), Is.Zero);
+				cts.Cancel();
+			}
+
+			using (var tr = db.BeginTransaction(this.Cancellation))
+			{
+				tr.Options.WithReadYourWritesDisable();
+				var watch = tr.Watch(Slice.FromStringAscii("hello"), this.Cancellation);
+				await AssertThrowsFdbErrorAsync(() => watch.Task, FdbError.WatchesDisabled, "without read-your-writes");
+			}
+		}
+
 		// Inlined from FoundationDB.Tests/TestHelpers.cs (not available outside that assembly).
 		private static async Task AssertThrowsFdbErrorAsync(Func<Task> asyncTest, FdbError expectedCode, string message)
 		{

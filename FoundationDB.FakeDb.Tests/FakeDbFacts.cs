@@ -711,13 +711,23 @@ namespace FoundationDB.Testing.Tests
 			using (var db = store.OpenDatabase(null, false))
 			{
 				// by default, access is denied
-				await It("Cannot write system keys by default", () => db.WriteAsync(tr =>
+				await It("Cannot write system keys by default", async () =>
 				{
-					Assert.That(() => tr.Set(FdbKey.ToSystemKey("/foo/bar"), Value("Hello!")), Throws.Exception);
-					Assert.That(() => tr.Clear(FdbKey.ToSystemKey("/foo")), Throws.Exception);
-					Assert.That(() => tr.ClearRange(FdbKey.ToSystemKey("/foo"), FdbKey.ToSystemKey("/fooz")), Throws.Exception);
-					Assert.That(() => tr.AtomicAdd32(FdbKey.ToSystemKey("/bar"), 123), Throws.Exception);
+					// like the native client, the commit reports the error
+					foreach (var write in new Action<IFdbTransaction>[]
+					{
+						tr => tr.Set(FdbKey.ToSystemKey("/foo/bar"), Value("Hello!")),
+						tr => tr.Clear(FdbKey.ToSystemKey("/foo")),
+						tr => tr.ClearRange(FdbKey.ToSystemKey("/foo"), FdbKey.ToSystemKey("/fooz")),
+						tr => tr.AtomicAdd32(FdbKey.ToSystemKey("/bar"), 123),
+					})
+					{
+						Assert.That(async () => await db.WriteAsync(write, this.Cancellation), Throws.InstanceOf<FdbException>().With.Property(nameof(FdbException.Code)).EqualTo(FdbError.KeyOutsideLegalRange));
+					}
+				});
 
+				await It("Can clear the end of the keys by default", () => db.WriteAsync(tr =>
+				{
 					//note: clearRange that ends exactly at FF is fine!
 					Assert.That(() => tr.ClearRange(Slice.FromStringAscii("zzz"), FdbKey.SystemPrefix), Throws.Nothing);
 

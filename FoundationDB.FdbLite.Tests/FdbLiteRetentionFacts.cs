@@ -126,18 +126,18 @@ namespace FoundationDB.Client.Tests
 
 			// the same store still reports a version it never published as too old, so retaining everything must not
 			// have turned the retention check into "always yes"
-			Assert.That(await TryReadAtVersionAsync(db, versions[^1] + 1_000_000), Is.EqualTo(FdbError.TransactionTooOld), "a version this store never published must still fail as too old");
+			Assert.That(await TryReadAtVersionAsync(db, versions[^1] + 1_000_000), Is.EqualTo(FdbError.FutureVersion), "a version that this store did not publish yet is in the future");
 		}
 
 		[Test]
-		public async Task Test_Reading_At_A_Version_That_Was_Never_Published_Fails_As_Too_Old()
+		public async Task Test_Reading_At_A_Version_That_Was_Never_Published_Fails_As_Future_Version()
 		{
 			using var store = new FakeDbStore();
 			using var db = store.OpenDatabase(FdbPath.Root, readOnly: false);
 
 			var versions = await CommitThreeAsync(db);
 
-			Assert.That(await TryReadAtVersionAsync(db, versions[^1] + 1_000_000), Is.EqualTo(FdbError.TransactionTooOld), "a version this store never published must fail as too old, not throw a lookup error");
+			Assert.That(await TryReadAtVersionAsync(db, versions[^1] + 1_000_000), Is.EqualTo(FdbError.FutureVersion), "a version that this store did not publish yet is in the future");
 		}
 
 	}
