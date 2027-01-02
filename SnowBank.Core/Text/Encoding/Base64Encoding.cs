@@ -376,10 +376,8 @@ namespace SnowBank.Text
 			if (source.Length == 0) return;
 
 			int size = GetCharsCount(source.Length, padded);
-#if !NET9_0_OR_GREATER
 			char padChar = !padded ? '\0' : urlSafe ? Base64UrlPadChar : Base64PadChar;
 			var charMap = urlSafe ? Base64UrlCharMap : Base64CharMap;
-#endif
 
 			//TODO: if StringWriter, extraire le StringBuilder, et faire une version qui écrit directement dedans !
 
@@ -396,14 +394,21 @@ namespace SnowBank.Text
 			while (remaining.Length > 0)
 			{
 				int sz = Math.Min(remaining.Length, BYTESIZE);
+				int n;
 #if NET9_0_OR_GREATER
-				Convert.TryToBase64Chars(remaining[..sz], chars, out int n);
-#else
-				int n = EncodeBufferUnsafe(chars, remaining[..sz], charMap, remaining.Length > BYTESIZE ? '\0' : padChar);
+				if (padded && !urlSafe)
+				{ // the encoder of the BCL only writes the regular alphabet with padding
+					Convert.TryToBase64Chars(remaining[..sz], chars, out n);
+				}
+				else
 #endif
+				{
+					n = EncodeBufferUnsafe(chars, remaining[..sz], charMap, remaining.Length > BYTESIZE ? '\0' : padChar);
+				}
 				Contract.Debug.Assert(n <= bufferSize);
-				if (n <= 0) break; //REVIEW: dans quel cas on peut avoir <= 0 ???
-				output.Write(chars);
+				if (n <= 0) break; //REVIEW: in which case can this be <= 0?
+				// the buffer is rounded up to 8 characters, only the first n were written
+				output.Write(chars[..n]);
 				remaining = remaining[sz..];
 			}
 			if (remaining.Length > 0)
@@ -427,12 +432,18 @@ namespace SnowBank.Text
 			int bufferSize = GetCharsCount(source.Length, padded);
 			var chars = output.GetSpan(bufferSize);
 
+			int n;
 #if NET9_0_OR_GREATER
-			Convert.TryToBase64Chars(source, chars, out int n);
-#else
-			var charMap = urlSafe ? Base64UrlCharMap : Base64CharMap;
-			int n = EncodeBufferUnsafe(chars, source, charMap, !padded ? '\0' : urlSafe ? Base64UrlPadChar : Base64PadChar);
+			if (padded && !urlSafe)
+			{ // the encoder of the BCL only writes the regular alphabet with padding
+				Convert.TryToBase64Chars(source, chars, out n);
+			}
+			else
 #endif
+			{
+				var charMap = urlSafe ? Base64UrlCharMap : Base64CharMap;
+				n = EncodeBufferUnsafe(chars, source, charMap, !padded ? '\0' : urlSafe ? Base64UrlPadChar : Base64PadChar);
+			}
 			Contract.Debug.Assert(n == bufferSize);
 			output.Advance(n);
 		}

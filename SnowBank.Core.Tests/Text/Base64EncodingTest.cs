@@ -27,6 +27,7 @@
 namespace SnowBank.Text.Tests
 {
 	using System.Buffers.Text;
+	using SnowBank.Buffers.Text;
 
 	[TestFixture]
 	[Category("Core-SDK")]
@@ -316,6 +317,95 @@ namespace SnowBank.Text.Tests
 				Log($"DOX: {sw.Elapsed} for {N:N0} with {gc:N0} GC0");
 			}
 		}
+
+		/// <summary>Returns the expected text, computed from the encoder of the BCL</summary>
+		private static string GetExpectedBase64(byte[] data, bool padded, bool urlSafe)
+		{
+			string expected = Convert.ToBase64String(data);
+			if (urlSafe) expected = expected.Replace('+', '-').Replace('/', '_').Replace('=', '*');
+			if (!padded) expected = expected.TrimEnd('=', '*');
+			return expected;
+		}
+
+		/// <summary>Sizes around the 3-byte groups, and around the 49,152 bytes that fill one chunk of 65,536 characters</summary>
+		private static IEnumerable<int> GetEncodeToSizes()
+		{
+			for (int i = 0; i <= 40; i++) yield return i;
+			yield return 49_151;
+			yield return 49_152;
+			yield return 49_153;
+			yield return 49_154;
+			yield return 2 * 49_152;
+			yield return 100_000;
+		}
+
+		[Test]
+		public void Test_EncodeTo_TextWriter_Writes_Only_The_Encoded_Text([Values] bool padded, [Values] bool urlSafe)
+		{
+			var rnd = CreateRandomizer();
+
+			foreach (int size in GetEncodeToSizes())
+			{
+				byte[] data = GetRandomData(rnd, size);
+				// 0xFB 0xFF encodes to '+' and '/' in the regular alphabet
+				if (size >= 2) { data[0] = 0xFB; data[1] = 0xFF; }
+
+				string expected = GetExpectedBase64(data, padded, urlSafe);
+
+				var sw = new StringWriter();
+				Base64Encoding.EncodeTo(sw, data.AsSpan(), padded, urlSafe);
+				Assert.That(sw.ToString(), Is.EqualTo(expected), $"Span of {size} bytes");
+
+				sw = new StringWriter();
+				Base64Encoding.EncodeTo(sw, data.AsSlice(), padded, urlSafe);
+				Assert.That(sw.ToString(), Is.EqualTo(expected), $"Slice of {size} bytes");
+			}
+		}
+
+		[Test]
+		public void Test_EncodeTo_TextWriter_Appends_After_Existing_Text()
+		{
+			var sw = new StringWriter();
+			sw.Write("<");
+			Base64Encoding.EncodeTo(sw, "A"u8);
+			sw.Write("|");
+			Base64Encoding.EncodeTo(sw, "Ab"u8, padded: false);
+			sw.Write("|");
+			Base64Encoding.EncodeTo(sw, "Abc"u8);
+			sw.Write(">");
+			Assert.That(sw.ToString(), Is.EqualTo("<QQ==|QWI|QWJj>"));
+		}
+
+#if !NETFRAMEWORK
+
+		[Test]
+		public void Test_EncodeTo_ValueStringWriter_Writes_Only_The_Encoded_Text([Values] bool padded, [Values] bool urlSafe)
+		{
+			var rnd = CreateRandomizer();
+
+			foreach (int size in GetEncodeToSizes())
+			{
+				byte[] data = GetRandomData(rnd, size);
+				if (size >= 2) { data[0] = 0xFB; data[1] = 0xFF; }
+
+				string expected = GetExpectedBase64(data, padded, urlSafe);
+
+				var writer = new ValueStringWriter(16);
+				try
+				{
+					writer.Write('<');
+					Base64Encoding.EncodeTo(ref writer, data, padded, urlSafe);
+					writer.Write('>');
+					Assert.That(writer.ToStringAndClear(), Is.EqualTo("<" + expected + ">"), $"Span of {size} bytes");
+				}
+				finally
+				{
+					writer.Dispose();
+				}
+			}
+		}
+
+#endif
 
 		[Test]
 		public void Test_Versus()
