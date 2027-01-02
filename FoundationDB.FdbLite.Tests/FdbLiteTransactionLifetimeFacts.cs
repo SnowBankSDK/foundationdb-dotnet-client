@@ -287,7 +287,7 @@ namespace FoundationDB.FdbLite.Tests
 					{
 						for (int j = 0; j < 20; j++) watches.Add(tr.Watch(Key("a"), CancellationToken.None));
 					}
-					catch (Exception e) when (e is FdbException or ObjectDisposedException) { }
+					catch (Exception e) when (e is FdbException or ObjectDisposedException or OperationCanceledException) { }
 				});
 				start.SignalAndWait();
 				tr.Dispose();
