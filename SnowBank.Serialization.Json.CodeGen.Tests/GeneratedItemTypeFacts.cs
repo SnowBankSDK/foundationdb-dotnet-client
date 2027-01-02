@@ -1196,6 +1196,41 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		}
 
 		[Test]
+		public void Test_Two_Registered_Types_With_The_Same_Name_Have_Their_Own_Converter()
+		{
+			var compilation = GeneratorProbeHarness.Compile("""
+				using SnowBank.Data;
+				using SnowBank.Data.Json;
+
+				namespace Probe.A { public class Item { public int X { get; set; } } }
+				namespace Probe.B { public class Item { public string? Y { get; set; } } }
+				namespace Probe
+				{
+					public class Root { public A.Item? First { get; set; } public B.Item? Second { get; set; } }
+
+					[CrystalJsonConverter(CrystalJsonSerializerDefaults.Web)]
+					[CrystalSerializable(typeof(A.Item))]
+					[CrystalSerializable(typeof(B.Item))]
+					[CrystalSerializable(typeof(Root))]
+					public static partial class Converters { }
+				}
+				""", GeneratorProbeHarness.ParseOptions);
+			var (output, diagnostics) = GeneratorProbeHarness.RunGenerator(compilation, GeneratorProbeHarness.ParseOptions);
+			Assert.That(diagnostics.Select(static d => d.Id), Is.Empty);
+			Assert.That(output.GetDiagnostics().Where(static d => d.Severity >= DiagnosticSeverity.Warning), Is.Empty);
+
+			// each holder of the container packs one type
+			var packed = output.GetTypeByMetadataName("Probe.Converters")!.GetTypeMembers()
+				.ToDictionary(
+					static holder => holder.Name,
+					static holder => holder.GetMembers("Pack").OfType<IMethodSymbol>().Select(static m => m.Parameters[0].Type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString()).FirstOrDefault()
+				);
+			Assert.That(packed, Does.ContainKey("Item").WithValue("Probe.A.Item"), "the first registration keeps the simple name");
+			Assert.That(packed, Does.ContainKey("Probe_B_Item").WithValue("Probe.B.Item"));
+			Assert.That(packed, Does.ContainKey("Root").WithValue("Probe.Root"));
+		}
+
+		[Test]
 		public void Test_Collections_Without_A_Setter_Compile_Without_Warnings()
 		{
 			var (ids, problems) = Generate("""

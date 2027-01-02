@@ -120,6 +120,10 @@ namespace SnowBank.Serialization.Json.CodeGen
 			/// <remarks>Only root registrations can appear here: a transitively-discovered type carries no attribute of its own, which is one of the two documented limits of the option.</remarks>
 			private HashSet<INamedTypeSymbol> ContextIgnoreCustomSerialization { get; } = new(SymbolEqualityComparer.Default);
 
+			/// <summary>Scope names of the registered types whose simple name is already the scope of an earlier registration</summary>
+			/// <example><c>Probe.A.Item</c> then <c>Probe.B.Item</c>: the second type is generated in the scope <c>Probe_B_Item</c></example>
+			private Dictionary<INamedTypeSymbol, string> ContextQualifiedScopeNames { get; } = new(SymbolEqualityComparer.Default);
+
 			/// <summary>The container would emit a <c>ReadOnly</c>/<c>Writable</c> proxy surface, so a type that loses it has something to be told about</summary>
 			/// <remarks>Mirrors the emitter's own <c>WritesProxies</c>. It is false on the lite path and below C# 11, where the surface never existed, and a warning about suppressing something that was never going to be emitted is noise.</remarks>
 			private bool ContextWritesProxies { get; set; }
@@ -974,6 +978,18 @@ namespace SnowBank.Serialization.Json.CodeGen
 					if (!typesByName.ContainsKey(name)) typesByName.Add(name, type);
 				}
 
+				// two registered types can have the same simple name in two namespaces: the first one keeps the simple name, in registration order
+				this.ContextQualifiedScopeNames.Clear();
+				var scopeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+				foreach (var type in work)
+				{
+					if (scopeNames.Add(GetSerializerScopeName(type))) continue;
+					string uniqueName = GetQualifiedScopeName(type);
+					while (typesByName.ContainsKey(uniqueName) || !scopeNames.Add(uniqueName)) uniqueName += "_";
+					typesByName.Add(uniqueName, type);
+					this.ContextQualifiedScopeNames.Add(type, uniqueName);
+				}
+
 				while (work.Count > 0 || deferredTypes.Count > 0)
 				{
 					if (work.Count == 0)
@@ -984,7 +1000,10 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 					var parsed = ParseType(work.Dequeue(), propertyNamingPolicy, xmlProfile);
 					this.Diagnostics.AddRange(parsed.Diagnostics);
-					if (parsed.Metadata is not null) includedTypes.Add(parsed.Metadata);
+					if (parsed.Metadata is not null)
+					{
+						includedTypes.Add(this.ContextQualifiedScopeNames.TryGetValue(parsed.Type, out var qualifiedName) ? parsed.Metadata with { ScopeName = qualifiedName } : parsed.Metadata);
+					}
 					optionalItems.AddRange(parsed.References.OptionalItems);
 					foreach (var (type, isDeferred) in parsed.References.Types)
 					{
@@ -999,7 +1018,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 					}
 				}
 
-				var scopeNames = new HashSet<string>(mappedTypes.Select(GetSerializerScopeName), StringComparer.OrdinalIgnoreCase);
+				scopeNames.UnionWith(mappedTypes.Select(GetSerializerScopeName));
 
 				// types that were already included below, with all the types that must be generated with them
 				var visitedTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
@@ -1847,7 +1866,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				if (writerType is null || valueType is null || settingsType is null || resolverType is null) return default;
 
 				INamedTypeSymbol? scope = null;
-				foreach (var nested in container.GetTypeMembers(GetSerializerScopeName(type)))
+				foreach (var nested in container.GetTypeMembers(this.ContextQualifiedScopeNames.TryGetValue(type, out var qualifiedName) ? qualifiedName : GetSerializerScopeName(type)))
 				{
 					if (nested.Arity == 0)
 					{
