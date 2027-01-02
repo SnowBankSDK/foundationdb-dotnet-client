@@ -849,11 +849,6 @@ namespace FoundationDB.Client
 				// initialize the new folder
 				SetLayer(trans, partition, prefix, layer);
 
-				if (layer == FdbDirectoryPartition.LayerId)
-				{
-					InitializePartition(trans, existingNode.Partition);
-				}
-
 				// note: creating a NEW folder has no impact on any cached node, since they only cache existing nodes.
 				// => there is no need to touch the partition stamp key.
 
