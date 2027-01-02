@@ -252,9 +252,15 @@ namespace SnowBank.Data.Json
 					}
 				}
 
-				return !negative
-					? JsonNumber.ParseUnsigned(num, literal, original)
-					: JsonNumber.ParseSigned(-((long) num), literal, original); // with 16 digits max, there is no risk of overflow when going negative
+				if (!negative)
+				{
+					return JsonNumber.ParseUnsigned(num, literal, original);
+				}
+				if (num <= 9223372036854775808UL)
+				{ // fits in a signed 64-bit integer (the unchecked cast of 2^63 is long.MinValue, and its negation too)
+					return JsonNumber.ParseSigned(unchecked(-((long) num)), literal, original);
+				}
+				// a negative integer below long.MinValue is parsed from the literal
 			}
 
 			// the number is a decimal number, or has en exponent, we need to parse the string
@@ -1359,14 +1365,15 @@ namespace SnowBank.Data.Json
 
 			if (computed && !overflow)
 			{
-				if (negative)
-				{ // with max 16 digits, there is no risk of overflow due to the negative sign
-					return JsonNumber.ParseSigned(-((long) num), null, default);
-				}
-				else
+				if (!negative)
 				{
 					return JsonNumber.ParseUnsigned(num, null, default);
 				}
+				if (num <= 9223372036854775808UL)
+				{ // fits in a signed 64-bit integer (the unchecked cast of 2^63 is long.MinValue, and its negation too)
+					return JsonNumber.ParseSigned(unchecked(-((long) num)), null, default);
+				}
+				// a negative integer below long.MinValue is parsed from the literal
 			}
 
 			// this is either a floating pointer number, or a large integer that does not fit in the cache

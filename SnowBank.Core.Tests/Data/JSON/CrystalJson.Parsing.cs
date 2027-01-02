@@ -765,6 +765,38 @@ namespace SnowBank.Data.Json.Tests
 			Verify("123:\"Hello\":true:null:3.1415\r\n", [ 123, "Hello", true, null!, 3.1415d ], ':');
 			Verify("123 \"Hello\" true null 3.1415\r\n", [ 123, "Hello", true, null!, 3.1415d ], '\0');
 		}
+
+		[Test]
+		public void Test_Parse_Negative_Integers_Below_Int64()
+		{
+			string[] literals =
+			[
+				"-9223372036854775806", "-9223372036854775807", "-9223372036854775808",
+				"-9223372036854775809", "-9223372036854775810", "-9999999999999999999",
+				"-10000000000000000000", "-18446744073709551615", "-18446744073709551616",
+				"-123456789012345678901234", "-9223372036854775808123",
+			];
+
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var literal in literals)
+				{
+					var expected = decimal.Parse(literal, CultureInfo.InvariantCulture);
+
+					// as a document, from text and from UTF-8 bytes
+					Assert.That(CrystalJson.Parse(literal).ToDecimal(), Is.EqualTo(expected), $"text: {literal}");
+					Assert.That(CrystalJson.Parse(Slice.FromStringUtf8(literal)).ToDecimal(), Is.EqualTo(expected), $"bytes: {literal}");
+					Assert.That(CrystalJson.Parse($"[ {literal} ]")[0].ToDecimal(), Is.EqualTo(expected), $"in an array: {literal}");
+					// as a number literal
+					Assert.That(CrystalJsonParser.ParseJsonNumber(literal)!.ToDecimal(), Is.EqualTo(expected), $"literal: {literal}");
+					Assert.That(CrystalJson.Parse(literal).ToJsonText(), Is.EqualTo(literal));
+				}
+
+				Assert.That(CrystalJson.Parse("-9223372036854775808").ToInt64(), Is.EqualTo(long.MinValue));
+				Assert.That(((JsonNumber) CrystalJson.Parse("-9223372036854775809")).IsNegative, Is.True);
+				Assert.That(() => CrystalJson.Parse("-9223372036854775809").ToInt64(), Throws.InstanceOf<OverflowException>());
+			}
+		}
 	}
 
 }
