@@ -2365,7 +2365,18 @@ namespace SnowBank.Data.Tuples.Binary
 			if (neg)
 			{ // the value is encoded as the one's complement of the absolute value
 				value = (-(~value));
-				if (bytes < 8) value |= (-1L << (bytes << 3));
+				if (bytes < 8)
+				{
+					value |= (-1L << (bytes << 3));
+				}
+				else if (value > 0)
+				{ // 8 bytes can hold a value below -2^63
+					throw FailIntegerOutsideInt64();
+				}
+			}
+			else if (value < 0)
+			{ // 8 bytes can hold a value above 2^63 - 1
+				throw FailIntegerOutsideInt64();
 			}
 
 			return value;
@@ -2400,7 +2411,15 @@ namespace SnowBank.Data.Tuples.Binary
 			if (neg)
 			{ // the value is encoded as the one's complement of the absolute value
 				value = (-(~(unchecked((long) v))));
-				if (bytes < 8) value |= (-1L << (bytes << 3));
+				if (bytes < 8)
+				{
+					value |= (-1L << (bytes << 3));
+				}
+				else if (value > 0)
+				{ // 8 bytes can hold a value below -2^63
+					value = 0;
+					return false;
+				}
 			}
 			else
 			{
@@ -2437,10 +2456,52 @@ namespace SnowBank.Data.Tuples.Binary
 			if (neg)
 			{ // the value is encoded as the one's complement of the absolute value
 				value = (-(~value));
-				if (bytes < 8) value |= (-1L << (bytes << 3));
+				if (bytes < 8)
+				{
+					value |= (-1L << (bytes << 3));
+				}
+				else if (value > 0)
+				{ // 8 bytes can hold a value below -2^63
+					throw FailIntegerOutsideInt64();
+				}
+			}
+			else if (value < 0)
+			{ // 8 bytes can hold a value above 2^63 - 1
+				throw FailIntegerOutsideInt64();
 			}
 
 			return value;
+		}
+
+		[Pure, MethodImpl(MethodImplOptions.NoInlining)]
+		private static OverflowException FailIntegerOutsideInt64()
+		{
+			return new OverflowException("The tuple integer is outside the range of a signed 64-bit integer.");
+		}
+
+		/// <summary>Parse a tuple segment containing an integer of 1 to 8 bytes, as a sign and an absolute value</summary>
+		/// <param name="type">Type code of the segment, between <see cref="TupleTypes.IntNeg8"/> and <see cref="TupleTypes.IntPos8"/></param>
+		/// <param name="slice">Segment, including the type code</param>
+		/// <param name="negative">Receives <see langword="true"/> when the value is below zero</param>
+		/// <returns>Absolute value of the integer</returns>
+		/// <remarks>The 8-byte forms hold values from -(2^64 - 1) to 2^64 - 1, which is wider than <see cref="long"/>.</remarks>
+		public static ulong ParseIntegerMagnitude(int type, ReadOnlySpan<byte> slice, out bool negative)
+		{
+			int bytes = type - TupleTypes.IntZero;
+			negative = bytes < 0;
+			if (bytes == 0) return 0UL;
+			if (negative) bytes = -bytes;
+			if (bytes > 8)
+			{
+				throw new FormatException("Invalid size for tuple integer");
+			}
+
+			ulong raw = slice.Slice(1, bytes).ToUInt64BE();
+			if (!negative) return raw;
+
+			// a negative value is stored as (2^(8 * bytes) - 1) + value
+			ulong mask = bytes < 8 ? (1UL << (bytes << 3)) - 1 : ulong.MaxValue;
+			return mask - raw;
 		}
 
 		/// <summary>Parse a tuple segment containing an unsigned 64-bit integer</summary>
@@ -2787,7 +2848,7 @@ namespace SnowBank.Data.Tuples.Binary
 		/// <summary>Parse a tuple segment containing a negative big integer</summary>
 		public static bool TryParseNegativeBigInteger(ReadOnlySpan<byte> slice, out BigInteger value)
 		{
-			Contract.Debug.Requires(slice.Length > 2 && slice[0] == TupleTypes.NegativeBigInteger);
+			Contract.Debug.Requires(slice.Length >= 2 && slice[0] == TupleTypes.NegativeBigInteger);
 
 			if (slice.Length < 3)
 			{
@@ -2803,21 +2864,37 @@ namespace SnowBank.Data.Tuples.Binary
 				return false;
 			}
 
+			value = DecodeNegativeBigInteger(slice[2..]);
+			return true;
+		}
+
+		/// <summary>Decodes the payload of a negative big integer, which holds (256^length - 1) + value</summary>
+		/// <remarks>Also reads the payload with one more leading <c>FF</c> byte, which the <see cref="BigInteger"/> writer produces when the first byte of the minimal form is below <c>80</c>.</remarks>
+		private static BigInteger DecodeNegativeBigInteger(ReadOnlySpan<byte> payload)
+		{
+			if ((payload[0] & 0x80) != 0)
+			{ // (payload - 256^length) is the payload read as a two's complement number
 #if NET5_0_OR_GREATER
-			value = new BigInteger(slice[2..], isUnsigned: false, isBigEndian: true);
+				return new BigInteger(payload, isUnsigned: false, isBigEndian: true) + 1;
+#else
+				// BigInteger span ctor not available
+				return FromBigEndian(payload, isUnsigned: false) + 1;
+#endif
+			}
+
+#if NET5_0_OR_GREATER
+			var unsigned = new BigInteger(payload, isUnsigned: true, isBigEndian: true);
 #else
 			// BigInteger span ctor not available
-			value = FromBigEndian(slice[2..], isUnsigned: false);
+			var unsigned = FromBigEndian(payload, isUnsigned: true);
 #endif
-			value++;
-
-			return true;
+			return unsigned + 1 - (BigInteger.One << (payload.Length << 3));
 		}
 
 		/// <summary>Parse a tuple segment containing a negative big integer</summary>
 		public static BigInteger ParseNegativeBigInteger(ReadOnlySpan<byte> slice)
 		{
-			Contract.Debug.Requires(slice.Length > 2 && slice[0] == TupleTypes.NegativeBigInteger);
+			Contract.Debug.Requires(slice.Length >= 2 && slice[0] == TupleTypes.NegativeBigInteger);
 
 			if (slice.Length < 3)
 			{
@@ -2831,14 +2908,7 @@ namespace SnowBank.Data.Tuples.Binary
 				throw new FormatException("Slice length does not match the embedded length for a Big Integer");
 			}
 
-#if NET5_0_OR_GREATER
-			var value = new BigInteger(slice[2..], isUnsigned: false, isBigEndian: true);
-#else
-			// BigInteger span ctor not available
-			var value = FromBigEndian(slice[2..], isUnsigned: false);
-#endif
-
-			return value + 1;
+			return DecodeNegativeBigInteger(slice[2..]);
 		}
 
 		/// <summary>Parse a tuple segment containing a positive big integer</summary>
@@ -3087,7 +3157,7 @@ namespace SnowBank.Data.Tuples.Binary
 		{
 			Contract.Debug.Requires(slice.Length > 0 && slice[0] == TupleTypes.NegativeBigInteger);
 
-			if (slice.Length is < 2 or > 18)
+			if (slice.Length < 2)
 			{
 				throw new FormatException("Slice has invalid size for a negative Big Integer containing a Int128");
 			}
@@ -3104,24 +3174,38 @@ namespace SnowBank.Data.Tuples.Binary
 				throw new FormatException("Slice length does not match the embedded length for a negative Big Integer");
 			}
 
+			// the payload holds (256^length - 1) + value, so a leading FF byte does not change the value
+			var payload = slice[2..];
+			while (payload.Length > 16 && payload[0] == 0xFF)
+			{
+				payload = payload[1..];
+			}
+			if (payload.Length > 16)
+			{
+				throw new FormatException("Slice has invalid size for a negative Big Integer containing a Int128");
+			}
+
 			Int128 value;
-			if (len >= 16)
+			if (payload.Length == 16)
 			{
-				value = BinaryPrimitives.ReadInt128BigEndian(slice[2..]);
+				value = BinaryPrimitives.ReadInt128BigEndian(payload);
+				// inverse the one's complement (0xFE -> -1)
+				value = unchecked(value + 1);
+				if (value > 0)
+				{ // 16 bytes can hold a value below -2^127
+					throw new OverflowException("The tuple integer is outside the range of a signed 128-bit integer.");
+				}
+				return value;
 			}
-			else
-			{
-				// we need to copy it to add back the leading zeroes
-				Span<byte> tmp = stackalloc byte[16];
-				tmp.Fill(0xFF);
-				slice[2..].CopyTo(tmp[(16 - len)..]);
-				value = BinaryPrimitives.ReadInt128BigEndian(tmp);
-			}
+
+			// we need to copy it to add back the leading bytes
+			Span<byte> tmp = stackalloc byte[16];
+			tmp.Fill(0xFF);
+			payload.CopyTo(tmp[(16 - payload.Length)..]);
+			value = BinaryPrimitives.ReadInt128BigEndian(tmp);
 
 			// inverse the one's complement (0xFE -> -1)
-			value += 1;
-
-			return value;
+			return value + 1;
 		}
 
  #endif

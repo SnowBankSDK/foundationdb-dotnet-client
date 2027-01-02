@@ -1716,8 +1716,14 @@ namespace SnowBank.Data.Tuples.Binary
 				Span<Range> slices = stackalloc Range[1];
 				if (TuplePackers.TryUnpackFirst(packedKey, slices, expectedSize, out _))
 				{
-					item1 = TuplePacker<T1>.Deserialize(packedKey[slices[0]]);
-					return true;
+					try
+					{
+						item1 = TuplePacker<T1>.Deserialize(packedKey[slices[0]]);
+						return true;
+					}
+					catch (Exception e) when (IsDecodingError(e))
+					{ // an item cannot be read as the requested type
+					}
 				}
 			}
 
@@ -1747,9 +1753,15 @@ namespace SnowBank.Data.Tuples.Binary
 				Span<Range> slices = stackalloc Range[2];
 				if (TuplePackers.TryUnpackFirst(packedKey, slices, expectedSize, out _))
 				{
-					item1 = TuplePacker<T1>.Deserialize(packedKey[slices[0]]);
-					item2 = TuplePacker<T2>.Deserialize(packedKey[slices[1]]);
-					return true;
+					try
+					{
+						item1 = TuplePacker<T1>.Deserialize(packedKey[slices[0]]);
+						item2 = TuplePacker<T2>.Deserialize(packedKey[slices[1]]);
+						return true;
+					}
+					catch (Exception e) when (IsDecodingError(e))
+					{ // an item cannot be read as the requested type
+					}
 				}
 			}
 
@@ -1783,10 +1795,16 @@ namespace SnowBank.Data.Tuples.Binary
 				Span<Range> slices = stackalloc Range[3];
 				if (TuplePackers.TryUnpackFirst(packedKey, slices, expectedSize, out _))
 				{
-					item1 = TuplePacker<T1>.Deserialize(packedKey[slices[0]]);
-					item2 = TuplePacker<T2>.Deserialize(packedKey[slices[1]]);
-					item3 = TuplePacker<T3>.Deserialize(packedKey[slices[2]]);
-					return true;
+					try
+					{
+						item1 = TuplePacker<T1>.Deserialize(packedKey[slices[0]]);
+						item2 = TuplePacker<T2>.Deserialize(packedKey[slices[1]]);
+						item3 = TuplePacker<T3>.Deserialize(packedKey[slices[2]]);
+						return true;
+					}
+					catch (Exception e) when (IsDecodingError(e))
+					{ // an item cannot be read as the requested type
+					}
 				}
 			}
 
@@ -1823,11 +1841,17 @@ namespace SnowBank.Data.Tuples.Binary
 				Span<Range> slices = stackalloc Range[4];
 				if (TuplePackers.TryUnpackFirst(packedKey, slices, expectedSize, out _))
 				{
-					item1 = TuplePacker<T1>.Deserialize(packedKey[slices[0]]);
-					item2 = TuplePacker<T2>.Deserialize(packedKey[slices[1]]);
-					item3 = TuplePacker<T3>.Deserialize(packedKey[slices[2]]);
-					item4 = TuplePacker<T4>.Deserialize(packedKey[slices[3]]);
-					return true;
+					try
+					{
+						item1 = TuplePacker<T1>.Deserialize(packedKey[slices[0]]);
+						item2 = TuplePacker<T2>.Deserialize(packedKey[slices[1]]);
+						item3 = TuplePacker<T3>.Deserialize(packedKey[slices[2]]);
+						item4 = TuplePacker<T4>.Deserialize(packedKey[slices[3]]);
+						return true;
+					}
+					catch (Exception e) when (IsDecodingError(e))
+					{ // an item cannot be read as the requested type
+					}
 				}
 			}
 
@@ -1861,8 +1885,14 @@ namespace SnowBank.Data.Tuples.Binary
 				Span<Range> slices = stackalloc Range[1];
 				if (TuplePackers.TryUnpackLast(packedKey, slices, expectedSize, out _))
 				{
-					item1 = TuplePacker<T1>.Deserialize(packedKey[slices[0]]);
-					return true;
+					try
+					{
+						item1 = TuplePacker<T1>.Deserialize(packedKey[slices[0]]);
+						return true;
+					}
+					catch (Exception e) when (IsDecodingError(e))
+					{ // an item cannot be read as the requested type
+					}
 				}
 			}
 
@@ -1892,9 +1922,15 @@ namespace SnowBank.Data.Tuples.Binary
 				Span<Range> slices = stackalloc Range[2];
 				if (TuplePackers.TryUnpackLast(packedKey, slices, expectedSize, out _))
 				{
-					item1 = TuplePacker<T1>.Deserialize(packedKey[slices[0]]);
-					item2 = TuplePacker<T2>.Deserialize(packedKey[slices[1]]);
-					return true;
+					try
+					{
+						item1 = TuplePacker<T1>.Deserialize(packedKey[slices[0]]);
+						item2 = TuplePacker<T2>.Deserialize(packedKey[slices[1]]);
+						return true;
+					}
+					catch (Exception e) when (IsDecodingError(e))
+					{ // an item cannot be read as the requested type
+					}
 				}
 			}
 
@@ -1927,10 +1963,16 @@ namespace SnowBank.Data.Tuples.Binary
 				Span<Range> slices = stackalloc Range[3];
 				if (TuplePackers.TryUnpackLast(packedKey, slices, expectedSize, out _))
 				{
-					item1 = TuplePacker<T1>.Deserialize(packedKey[slices[0]]);
-					item2 = TuplePacker<T2>.Deserialize(packedKey[slices[1]]);
-					item3 = TuplePacker<T3>.Deserialize(packedKey[slices[2]]);
-					return true;
+					try
+					{
+						item1 = TuplePacker<T1>.Deserialize(packedKey[slices[0]]);
+						item2 = TuplePacker<T2>.Deserialize(packedKey[slices[1]]);
+						item3 = TuplePacker<T3>.Deserialize(packedKey[slices[2]]);
+						return true;
+					}
+					catch (Exception e) when (IsDecodingError(e))
+					{ // an item cannot be read as the requested type
+					}
 				}
 			}
 
@@ -1967,11 +2009,17 @@ namespace SnowBank.Data.Tuples.Binary
 				Span<Range> slices = stackalloc Range[4];
 				if (TuplePackers.TryUnpackLast(packedKey, slices, expectedSize, out _))
 				{
-					item1 = TuplePacker<T1>.Deserialize(packedKey[slices[0]]);
-					item2 = TuplePacker<T2>.Deserialize(packedKey[slices[1]]);
-					item3 = TuplePacker<T3>.Deserialize(packedKey[slices[2]]);
-					item4 = TuplePacker<T4>.Deserialize(packedKey[slices[3]]);
-					return true;
+					try
+					{
+						item1 = TuplePacker<T1>.Deserialize(packedKey[slices[0]]);
+						item2 = TuplePacker<T2>.Deserialize(packedKey[slices[1]]);
+						item3 = TuplePacker<T3>.Deserialize(packedKey[slices[2]]);
+						item4 = TuplePacker<T4>.Deserialize(packedKey[slices[3]]);
+						return true;
+					}
+					catch (Exception e) when (IsDecodingError(e))
+					{ // an item cannot be read as the requested type
+					}
 				}
 			}
 
@@ -2049,9 +2097,25 @@ namespace SnowBank.Data.Tuples.Binary
 			TKey
 		>(ref TupleReader reader, out TKey? key, out Exception? error)
 		{
-			return TryDecodeNext(ref reader, out key, out error)
-			    && !reader.HasMore;
+			try
+			{
+				if (TryDecodeNext(ref reader, out key, out error) && !reader.HasMore)
+				{
+					return true;
+				}
+			}
+			catch (Exception e) when (IsDecodingError(e))
+			{ // the item cannot be read as the requested type
+				error = e;
+			}
+
+			key = default;
+			return false;
 		}
+
+		/// <summary>Tests if an exception reports bytes that cannot be read as the requested type</summary>
+		/// <remarks>These exceptions are caught in the methods that return <see langword="false"/> for a key that cannot be decoded. No exception is thrown for valid bytes.</remarks>
+		private static bool IsDecodingError(Exception e) => e is FormatException or OverflowException or ArgumentException or InvalidCastException;
 
 		#endregion
 
