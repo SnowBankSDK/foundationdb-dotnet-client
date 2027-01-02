@@ -448,6 +448,26 @@ namespace SnowBank.Data.Json.Binary
 
 			private bool GetEntryByNameHashed(scoped JLookupKey key, out JValue value)
 			{
+				// the hash table is sorted by the hash of the UTF-8 bytes of the names
+				int hash = ComputeKeyHash(key.Bytes, out bool isAscii);
+				if (GetEntryByNameHashed(key, hash, out value))
+				{
+					return true;
+				}
+
+				if (!isAscii)
+				{ // Older documents hold the hash of the UTF-16 form of the name, which is another value for a name with a non-ASCII character.
+					int legacyHash = ComputeLegacyKeyHash(key.Bytes);
+					if (legacyHash != hash)
+					{
+						return GetEntryByNameHashed(key, legacyHash, out value);
+					}
+				}
+				return false;
+			}
+
+			private bool GetEntryByNameHashed(scoped JLookupKey key, int hash, out JValue value)
+			{
 				var data = this.Data;
 				int numPairs = this.Count;
 
@@ -468,8 +488,6 @@ namespace SnowBank.Data.Json.Binary
 				var indexes = hashTable.Slice(numPairs * 4);
 
 				// look for the index in the table!
-
-				var hash = ComputeKeyHash(key.Bytes);
 
 				int p = hashes.BinarySearch(hash);
 				if (p < 0 || p >= hashes.Length)
@@ -1896,19 +1914,15 @@ namespace SnowBank.Data.Json.Binary
 				int index = 0;
 				foreach (var key in map.Keys)
 				{
-					// note: to be able to efficiently compare keys in UTF-8, it is critical to store them in their canonical Unicode form!
-					// Uusually, String.Normalize() returns the string as-is if this is pure ASCII, and the CLR optimizes the check via a flag in the COMString header (note: this may be runtime dependent!! was the case in .NET Framework last time I checked)
-					// The cost of normalization is in theory zero in the usual case (ASCII keys), or if the key is already in canonical UTF-8.
-					var normalizedKey = key.Normalize();
+					// The name is stored as given: two names that differ only by their Unicode form are two fields, as in the JsonObject.
+					uint meta = (uint) m_output.WriteString(key, JsonEncoding.Utf8NoBom);
 
-					// compute the hashcode
+					// The hash is computed on the stored UTF-8 bytes, which are the bytes that a lookup compares.
 					if (hashed)
 					{
-						hashes[index] = ComputeKeyHash(normalizedKey.AsSpan());
+						hashes[index] = ComputeKeyHash(m_output.ToSpan().Slice(m_output.Position - (int) meta, (int) meta), out _);
 					}
 
-					//note: the source is any JsonObject arbitraire, which can contain UTF-8
-					uint meta = (uint) m_output.WriteString(normalizedKey, JsonEncoding.Utf8NoBom);
 					totalLen += (int) meta;
 					if ((uint) totalLen > JENTRY_OFFLENMASK) throw FailContainerSizeTooBig();
 
@@ -2132,14 +2146,41 @@ namespace SnowBank.Data.Json.Binary
 
 		#region Decoding Helpers...
 
-		private static int ComputeKeyHash(ReadOnlySpan<char> key)
+		/// <summary>Computes the hash of the UTF-8 bytes of a field name</summary>
+		private static int ComputeKeyHash(ReadOnlySpan<byte> key, out bool isAscii)
 		{
-			return StringTable.Hash.GetFnvHashCode(key);
+			return StringTable.Hash.GetFnvHashCode(key, out isAscii);
 		}
 
-		private static int ComputeKeyHash(ReadOnlySpan<byte> key)
+		/// <summary>Computes the hash of the UTF-16 form of a field name, from its UTF-8 bytes</summary>
+		/// <remarks>Documents written by older versions hold this hash. The two hashes are equal for an ASCII name.</remarks>
+		private static int ComputeLegacyKeyHash(ReadOnlySpan<byte> key)
 		{
-			return StringTable.Hash.GetFnvHashCode(key, out _);
+			if (key.Length == 0) return StringTable.Hash.GetFnvHashCode(default(ReadOnlySpan<char>));
+
+			// a UTF-8 sequence never decodes to more chars than it has bytes
+			char[]? array = null;
+			Span<char> chars = key.Length > 256 ? (array = ArrayPool<char>.Shared.Rent(key.Length)) : stackalloc char[key.Length];
+			try
+			{
+				int written;
+				unsafe
+				{
+					fixed (byte* src = key)
+					fixed (char* dst = chars)
+					{
+						written = Encoding.UTF8.GetChars(src, key.Length, dst, chars.Length);
+					}
+				}
+				return StringTable.Hash.GetFnvHashCode(chars.Slice(0, written));
+			}
+			finally
+			{
+				if (array is not null)
+				{
+					ArrayPool<char>.Shared.Return(array);
+				}
+			}
 		}
 
 		internal static bool TextEqualsHelper(ReadOnlySpan<byte> token, ReadOnlySpan<char> text)

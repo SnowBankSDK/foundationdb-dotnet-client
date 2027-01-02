@@ -871,6 +871,89 @@ namespace SnowBank.Data.Json.Binary.Tests
 
 		}
 
+		[Test]
+		public void Test_Jsonb_Select_Finds_Non_Ascii_Keys()
+		{
+			string[] special = [ "clÃ©", "ÃœnÃ¯cÃ¶dÃ©", "æ—¥æœ¬èªž", "ðŸ˜€", "ÐºÐ»ÑŽÑ‡", "a\u00A0b" ];
+
+			foreach (var size in (int[]) [ 1, 19, 20, 21, 200 ])
+			{
+				var obj = new JsonObject();
+				for (int i = 0; obj.Count + special.Length < size; i++)
+				{
+					obj[$"field{i:D3}"] = i;
+				}
+				for (int i = 0; i < special.Length && obj.Count < size; i++)
+				{
+					obj[special[i]] = $"value{i}";
+				}
+
+				var packed = Jsonb.Encode(obj);
+				Assert.That(Jsonb.Decode(packed), IsJson.EqualTo(obj));
+				using (Assert.EnterMultipleScope())
+				{
+					foreach (var kv in obj)
+					{
+						Assert.That(Jsonb.Select(packed, kv.Key), IsJson.EqualTo(kv.Value), $"size {size}, key '{kv.Key}'");
+					}
+					Assert.That(Jsonb.Select(packed, "absent"), IsJson.Missing);
+					Assert.That(Jsonb.Select(packed, "clÃ©s"), IsJson.Missing);
+				}
+			}
+		}
+
+		[Test]
+		public void Test_Jsonb_Select_Finds_Non_Ascii_Keys_Of_A_Document_Stored_With_The_Utf16_Hash()
+		{
+			// a document of 24 fields written when the hash table used the hash of the UTF-16 form of a field name
+			var packed = Slice.FromBase64("IwIAABgAAKAHAACABwAAAAcAAAAHAAAABwAAAAcAAAAHAAAABwAAAAcAAAAHAAAABwAAAAcAAAAHAAAABwAAAAcAAAAHAAAABwAAAAcAAAAHAAAABwAAAAYAAAATAAAACQAAABMAAAABAAAQAQAAEAEAABABAAAQAQAAEAEAABABAAAQAQAAEMoAAJABAAAQAQAAEAEAABABAAAQAQAAEAEAABABAAAQAQAAEAEAABABAAAQAQAAEAUAAAADAAAABQAAAAEAABCxYZuMNimUnFmmmMclC5jU8DQDDoM2Aw8WOAMQqTkDEUB4BRE8OwMS03kFEs88AxNmewUTYj4DFPl8BRT1PwMVjH4FFR+ABRaygQUXrkQDGEWDBRhBRgMZJIsFHbeMBR4XFBUWDA0KCwUQBBEHDgYPAQADEgITCQhmaWVsZDAwZmllbGQwMWZpZWxkMDJmaWVsZDAzZmllbGQwNGZpZWxkMDVmaWVsZDA2ZmllbGQwN2ZpZWxkMDhmaWVsZDA5ZmllbGQxMGZpZWxkMTFmaWVsZDEyZmllbGQxM2ZpZWxkMTRmaWVsZDE1ZmllbGQxNmZpZWxkMTdmaWVsZDE4ZmllbGQxOWNsw4PCqcOm4oCUwqXDpsWTwqzDqMKqxb7DsMW4y5zigqzDg8WTbsODwq9jw4PCtmTDg8KpAAECAwQFBgcICQoLDA0ODxAREhNsYXRpbmNqa2Vtb2ppKg==");
+
+			var decoded = Jsonb.Decode(packed).AsObject();
+			Assert.That(decoded.Count, Is.EqualTo(24));
+			using (Assert.EnterMultipleScope())
+			{
+				Assert.That(Jsonb.Select(packed, "clÃ©"), IsJson.EqualTo("latin"));
+				Assert.That(Jsonb.Select(packed, "æ—¥æœ¬èªž"), IsJson.EqualTo("cjk"));
+				Assert.That(Jsonb.Select(packed, "ðŸ˜€"), IsJson.EqualTo("emoji"));
+				Assert.That(Jsonb.Select(packed, "ÃœnÃ¯cÃ¶dÃ©"), IsJson.EqualTo(42));
+				Assert.That(Jsonb.Get<int>(packed, "ÃœnÃ¯cÃ¶dÃ©", -1), Is.EqualTo(42));
+				Assert.That(Jsonb.Select(packed, "field07"), IsJson.EqualTo(7));
+				Assert.That(Jsonb.Select(packed, "clÃ©s"), IsJson.Missing);
+				foreach (var kv in decoded)
+				{
+					Assert.That(Jsonb.Select(packed, kv.Key), IsJson.EqualTo(kv.Value), kv.Key);
+				}
+			}
+		}
+
+		[Test]
+		public void Test_Jsonb_Keeps_Field_Names_As_Given()
+		{
+			// "Ã©" as one code point, and as "e" followed by a combining accent
+			const string composed = "caf\u00E9";
+			const string decomposed = "cafe\u0301";
+			const string kelvin = "\u212A";
+
+			foreach (var size in (int[]) [ 3, 30 ])
+			{
+				var obj = new JsonObject { [composed] = 1, [decomposed] = 2, [kelvin] = 3 };
+				for (int i = 0; obj.Count < size; i++)
+				{
+					obj[$"field{i:D3}"] = i;
+				}
+
+				var packed = Jsonb.Encode(obj);
+				var decoded = Jsonb.Decode(packed).AsObject();
+				Assert.That(decoded.Count, Is.EqualTo(size), "two names that differ only by their Unicode form are two fields");
+				Assert.That(decoded.Keys, Is.EqualTo(obj.Keys));
+				Assert.That(decoded, IsJson.EqualTo(obj));
+				Assert.That(Jsonb.Select(packed, composed), IsJson.EqualTo(1));
+				Assert.That(Jsonb.Select(packed, decomposed), IsJson.EqualTo(2));
+				Assert.That(Jsonb.Select(packed, kelvin), IsJson.EqualTo(3));
+				Assert.That(Jsonb.Select(packed, "K"), IsJson.Missing);
+			}
+		}
+
 	}
 
 }
