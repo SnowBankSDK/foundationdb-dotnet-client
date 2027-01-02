@@ -4323,6 +4323,39 @@ namespace SnowBank.Data.Tuples.Tests
 
 		#endregion
 
+		#region Malformed keys with more items than the stack buffer
+
+		[Test]
+		public void Test_TuplePack_TryUnpack_Returns_False_For_A_Malformed_Key_With_Many_Items()
+		{
+			foreach (int count in (int[]) [ 0, 1, 7, 8, 9, 10, 100 ])
+			{
+				// valid items, then a type byte that does not exist
+				var bytes = new byte[count + 1];
+				bytes[count] = 0x03;
+				var key = bytes.AsSlice();
+
+				Assert.That(TuPack.TryUnpack(key, out IVarTuple? tuple), Is.False, $"TryUnpack(Slice), {count} items");
+				Assert.That(tuple, Is.Null);
+				Assert.That(TuPack.TryUnpack(key.Span, out SpanTuple _), Is.False, $"TryUnpack(span), {count} items");
+				Assert.That(SlicedTuple.TryUnpack(key, out _), Is.False, $"SlicedTuple.TryUnpack, {count} items");
+				Assert.That(TuPack.TryCountItems(key.Span, out _), Is.False, $"TryCountItems, {count} items");
+				Assert.That(() => TuPack.Unpack(key), Throws.InstanceOf<FormatException>(), $"Unpack, {count} items");
+
+				// a truncated string after the valid items
+				bytes[count] = 0x02;
+				Assert.That(TuPack.TryUnpack(key, out tuple), Is.False, $"TryUnpack(Slice), truncated, {count} items");
+				Assert.That(TuPack.TryUnpack(key.Span, out SpanTuple _), Is.False, $"TryUnpack(span), truncated, {count} items");
+
+				// the same key without the bad byte
+				var valid = key.Substring(0, count);
+				Assert.That(TuPack.TryUnpack(valid, out tuple), Is.True, $"TryUnpack(Slice), valid, {count} items");
+				Assert.That(tuple!.Count, Is.EqualTo(count));
+			}
+		}
+
+		#endregion
+
 	}
 
 }
