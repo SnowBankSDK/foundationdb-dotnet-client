@@ -31,13 +31,13 @@ namespace FoundationDB.FdbLite
 	/// <summary>Builds the writable copy-on-write generation of a tree: inserts and updates, page splits, shadow-set page reuse.</summary>
 	/// <remarks>
 	/// <para>Single-writer machinery (one instance per writable generation, used under the engine's commit lock).</para>
-	/// <para>Small mutations edit an OWNED page image in place (splice, overwrite, relocate, remove - each books any dead bytes it leaves into the page's wasted-bytes counter); everything else REBUILDS the touched page, and a rebuilt page is compact by construction. Either way the image is sealed and generation-stamped on the way to the pager. A page first allocated by THIS generation is rebuilt in place (shadow set); any other page is copied to a fresh location and its old blocks are queued for delayed free.</para>
-	/// <para>Splits are K-way (greedy, largest prefix that fits per page): with maximum-size cells a two-way split can have NO legal cut point (the unimplemented "three-way split" hole of the legacy prototype), so the general form is the correctness fix, and K stays 2 for every realistic cell size.</para>
+	/// <para>Small mutations edit an owned page image in place (splice, overwrite, relocate, remove - each books any dead bytes it leaves into the page's wasted-bytes counter); everything else rebuilds the touched page, and a rebuilt page is compact by construction. Either way the image is sealed and generation-stamped on the way to the pager. A page first allocated by this generation is rebuilt in place (shadow set); any other page is copied to a fresh location and its old blocks are queued for delayed free.</para>
+	/// <para>Splits are K-way (greedy, largest prefix that fits per page): with maximum-size cells a two-way split can have no legal cut point (the unimplemented "three-way split" hole of the legacy prototype), so the general form is the correctness fix, and K stays 2 for every realistic cell size.</para>
 	/// </remarks>
 	public sealed partial class FdbLiteTreeWriter
 	{
 
-		/// <param name="pageBufferPool">Page images recycled ACROSS generations (and, via <see cref="FdbLitePageBufferPool.Shared"/>, across engines). Optional: without it every generation allocates its own, which measured as the engine's largest remaining <c>byte[]</c> source once the gather lists were pooled (a write workload allocates one page image per page it touches, so the cost is the whole dirty set per commit).</param>
+		/// <param name="pageBufferPool">Page images recycled across generations (and, via <see cref="FdbLitePageBufferPool.Shared"/>, across engines). Optional: without it every generation allocates its own, which measured as the engine's largest remaining <c>byte[]</c> source once the gather lists were pooled (a write workload allocates one page image per page it touches, so the cost is the whole dirty set per commit).</param>
 		public FdbLiteTreeWriter(IFdbLitePager pager, FdbLiteBlockAllocator allocator, ulong generation, uint root, FdbLitePageBufferPool? pageBufferPool = null)
 		{
 			Contract.NotNull(pager);
@@ -56,7 +56,7 @@ namespace FoundationDB.FdbLite
 		/// <summary>Free list of page-sized image buffers, or <c>null</c> when this writer allocates its own.</summary>
 		private FdbLitePageBufferPool? PageBufferPool { get; }
 
-		/// <summary>A page-image buffer for a newly dirtied page. UNINITIALIZED either way: every dirty image is written whole (<see cref="WritePage"/> copies a full page over it) before anything reads it, so neither a recycled buffer nor a fresh one needs clearing.</summary>
+		/// <summary>A page-image buffer for a newly dirtied page. Uninitialized either way: every dirty image is written whole (<see cref="WritePage"/> copies a full page over it) before anything reads it, so neither a recycled buffer nor a fresh one needs clearing.</summary>
 		private byte[] RentPageBuffer()
 			=> this.PageBufferPool?.Rent() ?? GC.AllocateUninitializedArray<byte>(this.Pager.Geometry.PageSize);
 
@@ -84,12 +84,12 @@ namespace FoundationDB.FdbLite
 
 		/// <summary>Page images this generation has modified but not yet handed to the pager, by page id.</summary>
 		/// <remarks>
-		/// <para>A page touched N times in one generation reaches the pager ONCE, at <see cref="FlushDirtyPages"/>: without this, every mutation writes a whole page image, so a bulk load writes a full page per inserted key.</para>
+		/// <para>A page touched N times in one generation reaches the pager once, at <see cref="FlushDirtyPages"/>: without this, every mutation writes a whole page image, so a bulk load writes a full page per inserted key.</para>
 		/// <para>Held for the whole generation with no eviction: the dirty set is bounded by the transaction's own size limit, so an application that raises that limit has asked for the page memory. Nothing here is written until the flush, so an abandoned generation touches the file not at all.</para>
 		/// </remarks>
 		private Dictionary<uint, byte[]> Dirty { get; } = [ ];
 
-		/// <summary>The store as THIS generation sees it: its own buffered page images first, the underlying pager for everything else.</summary>
+		/// <summary>The store as this generation sees it: its own buffered page images first, the underlying pager for everything else.</summary>
 		/// <remarks>Anything reading the tree while this generation is being built must go through here, not through the pager: the pager does not receive a modified page until <see cref="FlushDirtyPages"/>, so a direct pager read would see the previous generation's bytes (or, for a freshly allocated page, no page at all).</remarks>
 		public IFdbLitePager PagerView => this.View ??= new DirtyOverlayPager(this);
 
@@ -146,7 +146,7 @@ namespace FoundationDB.FdbLite
 			}
 
 			/// <inheritdoc />
-			/// <remarks>A buffered image ref points at the buffer CURRENTLY holding the page; a held ref across a structural change of that page dangles exactly like a held <see cref="ReadBlocks"/> span would, and the same cursor-invalidation rules forbid it.</remarks>
+			/// <remarks>A buffered image ref points at the buffer currently holding the page; a held ref across a structural change of that page dangles exactly like a held <see cref="ReadBlocks"/> span would, and the same cursor-invalidation rules forbid it.</remarks>
 			public FdbLitePageRef ReadBlocksRef(uint firstBlock, int count)
 			{
 				if (count == this.Inner.Geometry.BlocksPerPage && this.Writer.Dirty.TryGetValue(firstBlock, out var image))
@@ -157,7 +157,7 @@ namespace FoundationDB.FdbLite
 			}
 
 			/// <inheritdoc />
-			/// <remarks>Pass-through ON PURPOSE, asymmetric with <see cref="ReadBlocks"/>: tree pages never come through here (they are buffered in <see cref="FdbLiteTreeWriter.Dirty"/> by <see cref="WritePage"/> and flushed at commit), only extent data, which is written once and read back through the inner pager. Do not "fix" this by adding a dirty-buffer check on the write side.</remarks>
+			/// <remarks>Pass-through on purpose, asymmetric with <see cref="ReadBlocks"/>: tree pages never come through here (they are buffered in <see cref="FdbLiteTreeWriter.Dirty"/> by <see cref="WritePage"/> and flushed at commit), only extent data, which is written once and read back through the inner pager. Do not "fix" this by adding a dirty-buffer check on the write side.</remarks>
 			public void WriteBlocks(uint firstBlock, ReadOnlySpan<byte> data) => this.Inner.WriteBlocks(firstBlock, data);
 
 			/// <inheritdoc />
@@ -180,10 +180,7 @@ namespace FoundationDB.FdbLite
 		/// <summary>Number of page images currently held in memory for this generation</summary>
 		public int DirtyPageCount => this.Dirty.Count;
 
-		/// <summary>Bytes of page images currently held in memory for this generation</summary>
-		public long DirtyBytes => (long) this.Dirty.Count * this.Pager.Geometry.PageSize;
-
-		/// <summary>Page images handed to the pager so far (one per dirty page per flush, NOT one per mutation)</summary>
+		/// <summary>Page images handed to the pager so far (one per dirty page per flush, not one per mutation)</summary>
 		public int PagesWritten { get; private set; }
 
 		/// <summary>Pages copied out of a previous generation (a first touch: the copy-on-write count)</summary>
@@ -199,42 +196,26 @@ namespace FoundationDB.FdbLite
 		/// <c>OP</c> (one per public mutation), <c>LEAF+</c> / <c>NODE+</c> (a page came into existence, with
 		/// the method that created it), <c>SPLIT</c>, <c>SPLICE</c>, <c>OVERWRITE</c>, <c>REMOVE</c>,
 		/// <c>COW</c>, <c>FREE</c>.</para>
-		/// <para>The point of the caller tag is that counters can say a thing happened N times but never WHERE
+		/// <para>The point of the caller tag is that counters can say a thing happened N times but never where
 		/// from, which is exactly the wall this session hit: 484 two-way splits cannot account for 929 leaves,
 		/// and no counter can say what made the other 444.</para>
 		/// </remarks>
 		public static Action<string>? OpLog { get; set; }
 
-		/// <summary>True when tracing is on, so callers can skip building records nobody will read.</summary>
-		public static bool IsLogging => OpLog is not null;
-
-		/// <summary>Optional sink for leaf-split SIZING decisions, for diagnosing fill factor.</summary>
-		/// <remarks>
-		/// <para>Null by default and therefore free. It exists because the split fan-out is computed from an
-		/// ESTIMATE of what the run will occupy, and an estimate that runs high splits a page into more parts
-		/// than it needs, leaving every part correspondingly emptier. Nothing else in the engine can show the
-		/// difference between "this page really needed three parts" and "the sizing thought it did".</para>
-		/// <para>Arguments: cell count, the estimated run footprint, the capacity it was tested against, the
-		/// resulting part count, the SOURCE page's prefix length, the run's own longest common prefix, and the
-		/// source page's actual live bytes. The last three are the ones that decide whether prefix re-expansion
-		/// inflated the estimate: a run LCP shorter than the source prefix lengthens every stored key at once.</para>
-		/// </remarks>
-		public static Action<int, long, int, int, int, int, long>? SplitDiagnostics { get; set; }
-
-		/// <summary>Sibling pages CREATED by those splits, which is not the same number.</summary>
+		/// <summary>Sibling pages created by those splits, which is not the same number.</summary>
 		/// <remarks>A split is K-way, so one event can produce more than one sibling. The ratio of this to <see cref="PageSplits"/> is the average fan-out, and it is the difference between "pages are half full because that is what a 2-way split does" and "pages are a third full because the split made three of them".</remarks>
 		public int SplitSiblingsCreated { get; private set; }
 
 		/// <summary>Cells spliced into an already-owned page, instead of rebuilding it (the cheap insert path)</summary>
 		public int CellsSpliced { get; private set; }
 
-		/// <summary>Values replaced without a rebuild (the cheap REPLACE path): overwritten where they lay, or relocated into the free gap when they grew</summary>
+		/// <summary>Values replaced without a rebuild (the cheap replace path): overwritten where they lay, or relocated into the free gap when they grew</summary>
 		public int CellsOverwritten { get; private set; }
 
-		/// <summary>Cells removed by closing the directory over them, instead of rebuilding the page (the cheap DELETE path)</summary>
+		/// <summary>Cells removed by closing the directory over them, instead of rebuilding the page (the cheap delete path)</summary>
 		public int CellsRemovedInPlace { get; private set; }
 
-		/// <summary>Replaces that could NOT be overwritten in place and rebuilt their page instead</summary>
+		/// <summary>Replaces that could not be overwritten in place and rebuilt their page instead</summary>
 		/// <remarks>
 		/// The ratio of this to <see cref="CellsOverwritten"/> is the health of the replace path, and it exists
 		/// so a gate can watch it. A replace-heavy workload that rebuilds every time costs O(cells) per
@@ -250,12 +231,12 @@ namespace FoundationDB.FdbLite
 		/// <summary>Fresh pages started at the right edge instead of splitting a full leaf in half (see <see cref="AvoidSequentialAppendSplits"/>)</summary>
 		public int PagesAppended { get; private set; }
 
-		/// <summary>Full leaves rebuilt to strip the prefix their keys share, which happens at most ONCE per page per fill</summary>
+		/// <summary>Full leaves rebuilt to strip the prefix their keys share, which happens at most once per page per fill</summary>
 		/// <remarks>Exposed so a test can assert the rebuild does not degenerate into one per insert: it should track the number of pages that filled, never the number of keys.</remarks>
 		public int PagesStripped { get; private set; }
 
 		/// <summary>Leaf splits performed by the insert path (the append fast path is counted by <see cref="PagesAppended"/>, not here; internal splits by <see cref="PageSplits"/> only)</summary>
-		/// <remarks>The denominator of the spill-on-split opportunity fraction: these counters exist to MEASURE whether a spill-into-sibling arm could pay, before any such arm is built. They count; they never change what the writer does.</remarks>
+		/// <remarks>The denominator of the spill-on-split opportunity fraction: these counters exist to measure whether a spill-into-sibling arm could pay, before any such arm is built. They count; they never change what the writer does.</remarks>
 		public int LeafSplits { get; private set; }
 
 		/// <summary>Of <see cref="LeafSplits"/>, those where an adjacent same-parent sibling was already in this generation's dirty set</summary>
@@ -263,10 +244,10 @@ namespace FoundationDB.FdbLite
 		public int LeafSplitsWithDirtySibling { get; private set; }
 
 		/// <summary>Of <see cref="LeafSplitsWithDirtySibling"/>, those whose overflow that dirty sibling could actually have taken, so the split would not have happened at all</summary>
-		/// <remarks>An UPPER BOUND on purpose: the minimal boundary run is moved, both pages are sized compacted, and the recipient may fill to 100% (a real spill would keep a margin). If even this bound measures negligible on a workload, no spill arm can pay there.</remarks>
+		/// <remarks>An upper bound on purpose: the minimal boundary run is moved, both pages are sized compacted, and the recipient may fill to 100% (a real spill would keep a margin). If even this bound measures negligible on a workload, no spill arm can pay there.</remarks>
 		public int LeafSplitsAbsorbableByDirtySibling { get; private set; }
 
-		/// <summary>Start a fresh page when a key appends past the last key of the RIGHTMOST leaf, instead of splitting that leaf in half.</summary>
+		/// <summary>Start a fresh page when a key appends past the last key of the rightmost leaf, instead of splitting that leaf in half.</summary>
 		/// <remarks>
 		/// <para>A balanced split leaves both halves near half full; on an append-shaped load nothing ever inserts into the left half again, so the whole file settles at ~50% occupancy. Starting a fresh page instead packs the finished pages to capacity, roughly halving pages, file size and pages written for that load.</para>
 		/// <para>The trade, taken knowingly: a right-edge page packed to 100% splits on the first later insert into it, converting one cheap split into two for append-then-update data. Exposed as a knob so a benchmark can measure both ways.</para>
@@ -303,7 +284,7 @@ namespace FoundationDB.FdbLite
 
 		/// <summary>Leaf the last descent landed on, and the key range that descent proved that leaf covers (0 = no position).</summary>
 		/// <remarks>
-		/// <para>The bounds are the separators on either side of the descent path, so <c>[Lower, Upper)</c> is exactly the range routed to this leaf; a key inside it needs no descent at all. <c>null</c> is unbounded, and an unbounded <see cref="CursorUpper"/> also identifies the RIGHTMOST leaf, which is what <see cref="AvoidSequentialAppendSplits"/> keys off.</para>
+		/// <para>The bounds are the separators on either side of the descent path, so <c>[Lower, Upper)</c> is exactly the range routed to this leaf; a key inside it needs no descent at all. <c>null</c> is unbounded, and an unbounded <see cref="CursorUpper"/> also identifies the rightmost leaf, which is what <see cref="AvoidSequentialAppendSplits"/> keys off.</para>
 		/// <para>Valid only while the leaf's identity and range hold: any structural change (a split, a delete's rebuild) drops the position rather than trying to repair it.</para>
 		/// </remarks>
 		private uint CursorLeaf { get; set; }
@@ -318,7 +299,7 @@ namespace FoundationDB.FdbLite
 		private byte[]? CursorUpperBuffer;
 
 		/// <summary>Buffered image of the dirty page <see cref="CursorBufferId"/> (0 = nothing cached): the splice path's per-key Dictionary lookup, paid once per page instead.</summary>
-		/// <remarks>Sound because a Dirty entry's buffer is assigned ONCE per id per generation (<c>WritePage</c> reuses it for every later mutation); the only way the pair goes stale is the id being FREED and reallocated, and both free paths clear it by id.</remarks>
+		/// <remarks>Sound because a Dirty entry's buffer is assigned once per id per generation (<c>WritePage</c> reuses it for every later mutation); the only way the pair goes stale is the id being freed and reallocated, and both free paths clear it by id.</remarks>
 		private byte[]? CursorBuffer;
 
 		private uint CursorBufferId;
@@ -340,7 +321,7 @@ namespace FoundationDB.FdbLite
 			return null;
 		}
 
-		/// <summary>Undoes every side effect this UNCOMMITTED generation left in the shared engine state: buffered pages return to the pool, the generation's own allocations (shadow pages and extents) go straight back to free space, and the frees it recorded against the durable tree are erased (that tree still references them).</summary>
+		/// <summary>Undoes every side effect this uncommitted generation left in the shared engine state: buffered pages return to the pool, the generation's own allocations (shadow pages and extents) go straight back to free space, and the frees it recorded against the durable tree are erased (that tree still references them).</summary>
 		/// <remarks><see cref="FdbLiteEngine.Abandon"/> is the only caller. Sound even after a failed flush: flushed bytes without an advanced header are dead, and freeing the shadow set immediately is correct because no retained root references it. Extent bytes already written to the pager are likewise dead.</remarks>
 		internal void RollbackAllocations()
 		{
@@ -368,7 +349,7 @@ namespace FoundationDB.FdbLite
 			this.ShadowExtents.Clear();
 			this.ShadowExtentBlocks = 0;
 
-			// LAST, after the shadow frees above (which are this generation's own space, not the durable tree's):
+			// Last, after the shadow frees above (which are this generation's own space, not the durable tree's):
 			// erase the delayed frees this generation recorded, or a later commit would hand out pages the
 			// durable tree still references
 			this.Allocator.FreeSpace.RemovePendingFrom(this.Generation);
@@ -384,7 +365,7 @@ namespace FoundationDB.FdbLite
 			return buffer;
 		}
 
-		/// <summary>Length of the bound held in the matching buffer, or -1 when that side is UNBOUNDED.</summary>
+		/// <summary>Length of the bound held in the matching buffer, or -1 when that side is unbounded.</summary>
 		private int CursorLowerLength { get; set; } = -1;
 
 		private int CursorUpperLength { get; set; } = -1;
@@ -393,9 +374,9 @@ namespace FoundationDB.FdbLite
 
 		private ReadOnlySpan<byte> CursorUpper => this.CursorUpperLength < 0 ? default : this.CursorUpperBuffer.AsSpan(0, this.CursorUpperLength);
 
-		/// <summary>The APPEND-EDGE slot: the rightmost leaf, kept beside the roaming slot above so interior updates cannot evict the append cursor.</summary>
+		/// <summary>The append-edge slot: the rightmost leaf, kept beside the roaming slot above so interior updates cannot evict the append cursor.</summary>
 		/// <remarks>
-		/// <para>The ledger shape (append a record, update a few recent ones) alternated between the edge leaf and window leaves, and with ONE slot each op stole the cursor from the next: the round-6 ledger leg measured 388k descents for 400k ops. The rightmost leaf's upper bound is unbounded by definition, so this slot carries no upper buffer.</para>
+		/// <para>The ledger shape (append a record, update a few recent ones) alternated between the edge leaf and window leaves, and with one slot each op stole the cursor from the next: the round-6 ledger leg measured 388k descents for 400k ops. The rightmost leaf's upper bound is unbounded by definition, so this slot carries no upper buffer.</para>
 		/// <para>Recorded by every descent that lands rightmost; follows its leaf's rebuild by id; cleared wherever the roaming slot is cleared.</para>
 		/// </remarks>
 		private uint AppendLeaf;
@@ -487,7 +468,7 @@ namespace FoundationDB.FdbLite
 			{
 				ThrowKeyTooLong(key.Length, this.Pager.Geometry);
 			}
-			// an out-of-line value is ONE contiguous block run, and a run cannot straddle a mapping region:
+			// an out-of-line value is one contiguous block run, and a run cannot straddle a mapping region:
 			// that is the value ceiling, surfaced here with its name instead of as an internal allocator
 			// contract failure several frames deep
 			long maxValueLength = Math.Min(this.Pager.RegionSizeInBlocks, ushort.MaxValue) << this.Pager.Geometry.BlockSizeLog2;
@@ -498,11 +479,11 @@ namespace FoundationDB.FdbLite
 
 			if (OpLog is { } opLog) { opLog($"OP\tinsert\tklen={key.Length}\tvlen={value.Length}\tkey={Convert.ToHexString(key[..Math.Min(12, key.Length)])}\troot={this.Root}"); }
 
-			// THE HOT PATH, and it must not touch a buffer. An inline value is stored verbatim, so the bytes the
+			// The hot path, and it must not touch a buffer. An inline value is stored verbatim, so the bytes the
 			// page wants are the caller's own bytes: splicing straight from these spans lets the page copy key and
-			// value ONCE, into their final home, which is what the legacy prototype does. Going through the
+			// value once, into their final home, which is what the legacy prototype does. Going through the
 			// scratch below instead cost a rent/return pair plus a full extra copy of every key and value on
-			// EVERY insert - and the splice takes ~99.9% of a sorted load, so that was almost the whole cost.
+			// every insert - and the splice takes ~99.9% of a sorted load, so that was almost the whole cost.
 			if (this.Root != 0
 			 && value.Length <= this.Pager.Geometry.MaxInlineValueLength
 			 && CoveredLeaf(key) is var covered && covered != 0
@@ -511,7 +492,7 @@ namespace FoundationDB.FdbLite
 				return;
 			}
 
-			// Everything else: a first key, an out-of-line value (whose stored bytes are a SYNTHESIZED descriptor
+			// Everything else: a first key, an out-of-line value (whose stored bytes are a synthesized descriptor
 			// rather than the caller's), or a page that could not take the cell where it lies. Those reach the
 			// rebuild path, which gathers this cell alongside cells that live in page memory, so it needs the cell
 			// in a buffer that outlives the call.
@@ -541,7 +522,7 @@ namespace FoundationDB.FdbLite
 			int blockCount = (value.Length + blockSize - 1) / blockSize;
 			// the descriptor's block count is a u16: with a mapping region above 65,535 blocks the region-size
 			// ceiling checked at Insert stops binding first, and an unchecked cast would truncate the count
-			// SILENTLY on disk (the store corrupts here and faults only at the read, far from the cause)
+			// silently on disk (the store corrupts here and faults only at the read, far from the cause)
 			Contract.Debug.Requires(blockCount <= ushort.MaxValue);
 			uint start = this.Allocator.AllocateExtent((uint) blockCount);
 			ulong checksum = FdbLiteTreePage.ComputeExtentChecksum(value, start);
@@ -595,7 +576,7 @@ namespace FoundationDB.FdbLite
 			int splitsBefore = this.PageSplits;
 			var outcome = RebuildLeafWithInsert(pageId, key, newCell, rightmost: this.CursorUpperLength < 0);
 			if (this.PageSplits != splitsBefore)
-			{ // the ONE site where a leaf splits (delete rebuilds only shrink); the ascent has not run yet, so the
+			{ // the one site where a leaf splits (delete rebuilds only shrink); the ascent has not run yet, so the
 			  // parent still lists the pre-split siblings, which is exactly what the opportunity probe needs
 				this.LeafSplits++;
 				if (depth > 0)
@@ -668,16 +649,16 @@ namespace FoundationDB.FdbLite
 		private void AscendPatch(ReadOnlySpan<uint> pathPages, ReadOnlySpan<int> pathChildren, int fromLevel, uint originalChildId, RebuildResult outcome)
 			=> AscendPatch(pathPages, pathChildren, fromLevel, originalChildId, outcome.FirstId, AsSiblingSpan(outcome));
 
-		/// <summary>The siblings of a rebuild outcome as a span, without copying: an empty span IS "did not split", which is the only distinction the ascent makes.</summary>
+		/// <summary>The siblings of a rebuild outcome as a span, without copying: an empty span is "did not split", which is the only distinction the ascent makes.</summary>
 		private static ReadOnlySpan<(Slice Separator, uint PageId)> AsSiblingSpan(RebuildResult outcome)
 			=> outcome.Siblings is { } siblings ? CollectionsMarshal.AsSpan(siblings) : default;
 
 		/// <summary>Ascends from <paramref name="fromLevel"/> over a caller-owned sibling span, for a producer that has no <see cref="RebuildResult"/> to hand over.</summary>
-		/// <param name="raiseFollowingSeparatorTo">Lower bound the separator that FOLLOWS the descended child must reach, at every level where it sits below it, or empty for the ordinary ascent. Only valid when the interval it moves left was CLEARED and proven to hold no survivor. See the remarks.</param>
+		/// <param name="raiseFollowingSeparatorTo">Lower bound the separator that follows the descended child must reach, at every level where it sits below it, or empty for the ordinary ascent. Only valid when the interval it moves left was cleared and proven to hold no survivor. See the remarks.</param>
 		/// <remarks>
-		/// <para>A GRAFT emits its pages straight into a rented array rather than a <see cref="List{T}"/>, which is the only reason this form exists; the split path reaches it through the overload above and behaves identically (an empty span and a null <see cref="RebuildResult.Siblings"/> are the same thing here).</para>
-		/// <para><paramref name="raiseFollowingSeparatorTo"/> repairs what a preceding <see cref="RemoveRange"/> leaves behind: dropping a leaf's LEADING cells raises the page's first key but not the separator that routes to it, which stays a valid (merely loose) lower bound for every other operation. It stops being one as soon as pages are SPLICED into the space that clear vacated: the graft's last emitted separator can then sort above that loose one, and the parent's separators come out of order. Raising it to the imported range's exclusive upper bound restores the order, and routes nothing wrongly: the interval it moves left is exactly what the clear emptied.</para>
-		/// <para>PRECONDITION, and it is the whole reason the repair is safe: <paramref name="raiseFollowingSeparatorTo"/> may only be passed for a range the caller CLEARED and proved held no survivor. Raising a separator makes every key still living below the new bound unreachable - the cursor routes past them, with no exception and nothing the audit can see. A driver grafting into a gap between survivors WITHOUT clearing it (the design's situation D) must therefore pass nothing here, however similar its call looks.</para>
+		/// <para>A graft emits its pages straight into a rented array rather than a <see cref="List{T}"/>, which is the only reason this form exists; the split path reaches it through the overload above and behaves identically (an empty span and a null <see cref="RebuildResult.Siblings"/> are the same thing here).</para>
+		/// <para><paramref name="raiseFollowingSeparatorTo"/> repairs what a preceding <see cref="RemoveRange"/> leaves behind: dropping a leaf's leading cells raises the page's first key but not the separator that routes to it, which stays a valid (merely loose) lower bound for every other operation. It stops being one as soon as pages are spliced into the space that clear vacated: the graft's last emitted separator can then sort above that loose one, and the parent's separators come out of order. Raising it to the imported range's exclusive upper bound restores the order, and routes nothing wrongly: the interval it moves left is exactly what the clear emptied.</para>
+		/// <para>Precondition, and it is the whole reason the repair is safe: <paramref name="raiseFollowingSeparatorTo"/> may only be passed for a range the caller cleared and proved held no survivor. Raising a separator makes every key still living below the new bound unreachable - the cursor routes past them, with no exception and nothing the audit can see. A driver grafting into a gap between survivors without clearing it (the design's situation D) must therefore pass nothing here, however similar its call looks.</para>
 		/// </remarks>
 		private void AscendPatch(ReadOnlySpan<uint> pathPages, ReadOnlySpan<int> pathChildren, int fromLevel, uint originalChildId, uint firstId, ReadOnlySpan<(Slice Separator, uint PageId)> siblings, ReadOnlySpan<byte> raiseFollowingSeparatorTo = default)
 		{
@@ -687,18 +668,18 @@ namespace FoundationDB.FdbLite
 				{ // the child was rebuilt in place and its parent is in the dirty set: every ancestor already
 				  // points at it and is itself dirty, so the aggregate stamp pass will re-sum the whole chain.
 				  // The dirty-parent condition is load-bearing: after a mid-generation flush a shadow page
-				  // rebuilds in place under CLEAN ancestors, and returning here would leave their stored
+				  // rebuilds in place under clean ancestors, and returning here would leave their stored
 				  // aggregates stale forever - the chain must be re-dirtied all the way up instead.
 					return;
 				}
 				originalChildId = pathPages[level];
 				// checked per level, not once: whether the loose separator sits at this level or at an ancestor
-				// depends on where the descended child is the LAST one, and both can need raising
+				// depends on where the descended child is the last one, and both can need raising
 				var raise = raiseFollowingSeparatorTo.Length > 0 && FollowingSeparatorSitsBelow(pathPages[level], pathChildren[level], raiseFollowingSeparatorTo)
 					? raiseFollowingSeparatorTo
 					: default;
 				if (raise.Length > 0 && siblings.Length > 0)
-				{ // Kept ALWAYS ON: the raised separator lands immediately after the last one being inserted, so a
+				{ // Kept always on: the raised separator lands immediately after the last one being inserted, so a
 				  // bound at or below it writes the parent's separators out of order - silently, and only the caller
 				  // knows whether its bound really is the top of a cleared range. This is the one comparison that
 				  // notices, it costs one per graft, and being wrong corrupts the tree.
@@ -745,7 +726,7 @@ namespace FoundationDB.FdbLite
 		#region Deletion...
 
 		/// <summary>Removes one key; returns false when it was not present.</summary>
-		/// <remarks>No sibling merging on underflow: a shrunken leaf persists until a later rebuild touches it, only EMPTIED pages are unlinked and released, and range deletes drop whole leaves. (ponytail: merge-on-underflow is the space-amplification upgrade if delete-heavy workloads ever measure it)</remarks>
+		/// <remarks>No sibling merging on underflow: a shrunken leaf persists until a later rebuild touches it, only emptied pages are unlinked and released, and range deletes drop whole leaves. (ponytail: merge-on-underflow is the space-amplification upgrade if delete-heavy workloads ever measure it)</remarks>
 		public bool Remove(ReadOnlySpan<byte> key)
 		{
 			if (this.Root == 0)
@@ -764,7 +745,7 @@ namespace FoundationDB.FdbLite
 			uint leafId = DescendToLeaf(key, pathPages, pathChildren, out int depth);
 
 			// The descent proves this leaf is where the key lives, which is the same proof the cursor carries.
-			// So when this generation ALSO already owns the page, closing the directory over the cell is the
+			// So when this generation also already owns the page, closing the directory over the cell is the
 			// whole operation: no rebuild, no gather list, no ancestor patch. Only the cursor-covered path used
 			// to reach here, so a batch that came back to an owned page through a fresh descent - any delete
 			// order that is not one run per leaf - paid a full O(cells) rebuild the page could have absorbed.
@@ -780,9 +761,9 @@ namespace FoundationDB.FdbLite
 				return false;
 			}
 
-			// NOTE: a copy-verbatim-then-remove path was tried here and MEASURED WORSE - random deletes went
+			// NOTE: a copy-verbatim-then-remove path was tried here and measured worse - random deletes went
 			// 23,930 -> 46,225 ns because every one lands on a different page, so it paid a full page copy per
-			// delete and never got to amortise it. The rebuild re-serialises only the LIVE cells and produces a
+			// delete and never got to amortise it. The rebuild re-serialises only the live cells and produces a
 			// compact page, which is the better trade when the page will not be touched again. Do not
 			// reintroduce it without a measurement; the symmetry with the replace path is misleading.
 			DropLeafSlots(leafId, page, slot, slot + 1, pathPages, pathChildren, depth);
@@ -791,7 +772,7 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>Removes every key in <c>[begin, end)</c>; returns the number removed.</summary>
-		/// <remarks>Interior subtrees whose separator bounds sit wholly inside the range are DROPPED, not walked:
+		/// <remarks>Interior subtrees whose separator bounds sit wholly inside the range are dropped, not walked:
 		/// their internal pages are read to enumerate children, their leaves are read only to release extents,
 		/// and nothing in them is rebuilt or rewritten. Only the (at most two) boundary leaves pay a rebuild.
 		/// Each step re-descends from the root because a drop patches ancestors and stales any recorded path.
@@ -827,7 +808,7 @@ namespace FoundationDB.FdbLite
 			int cellCount = FdbLitePageHeader.GetCellCount(page);
 			int first = FdbLiteTreePage.FindLeafSlot(page, begin, out _);
 			int last = first;
-			// compares against the WHOLE key: the stored key is only a suffix once the page strips a prefix
+			// compares against the whole key: the stored key is only a suffix once the page strips a prefix
 			while (last < cellCount && FdbLiteTreePage.CompareLeafKey(page, last, end) < 0)
 			{
 				last++;
@@ -933,13 +914,13 @@ namespace FoundationDB.FdbLite
 		/// <summary>Frees a whole subtree without rebuilding anything in it: internal pages are read to
 		/// enumerate children, leaves are read only to release their extents, and no page is rewritten.
 		/// Returns the number of keys the subtree held.</summary>
-		/// <remarks>Two accelerations on the leaf tier. A CLEAN leaf-parent whose subtree carries ZERO extent
+		/// <remarks>Two accelerations on the leaf tier. A clean leaf-parent whose subtree carries zero extent
 		/// blocks (the format-3 aggregate) frees its leaves by id without reading one - nothing inside them
 		/// needs releasing beyond the pages themselves. The first child is read to know that the children are
 		/// leaves: a leaf count equal to the child count is not enough, because internal children that each
 		/// have a single leaf give the same numbers. When leaves must be read (extents to release), they are
 		/// prefetched as a batch first, so the faults overlap at the drive instead of paying QD1 latency each.
-		/// Only CLEAN pages get either treatment: a dirty internal page's aggregate block is stale until the
+		/// Only clean pages get either treatment: a dirty internal page's aggregate block is stale until the
 		/// flush-time stamp pass, so a dirty subtree root falls back to the plain recursion.</remarks>
 		private long DropSubtree(uint pageId, ref FreedRunBatcher freed)
 		{
@@ -1107,7 +1088,7 @@ namespace FoundationDB.FdbLite
 			this.KeyCountDelta -= last - first;
 
 			if (last - first == cellCount)
-			{ // the leaf empties: unlink it from its ancestors, and NO cursor survives that
+			{ // the leaf empties: unlink it from its ancestors, and no cursor survives that
 				this.CursorLeaf = 0;
 				this.AppendLeaf = 0;
 				FreePage(leafId);
@@ -1120,7 +1101,7 @@ namespace FoundationDB.FdbLite
 				return;
 			}
 
-			// a delete the page SURVIVES is an episode (whole-page death, the branch above, never is); the
+			// a delete the page survives is an episode (whole-page death, the branch above, never is); the
 			// dedup reads the pre-rebuild stamp, as everywhere the mutation rebuilds its page
 			bool firstMutationThisGeneration = FdbLitePageHeader.GetGeneration(page) != this.Generation;
 			var outcome = DropLeafRangeStreamed(leafId, page, cellCount, first, last);
@@ -1131,7 +1112,7 @@ namespace FoundationDB.FdbLite
 			}
 			AscendPatch(pathPages, pathChildren, depth - 1, leafId, outcome);
 
-			// The page survived: it holds the same key RANGE, its parent's separators did not move, and the
+			// The page survived: it holds the same key range, its parent's separators did not move, and the
 			// descent that got us here already set the cursor's bounds. Only its id changed. Keeping the cursor
 			// is what lets the next delete in this batch take the in-place path instead of descending again -
 			// discarding it here meant the fast path could never engage twice in a row.
@@ -1206,7 +1187,7 @@ namespace FoundationDB.FdbLite
 			}
 
 			// a dead page's id can be reallocated within this very generation (its blocks go back through
-			// FreeImmediately), and a stale candidacy would then nominate the fresh page - typically a GROWING
+			// FreeImmediately), and a stale candidacy would then nominate the fresh page - typically a growing
 			// leaf, which is exactly what the consolidation arm promises never to touch
 			this.UnderflowCandidates.Remove(pageId);
 
@@ -1236,7 +1217,7 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>Records one post-fill mutation episode on an owned leaf image, at most once per generation.</summary>
-		/// <remarks>The generation stamp IS the dedup: a stamp equal to this writer's generation means the page was already created, rebuilt, or episode-counted in this generation, and one generation is one episode however many mutations it lands. Advancing the stamp here also makes it truthful mid-generation on a verbatim-copied image (the seal re-stamp remains the backstop for images no episode touches).</remarks>
+		/// <remarks>The generation stamp is the dedup: a stamp equal to this writer's generation means the page was already created, rebuilt, or episode-counted in this generation, and one generation is one episode however many mutations it lands. Advancing the stamp here also makes it truthful mid-generation on a verbatim-copied image (the seal re-stamp remains the backstop for images no episode touches).</remarks>
 		private void BumpVolatilityEpisode(Span<byte> image)
 		{
 			if (FdbLitePageHeader.GetGeneration(image) == this.Generation)
@@ -1248,7 +1229,7 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>Records one mutation episode on every part of a rebuild outcome, when the caller's pre-rebuild capture says the episode counts and the page had not been touched this generation yet.</summary>
-		/// <remarks>Rebuild outputs are freshly formatted and so already carry this generation's stamp: the dedup had to be decided against the SOURCE page's stamp, before the rebuild, which is why this cannot reuse the stamp-checking bump. Every part inherits the bump - a split of one volatile page is that page's history continuing in all of its parts.</remarks>
+		/// <remarks>Rebuild outputs are freshly formatted and so already carry this generation's stamp: the dedup had to be decided against the source page's stamp, before the rebuild, which is why this cannot reuse the stamp-checking bump. Every part inherits the bump - a split of one volatile page is that page's history continuing in all of its parts.</remarks>
 		private void BumpVolatilityEpisodeAfterRebuild(in RebuildResult outcome, bool episode, bool firstMutationThisGeneration)
 		{
 			if (!episode || !firstMutationThisGeneration)
@@ -1272,15 +1253,15 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>Splices a new key into a page image this generation already owns, when its free area can take the cell.</summary>
-		/// <returns><c>false</c> when the page is not owned yet, the key is a REPLACE, or the cell does not fit: all three are the caller's signal to take the rebuild path, which compacts and splits.</returns>
+		/// <returns><c>false</c> when the page is not owned yet, the key is a replace, or the cell does not fit: all three are the caller's signal to take the rebuild path, which compacts and splits.</returns>
 		private bool TrySpliceInto(uint leafId, ReadOnlySpan<byte> key, CellRef newCell)
 			=> TrySpliceInto(leafId, key, newCell.ResolveValue(default), newCell.Flags);
 
 		/// <inheritdoc cref="TrySpliceInto(uint,System.ReadOnlySpan{byte},CellRef)"/>
 		/// <remarks>
 		/// Span-native on purpose, and it is the form the hot path calls. For an inline value the bytes the page
-		/// wants ARE the caller's own bytes, so handing the spans down lets the page copy key and value exactly
-		/// ONCE, straight into their final home - which is what the legacy prototype does and why it pays no
+		/// wants are the caller's own bytes, so handing the spans down lets the page copy key and value exactly
+		/// once, straight into their final home - which is what the legacy prototype does and why it pays no
 		/// scratch. Routing this through a <see cref="CellRef"/> instead cost a rented buffer plus a full extra
 		/// copy of every key and every value, on every insert, for a cell that never outlives the call.
 		/// </remarks>
@@ -1294,7 +1275,7 @@ namespace FoundationDB.FdbLite
 			// splicing into the free area beats re-gathering and re-serializing every cell in the page (the rebuild
 			// path is O(cells) per insert)
 			var image = buffered.AsSpan();
-			// append fast path: a sequential load lands EVERY key past the page's last cell, and the binary
+			// append fast path: a sequential load lands every key past the page's last cell, and the binary
 			// search pays ~10 suffix decode-and-compares per key to discover that; one compare against the
 			// last cell answers it (greater = append, anything else = the ordinary search)
 			int at;
@@ -1311,10 +1292,10 @@ namespace FoundationDB.FdbLite
 			}
 			if (exists)
 			{
-				// A REPLACE. When the replacement occupies exactly the same room this is a memcpy over bytes
+				// A replace. When the replacement occupies exactly the same room this is a memcpy over bytes
 				// this generation already owns: nothing moves, and the cursor stays valid, so the per-key
 				// descent disappears along with the rebuild.
-				// An extent on EITHER side is deliberately excluded. Those blocks have to be freed and
+				// An extent on either side is deliberately excluded. Those blocks have to be freed and
 				// reallocated, which is not an overwrite - it is precisely where a leak or a double free would
 				// live - so it keeps the rebuild path.
 				if (flags == 0
@@ -1327,7 +1308,7 @@ namespace FoundationDB.FdbLite
 						this.CellsOverwritten++;
 						BumpVolatilityEpisode(image); // an in-place value mutation is an episode
 						NoteUnderflowCandidate(leafId, image); // a shrink can leave the page under the threshold
-						// deliberately NOT KeyCountDelta: a replace introduces no key
+						// deliberately not KeyCountDelta: a replace introduces no key
 						return true;
 					}
 				}
@@ -1348,7 +1329,7 @@ namespace FoundationDB.FdbLite
 			{
 				BumpVolatilityEpisode(image);
 			}
-			// the INPUT side of the trace. The LEAF+/LEAF= records say which pages were created and by which
+			// the input side of the trace. The LEAF+/LEAF= records say which pages were created and by which
 			// method, which is enough to explain a split once you suspect one, but not enough to reconstruct
 			// how a page got to the state where it split. This says where each key landed and how full the
 			// page was afterwards, so one leaf's whole life can be replayed from the log.
@@ -1360,13 +1341,13 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>Removes a key from a page this generation already owns, by closing the directory over it.</summary>
-		/// <returns><c>true</c> when the operation was HANDLED here (whether or not a key was actually removed); <c>false</c> means the caller must descend and take the rebuild path.</returns>
+		/// <returns><c>true</c> when the operation was handled here (whether or not a key was actually removed); <c>false</c> means the caller must descend and take the rebuild path.</returns>
 		/// <remarks>
 		/// The delete counterpart of <see cref="TrySpliceInto"/>. Note the two different falses: an absent key
 		/// is handled (the cursor proved this leaf is where it would have been, so it is definitively not in
 		/// the tree) and reported through <paramref name="removed"/>, whereas a page this generation does not
 		/// own, an extent value, or a page down to its last cell are all handed back to the descent.
-		/// <para>The cursor SURVIVES this. Removing a key from inside a page changes neither the page's
+		/// <para>The cursor survives this. Removing a key from inside a page changes neither the page's
 		/// identity nor the range its parent routes by, which is why no ancestor has to be patched.</para>
 		/// </remarks>
 		private bool TryRemoveInPlace(uint leafId, ReadOnlySpan<byte> key, out bool removed)
@@ -1397,12 +1378,12 @@ namespace FoundationDB.FdbLite
 			return true;
 		}
 
-		/// <summary>Copies a page VERBATIM into this generation and overwrites one value in the copy.</summary>
+		/// <summary>Copies a page verbatim into this generation and overwrites one value in the copy.</summary>
 		/// <remarks>
-		/// <para>The companion to <see cref="TrySpliceInto"/>, for the case it cannot serve: the FIRST mutation
+		/// <para>The companion to <see cref="TrySpliceInto"/>, for the case it cannot serve: the first mutation
 		/// of a page in a generation. That page is still shared with the committed generation, so it must be
 		/// copied - but copying it is a block memcpy, whereas the rebuild path re-gathers and re-serialises
-		/// every cell to achieve the same thing. For a workload that replaces ONE value per transaction, every
+		/// every cell to achieve the same thing. For a workload that replaces one value per transaction, every
 		/// replace is a first touch, so the rebuild is the entire cost and this is the whole fix.</para>
 		/// <para>The prototype this engine succeeds has always done it this way: duplicate the page image, then
 		/// mutate in place. This closes that gap.</para>
@@ -1437,9 +1418,9 @@ namespace FoundationDB.FdbLite
 			}
 
 			// Snapshot before allocating: WritePage allocates, and an allocation may grow the pager, which is
-			// exactly the source-page aliasing WriteCells already guards against. Mutating the SNAPSHOT before
+			// exactly the source-page aliasing WriteCells already guards against. Mutating the snapshot before
 			// anything is allocated or freed also means a refused mutation (a flags byte the helpers reject -
-			// impossible today, one new flag bit away tomorrow) backs out with NO side effects and the rebuild
+			// impossible today, one new flag bit away tomorrow) backs out with no side effects and the rebuild
 			// path, correct for any flags, takes over. Mutating after WritePage had no such exit: returning
 			// true dropped the write silently in Release, and returning false would have freed the page twice.
 			int pageSize = this.Pager.Geometry.PageSize;
@@ -1462,7 +1443,7 @@ namespace FoundationDB.FdbLite
 				ArrayPool<byte>.Shared.Return(snapshot);
 			}
 			this.CellsOverwritten++;
-			// deliberately NOT KeyCountDelta: a replace introduces no key
+			// deliberately not KeyCountDelta: a replace introduces no key
 			return true;
 		}
 
@@ -1480,11 +1461,11 @@ namespace FoundationDB.FdbLite
 
 			if (TryCopyAndOverwrite(leafId, key, newCell, out uint copiedId))
 			{ // first touch of this page in this generation, and the mutation is an overwrite: the page still
-			  // has to be copied, but it does NOT have to be re-serialised
+			  // has to be copied, but it does not have to be re-serialised
 				return new(copiedId, null);
 			}
 
-			// The episode decision is taken HERE, against the page as it stands before any rebuild below: a
+			// The episode decision is taken here, against the page as it stands before any rebuild below: a
 			// rebuild output carries this generation's stamp, so the once-per-generation dedup has to read the
 			// SOURCE's. A replace or an interior insert (strictly below this leaf's own maximum) is an episode;
 			// landing at or past the maximum is the leaf's append edge filling, which never counts.
@@ -1497,12 +1478,12 @@ namespace FoundationDB.FdbLite
 				episode = exact || at < FdbLitePageHeader.GetCellCount(current);
 			}
 
-			// The splice failed, which is the FIRST moment this page's key set is known, and therefore the first
+			// The splice failed, which is the first moment this page's key set is known, and therefore the first
 			// moment its shared prefix can be computed without re-expanding suffixes. Splicing cannot do it, so a
 			// page filled entirely by splices carries no prefix at all - which is every sequentially built page.
 			// Strip it now: shorter keys may make room, in which case the key fits and no page is spilled or split.
-			// The rebuild may RELOCATE the page (copy-on-write), so the caller is told where it went. Once it has
-			// been rebuilt, everything below MUST work from the new page: rebuilding the original a second time
+			// The rebuild may relocate the page (copy-on-write), so the caller is told where it went. Once it has
+			// been rebuilt, everything below must work from the new page: rebuilding the original a second time
 			// would queue its blocks for free twice.
 			uint strippedId = TryStripAndRetry(leafId, key, newCell, out bool spliced);
 			if (strippedId != 0)
@@ -1520,26 +1501,26 @@ namespace FoundationDB.FdbLite
 			int cellCount = FdbLitePageHeader.GetCellCount(page);
 			int insertAt = FdbLiteTreePage.FindLeafSlot(page, key, out bool replace);
 
-			// the moment a page stops taking keys in place. Paired with the SPLICE records it says how full the
-			// page was when it gave up and WHERE in it the key was going, which is what distinguishes a page
+			// the moment a page stops taking keys in place. Paired with the splice records it says how full the
+			// page was when it gave up and where in it the key was going, which is what distinguishes a page
 			// that filled evenly from one a sweeping run walked off the end of.
 			if (OpLog is { } rlog)
 			{
 				rlog($"REBUILD\t{leafId}\tat={insertAt}\tcells={cellCount}\tlive={FdbLiteTreePage.LeafLiveBytes(page)}\trightmost={(rightmost ? 1 : 0)}\treplace={(replace ? 1 : 0)}\tepisodes={FdbLitePageHeader.GetVolatilityEpisodes(page)}");
 			}
 
-			// `rightmost` is load-bearing and is NOT safely generalisable to "append-shaped", which was tried
+			// `rightmost` is load-bearing and is not safely generalisable to "append-shaped", which was tried
 			// and measured on 2026-08-02. The zero-volatility-episode count looks like the same statement
-			// (only an `interior` insert bumps it, see TrySpliceInto) but it is a statement about the PAST,
-			// whereas this branch is a bet about the FUTURE. At the tree's right edge the bet is guaranteed:
+			// (only an `interior` insert bumps it, see TrySpliceInto) but it is a statement about the past,
+			// whereas this branch is a bet about the future. At the tree's right edge the bet is guaranteed:
 			// no key can ever sort into this page again. Anywhere else it is a guess, and under scattered
-			// arrival it is usually wrong, because later keys DO land in the page that was packed full and
+			// arrival it is usually wrong, because later keys do land in the page that was packed full and
 			// split it anyway. Measured cost of the generalisation over 500k scattered keys: leaves 10,408 ->
 			// 10,458, page copies 21,898 -> 22,381, fill 76% -> 75%.
 			//
 			// It also bought nothing on sorted arrival, which is what it was written for. Sorting a commit's
 			// keys does not make its inserts append-shaped: 100,000 sorted keys spread over 10,408 leaves land
-			// BETWEEN keys already in each leaf, so they are interior inserts and neither this condition nor
+			// between keys already in each leaf, so they are interior inserts and neither this condition nor
 			// `insertAt == cellCount` holds. Append-shape needs fresh space, not ordered input, which is why
 			// only a load into an empty range reaches it.
 			if (this.AvoidSequentialAppendSplits
@@ -1555,7 +1536,7 @@ namespace FoundationDB.FdbLite
 
 			if (replace)
 			{
-				// counted HERE and not at the splice attempt: this is the single point a replace actually
+				// counted here and not at the splice attempt: this is the single point a replace actually
 				// pays for a rebuild, and it is reached once, whereas TrySpliceInto can be attempted twice for
 				// the same key (once off the cursor, once after the descent)
 				this.ReplacesRebuilt++;
@@ -1581,7 +1562,7 @@ namespace FoundationDB.FdbLite
 		/// <summary>Rebuilds a full leaf so it strips the prefix its keys share, then retries the splice into the room that frees.</summary>
 		/// <returns>The page's id after the rebuild, which may differ because rebuilding relocates a page this generation does not already own; <c>0</c> when there is nothing to gain, so the caller proceeds to spill or split.</returns>
 		/// <remarks>
-		/// <para>This CANNOT loop into a rebuild per insert, and the reason is worth stating because it is the obvious hazard. Rebuilding sets the page's prefix to exactly the longest one its keys share, so a second call computes the same value, finds no gain, and returns false. Once stripped, a page is stripped; every later splice either fits or spills. A key that does NOT share the prefix is refused by the splice itself and spills, which puts a page boundary exactly at a prefix divergence, where locality wants one anyway.</para>
+		/// <para>This cannot loop into a rebuild per insert, and the reason is worth stating because it is the obvious hazard. Rebuilding sets the page's prefix to exactly the longest one its keys share, so a second call computes the same value, finds no gain, and returns false. Once stripped, a page is stripped; every later splice either fits or spills. A key that does not share the prefix is refused by the splice itself and spills, which puts a page boundary exactly at a prefix divergence, where locality wants one anyway.</para>
 		/// <para>Cost is one rebuild per page, at the moment it fills: amortised O(1) per key, not O(cells) per insert.</para>
 		/// </remarks>
 		private uint TryStripAndRetry(uint leafId, ReadOnlySpan<byte> key, in CellRef newCell, out bool spliced)
@@ -1598,7 +1579,7 @@ namespace FoundationDB.FdbLite
 			var prefix = FdbLiteTreePage.GetPagePrefix(page, isInternal: false);
 
 			// the page is in key order, so what all of its keys share is what its first and last share; both are
-			// stored as suffixes of the CURRENT prefix, so the shared run is that prefix plus their common suffix
+			// stored as suffixes of the current prefix, so the shared run is that prefix plus their common suffix
 			int shared = current + FdbLiteTreePage.CommonPrefixLength(FdbLiteTreePage.GetLeafKey(page, 0), FdbLiteTreePage.GetLeafKey(page, cellCount - 1));
 			if (shared <= current)
 			{ // already stripped as far as it goes: this is the guard that makes a second attempt a no-op
@@ -1611,7 +1592,7 @@ namespace FoundationDB.FdbLite
 				return 0;
 			}
 
-			// the fused single-page emit's incremental accounting IS the strict-shrink guard: an abort (the
+			// the fused single-page emit's incremental accounting is the strict-shrink guard: an abort (the
 			// rebuilt run would split, which cannot happen while the sizing is exact) fails safely before any
 			// side effect, and the caller's ordinary rebuild-and-split path handles it
 			uint rebuiltId = TryStripStreamed(leafId, page);
@@ -1679,85 +1660,67 @@ namespace FoundationDB.FdbLite
 		private RebuildResult BuildRootLevel(uint firstId, ReadOnlySpan<(Slice Separator, uint PageId)> siblings)
 			=> BuildRootLevelStreamed(firstId, siblings);
 
-		/// <summary>Writes a rebuilt cell list as one page, or as a K-way split when it does not fit (greedy: each page takes the largest prefix that fits).</summary>
+		/// <summary>Writes a rebuilt list of leaf cells as one page, or as a K-way split when it does not fit (greedy: each page takes the largest prefix that fits).</summary>
 		/// <param name="oldPageId">The ID of the page being replaced</param>
-		/// <param name="isInternal">True if the page is an internal node, false if it is a leaf</param>
-		/// <param name="leftmostChild">The ID of the leftmost child node</param>
 		/// <param name="sourcePage">The page from which the cells are being rebuilt</param>
 		/// <param name="cells">The list of cells to write</param>
 		/// <param name="maxLeafFillBytes">Fill ceiling per emitted LEAF page (0 = the page size): a consolidation merge aims each part at its volatility-adaptive target instead of packing to capacity, which is the hysteresis that keeps a merged run from re-splitting under the workload that produced it</param>
-		/// <param name="declaredEpisodes">Volatility episode count to stamp on the emitted LEAF pages, or -1 to carry <paramref name="sourcePage"/>'s own. An IMPORT knows the answer up front (<see cref="FdbLiteVolatilityClass"/>, whose values ARE episode counts) and says so; inheriting the boundary leaf's history instead would brand a fresh bulk-loaded page with the volatility of the page it happened to land next to.</param>
+		/// <param name="declaredEpisodes">Volatility episode count to stamp on the emitted LEAF pages, or -1 to carry <paramref name="sourcePage"/>'s own. An import knows the answer up front (<see cref="FdbLiteVolatilityClass"/>, whose values are episode counts) and says so; inheriting the boundary leaf's history instead would brand a fresh bulk-loaded page with the volatility of the page it happened to land next to.</param>
 		/// <param name="caller">Filled in by the compiler; carried only so the trace can name what created a page.</param>
-		private RebuildResult WriteCells(uint oldPageId, bool isInternal, uint leftmostChild, ReadOnlySpan<byte> sourcePage, ReadOnlySpan<CellRef> cells, int maxLeafFillBytes = 0, int declaredEpisodes = -1, [System.Runtime.CompilerServices.CallerMemberName] string? caller = null)
+		private RebuildResult WriteCells(uint oldPageId, ReadOnlySpan<byte> sourcePage, ReadOnlySpan<CellRef> cells, int maxLeafFillBytes = 0, int declaredEpisodes = -1, [System.Runtime.CompilerServices.CallerMemberName] string? caller = null)
 		{
-			var type = isInternal ? FdbLitePageType.Internal : FdbLitePageType.Leaf;
 			int pageSize = this.Pager.Geometry.PageSize;
 
-			// an internal page stores whole separators and strips nothing, so its directory starts right after the header
-			int usable = pageSize - FdbLiteTreePage.SlotsOffset(isInternal, prefixRegionSize: 0);
-
-			// a leaf's cells carry the prefix of the page they came FROM, and will be stored against the prefix of
-			// the page they land ON; the two differ, so the sizing has to name which one it means
-			int sourcePrefixLength = !isInternal && sourcePage.Length > 0 && FdbLitePageHeader.GetCellCount(sourcePage) > 0
+			// a leaf's cells carry the prefix of the page they came from, and will be stored against the prefix of
+			// the page they land on; the two differ, so the sizing has to name which one it means
+			int sourcePrefixLength = sourcePage.Length > 0 && FdbLitePageHeader.GetCellCount(sourcePage) > 0
 				? FdbLitePageHeader.GetPrefixLength(sourcePage)
 				: 0;
 
-			long totalBytes = 0;
-			if (isInternal)
+			// the whole run's shared prefix is what the first and last key share (they are in key order), which
+			// is the right basis for the balance estimate; each part re-derives its own below
+			int runLcp = 0;
+			if (cells.Length > 1)
 			{
-				foreach (var cell in cells)
+				var estimateScratch = ArrayPool<byte>.Shared.Rent(2 * FdbLiteTreePage.MaxKeyLength);
+				try
 				{
-					totalBytes += CellFootprint(cell, isInternal);
+					var sp = sourcePrefixLength > 0 ? FdbLiteTreePage.GetPagePrefix(sourcePage, isInternal: false) : default;
+					var lowest = MaterializeKey(cells[0], sourcePage, sp, estimateScratch.AsSpan(0, FdbLiteTreePage.MaxKeyLength));
+					var highest = MaterializeKey(cells[^1], sourcePage, sp, estimateScratch.AsSpan(FdbLiteTreePage.MaxKeyLength, FdbLiteTreePage.MaxKeyLength));
+					runLcp = FdbLiteTreePage.CommonPrefixLength(lowest, highest);
+				}
+				finally
+				{
+					ArrayPool<byte>.Shared.Return(estimateScratch);
 				}
 			}
-			else
-			{
-				// the whole run's shared prefix is what the first and last key share (they are in key order), which
-				// is the right basis for the BALANCE estimate; each part re-derives its own below
-				int runLcp = 0;
-				if (cells.Length > 1)
-				{
-					var estimateScratch = ArrayPool<byte>.Shared.Rent(2 * FdbLiteTreePage.MaxKeyLength);
-					try
-					{
-						var sp = sourcePrefixLength > 0 ? FdbLiteTreePage.GetPagePrefix(sourcePage, isInternal: false) : default;
-						var lowest = MaterializeKey(cells[0], sourcePage, sp, estimateScratch.AsSpan(0, FdbLiteTreePage.MaxKeyLength));
-						var highest = MaterializeKey(cells[^1], sourcePage, sp, estimateScratch.AsSpan(FdbLiteTreePage.MaxKeyLength, FdbLiteTreePage.MaxKeyLength));
-						runLcp = FdbLiteTreePage.CommonPrefixLength(lowest, highest);
-					}
-					finally
-					{
-						ArrayPool<byte>.Shared.Return(estimateScratch);
-					}
-				}
 
-				long sumWhole = 0, sumValue = 0;
-				foreach (var cell in cells)
-				{
-					sumWhole += LeafWholeKeyLength(cell, sourcePrefixLength);
-					sumValue += cell.ValueLength;
-				}
-				// Demand and capacity on the SAME basis: LeafRunBytes is the FULL page footprint (header and
-				// prefix region included), so the capacity it is tested against is the full page size.
-				// Subtracting the prefix region from the capacity while the demand still contained it opened
-				// a false-positive band exactly one prefix-region wide, where a run that FITS one page was
-				// planned - and then genuinely executed, via the balance target - as a two-way split.
-				// TryStripAndRetry then discarded the split it never expected, orphaning half the leaf.
-				totalBytes = LeafRunBytes(cells.Length, sumWhole, sumValue, runLcp);
-				usable = pageSize;
+			long sumWhole = 0, sumValue = 0;
+			foreach (var cell in cells)
+			{
+				sumWhole += LeafWholeKeyLength(cell, sourcePrefixLength);
+				sumValue += cell.ValueLength;
 			}
+			// Demand and capacity on the same basis: LeafRunBytes is the full page footprint (header and
+			// prefix region included), so the capacity it is tested against is the full page size.
+			// Subtracting the prefix region from the capacity while the demand still contained it opened
+			// a false-positive band exactly one prefix-region wide, where a run that fits one page was
+			// planned - and then genuinely executed, via the balance target - as a two-way split.
+			// TryStripAndRetry then discarded the split it never expected, orphaning half the leaf.
+			long totalBytes = LeafRunBytes(cells.Length, sumWhole, sumValue, runLcp);
 
 			// A single source page's rebuild is that page's life continuing (all split parts inherit its
-			// episode count); a page built from anywhere else - fresh, or a MERGE gathered from several
+			// episode count); a page built from anywhere else - fresh, or a merge gathered from several
 			// pages into buffers - restarts at zero. Reset-on-repack is part of the counter's definition:
 			// counted since birth, a one-time bulk load brands its leaves volatile forever and the
 			// write-once shape the count exists to identify could never be packed full again.
-			// A DECLARED class overrides the whole rule: a graft always passes a source page (its buffer-less cells
+			// A declared class overrides the whole rule: a graft always passes a source page (its buffer-less cells
 			// resolve against it), so without this every fresh grafted page would inherit the boundary leaf's
 			// history and the caller's declared intent would be silently discarded.
 			byte carriedEpisodes =
 				declaredEpisodes >= 0 ? (byte) declaredEpisodes
-				: !isInternal && sourcePage.Length > 0 ? FdbLitePageHeader.GetVolatilityEpisodes(sourcePage)
+				: sourcePage.Length > 0 ? FdbLitePageHeader.GetVolatilityEpisodes(sourcePage)
 				: (byte) 0;
 
 			var scratch = ArrayPool<byte>.Shared.Rent(pageSize);
@@ -1765,7 +1728,7 @@ namespace FoundationDB.FdbLite
 			byte[]? sourceCopy = null;
 			try
 			{
-				if (totalBytes > usable && !sourcePage.IsEmpty)
+				if (totalBytes > pageSize && !sourcePage.IsEmpty)
 				{ // splitting: part 0 may rewrite the source page in place (shadowed), which would clobber the
 				  // memory later parts still resolve their cells from - snapshot the source first
 					sourceCopy = ArrayPool<byte>.Shared.Rent(sourcePage.Length);
@@ -1777,40 +1740,21 @@ namespace FoundationDB.FdbLite
 				List<(Slice Separator, uint PageId)>? siblings = null;
 				uint firstId = 0;
 
-				// balanced K-way split: cutting at the LARGEST prefix that fits would leave near-empty right
+				// balanced K-way split: cutting at the largest prefix that fits would leave near-empty right
 				// siblings that collapse occupancy to ~20% under random inserts (a full left page re-splits on
 				// its very next insert); aiming each part at total/K keeps post-split occupancy near half, and
 				// the hard per-page limit still absorbs the adversarial giant-cell cases
-				long fillCeiling = !isInternal && maxLeafFillBytes > 0 ? Math.Min(maxLeafFillBytes, usable) : usable;
+				long fillCeiling = maxLeafFillBytes > 0 ? Math.Min(maxLeafFillBytes, pageSize) : pageSize;
 				int partCount = (int) ((totalBytes + fillCeiling - 1) / fillCeiling);
 
-				if (!isInternal && partCount > 1 && SplitDiagnostics is { } diag)
-				{
-					// re-derive the run's own LCP for the report; the sizing above already used it
-					int reportLcp = 0;
-					if (cells.Length > 1)
-					{
-						var probe = ArrayPool<byte>.Shared.Rent(2 * FdbLiteTreePage.MaxKeyLength);
-						try
-						{
-							var sp = sourcePrefixLength > 0 ? FdbLiteTreePage.GetPagePrefix(sourcePage, isInternal: false) : default;
-							var lo = MaterializeKey(cells[0], sourcePage, sp, probe.AsSpan(0, FdbLiteTreePage.MaxKeyLength));
-							var hi = MaterializeKey(cells[^1], sourcePage, sp, probe.AsSpan(FdbLiteTreePage.MaxKeyLength, FdbLiteTreePage.MaxKeyLength));
-							reportLcp = FdbLiteTreePage.CommonPrefixLength(lo, hi);
-						}
-						finally { ArrayPool<byte>.Shared.Return(probe); }
-					}
-					long sourceLive = sourcePage.IsEmpty ? 0 : FdbLiteTreePage.LeafLiveBytes(sourcePage);
-					diag(cells.Length, totalBytes, (int) fillCeiling, partCount, sourcePrefixLength, reportLcp, sourceLive);
-				}
-				// The balance target is recomputed from what is STILL LEFT, not fixed once at total/partCount.
+				// The balance target is recomputed from what is still left, not fixed once at total/partCount.
 				//
 				// Fixing it strands a tail, and that tail was the engine's largest space defect. Every part pays
 				// the per-page fixed overhead (header, prefix region, its own slot directory) in full, but a
 				// target of total/K silently assumes that overhead is shared across the K parts. So K parts sized
-				// at total/K hold slightly LESS than the run, and the leftover becomes an extra, nearly empty
+				// at total/K hold slightly less than the run, and the leftover becomes an extra, nearly empty
 				// page. Measured before this change: a two-way split of a 1,717-cell leaf emitted parts of 854,
-				// 854 and NINE cells, on every split, which is what drove leaf fill on random inserts down to
+				// 854 and nine cells, on every split, which is what drove leaf fill on random inserts down to
 				// 31% (against 99% sequential) and the store to several times its logical size.
 				//
 				// Dividing what remains by the parts that remain makes the last part's target the whole
@@ -1820,7 +1764,6 @@ namespace FoundationDB.FdbLite
 				int remainingParts = partCount;
 
 				int start = 0;
-				uint partLeftmost = leftmostChild;
 				byte[]? partSeparator = null;
 				while (true)
 				{
@@ -1829,72 +1772,23 @@ namespace FoundationDB.FdbLite
 						: long.MaxValue;
 
 					// extend the part up to the balance target, never past the page capacity
-					long bytes = 0;
-					int end = start;
-					if (isInternal)
-					{
-						while (end < cells.Length)
-						{
-							long next = bytes + CellFootprint(cells[end], isInternal);
-							if (next > usable)
-							{
-								break;
-							}
-							if (end > start && next > targetBytes)
-							{ // the boundary cell rides into the next part
-								break;
-							}
-							bytes = next;
-							end++;
-						}
-					}
-					else
-					{
-						end = LeafPartEnd(cells, start, sourcePage, sourcePrefixLength, targetBytes, pageSize, partScratch.AsSpan(0, FdbLiteTreePage.MaxKeyLength), out bytes);
-					}
+					int end = LeafPartEnd(cells, start, sourcePage, sourcePrefixLength, targetBytes, pageSize, partScratch.AsSpan(0, FdbLiteTreePage.MaxKeyLength), out long bytes);
 
-					// on an internal boundary the boundary cell is PROMOTED: its child seeds the next part, its key separates
-					int nextStart;
-					byte[]? nextSeparator = null;
-					uint nextLeftmost = 0;
-					if (end < cells.Length)
-					{
-						if (isInternal)
-						{
-							var boundary = cells[end].ResolveKey(sourcePage);
-							int keyLen = BinaryPrimitives.ReadUInt16LittleEndian(boundary[4..]);
-							nextSeparator = boundary.Slice(6, keyLen).ToArray();
-							nextLeftmost = BinaryPrimitives.ReadUInt32LittleEndian(boundary);
-							nextStart = end + 1;
-						}
-						else
-						{
-							// The separator is promoted to the PARENT, which shares no prefix with this leaf, so it has
-							// to be the WHOLE key. A cell gathered from a prefix-stripped page holds only its suffix,
-							// and handing that up produces a parent whose separators are shorter than the keys they
-							// route, which mis-sorts the tree rather than failing loudly.
-							nextSeparator = WholeKeyOf(cells[end], sourcePage);
-							nextStart = end;
-						}
-					}
-					else
-					{
-						nextStart = end;
-					}
+					// The separator goes to the parent, which shares no prefix with this leaf: it must be the whole key.
+					// A cell of a page with a prefix only holds the suffix.
+					var nextSeparator = end < cells.Length ? WholeKeyOf(cells[end], sourcePage) : null;
 
 					// write this part: the first one lands on the original page (copy-on-write applies), the rest are fresh
-					FdbLitePageHeader.Format(image, type, this.Generation);
+					FdbLitePageHeader.Format(image, FdbLitePageType.Leaf, this.Generation);
 					if (carriedEpisodes != 0) { FdbLitePageHeader.SetVolatilityEpisodes(image, carriedEpisodes); }
-					if (isInternal) { FdbLiteTreePage.SetLeftmostChild(image, partLeftmost); }
-					AppendCells(image, isInternal, sourcePage, cells, start, end);
+					AppendCells(image, sourcePage, cells, start, end);
 					uint reusing = partSeparator == null ? oldPageId : 0;
 					uint id = WritePage(reusing, image);
 					if (OpLog is { } log)
 					{
-						// "+" means a page that did NOT exist before this call: either a part beyond the first
-						// (which always allocates) or a build with no source page at all. This is the ONLY place
-						// a tree page is created, so a count of these records by caller is exhaustive.
-						string tag = reusing == 0 ? (isInternal ? "NODE+" : "LEAF+") : (isInternal ? "NODE=" : "LEAF=");
+						// "+" means a page that did not exist before this call: either a part beyond the first
+						// (which always allocates) or a build with no source page at all
+						string tag = reusing == 0 ? "LEAF+" : "LEAF=";
 						log($"{tag}\t{id}\tfrom={caller}\tpart={(partSeparator == null ? 0 : (siblings?.Count ?? 0) + 1)}\tcells={end - start}\tsrc={oldPageId}\tparts={partCount}");
 					}
 					if (partSeparator == null)
@@ -1906,7 +1800,7 @@ namespace FoundationDB.FdbLite
 						(siblings ??= [ ]).Add((partSeparator.AsSlice(), id));
 					}
 
-					if (nextStart >= cells.Length && nextSeparator == null)
+					if (nextSeparator == null)
 					{
 						break;
 					}
@@ -1916,22 +1810,8 @@ namespace FoundationDB.FdbLite
 					remainingBytes -= bytes;
 					if (remainingParts > 1) { remainingParts--; }
 
-					start = nextStart;
+					start = end;
 					partSeparator = nextSeparator;
-					partLeftmost = nextLeftmost;
-
-					if (start >= cells.Length && isInternal)
-					{ // the last cell got promoted: the final part is a leftmost-only internal page (degenerate but legal)
-						FdbLitePageHeader.Format(image, type, this.Generation);
-						FdbLiteTreePage.SetLeftmostChild(image, partLeftmost);
-						AppendCells(image, isInternal, sourcePage, cells, 0, 0);
-						uint tailId = WritePage(0, image);
-						// wrapped, not copied: a split emits one or two separators, so the per-separator array it
-						// already allocated is not worth pooling away (the GRAFT path, which emits hundreds, packs
-						// them into one rented buffer instead - see GraftedSiblings)
-						(siblings ??= [ ]).Add((partSeparator!.AsSlice(), tailId));
-						break;
-					}
 				}
 
 				if (siblings != null)
@@ -1970,7 +1850,7 @@ namespace FoundationDB.FdbLite
 			return whole;
 		}
 
-		/// <summary>Assembles a gathered cell's WHOLE key, which a page-backed cell does not hold contiguously once its page strips a prefix.</summary>
+		/// <summary>Assembles a gathered cell's whole key, which a page-backed cell does not hold contiguously once its page strips a prefix.</summary>
 		/// <remarks>Used only to compute the prefix of a page being built, which needs two whole keys and not the run, so this stays off the per-cell path.</remarks>
 		private static ReadOnlySpan<byte> MaterializeKey(in CellRef cell, ReadOnlySpan<byte> sourcePage, ReadOnlySpan<byte> sourcePrefix, Span<byte> scratch)
 		{
@@ -1984,16 +1864,11 @@ namespace FoundationDB.FdbLite
 			return scratch[..(sourcePrefix.Length + stored.Length)];
 		}
 
-		/// <summary>Bytes one cell costs in a page, its slot included: an internal cell is contiguous, a leaf cell pays the fixed overhead of its two-region entry.</summary>
-		/// <remarks>For a LEAF this is only the prefix-independent part; what the key itself costs depends on the prefix of the page it lands on, which is what <see cref="LeafRunBytes"/> accounts for.</remarks>
-		private static int CellFootprint(in CellRef cell, bool isInternal)
-			=> isInternal ? cell.KeyLength + 2 : cell.PayloadLength + FdbLiteTreePage.LeafCellOverhead;
-
 		/// <summary>End (exclusive) of the leaf part starting at <paramref name="start"/>: the longest run that stays within <paramref name="targetBytes"/> and never exceeds <paramref name="pageSize"/>, with the bytes it occupies.</summary>
 		/// <param name="scratch">Working buffer of at least <see cref="FdbLiteTreePage.MaxKeyLength"/> bytes, for materializing the part's first key.</param>
 		/// <param name="bytes">Footprint of the returned part, on the same basis as <see cref="LeafRunBytes"/>.</param>
 		/// <remarks>
-		/// <para>A leaf part is measured against the prefix IT will strip, which shrinks as the part grows and makes
+		/// <para>A leaf part is measured against the prefix it will strip, which shrinks as the part grows and makes
 		/// every cell already in it a byte or more longer. So the cost of the whole part is recomputed on each
 		/// candidate rather than accumulated per cell: an incremental sum cannot express "the cell I just added made
 		/// all the previous ones bigger".</para>
@@ -2036,13 +1911,13 @@ namespace FoundationDB.FdbLite
 			return end;
 		}
 
-		/// <summary>Length of a leaf cell's WHOLE key, putting back the prefix of the page it was gathered from.</summary>
+		/// <summary>Length of a leaf cell's whole key, putting back the prefix of the page it was gathered from.</summary>
 		private static int LeafWholeKeyLength(in CellRef cell, int sourcePrefixLength)
 			=> cell.Buffer is not null ? cell.KeyLength : sourcePrefixLength + cell.KeyLength;
 
-		/// <summary>Bytes a run of <paramref name="count"/> leaf cells needs in a page, INCLUDING the prefix region and with every key stored relative to <paramref name="lcp"/>.</summary>
+		/// <summary>Bytes a run of <paramref name="count"/> leaf cells needs in a page, including the prefix region and with every key stored relative to <paramref name="lcp"/>.</summary>
 		/// <remarks>
-		/// <para>Sizing a leaf run by the key lengths as stored in the SOURCE page is wrong whenever the destination strips a different prefix, and a carry inside a structured key forces exactly that: the shared run shortens, so every cell's stored key grows by the difference and a run planned to fit overruns the page. Everything else then behaves perfectly - each cell is written faithfully, executing a plan that was already wrong - so the damage shows up only as the two heaps crossing.</para>
+		/// <para>Sizing a leaf run by the key lengths as stored in the source page is wrong whenever the destination strips a different prefix, and a carry inside a structured key forces exactly that: the shared run shortens, so every cell's stored key grows by the difference and a run planned to fit overruns the page. Everything else then behaves perfectly - each cell is written faithfully, executing a plan that was already wrong - so the damage shows up only as the two heaps crossing.</para>
 		/// <para>A single-cell page strips nothing (there is no second key to share with), so its key is stored whole.</para>
 		/// </remarks>
 		private static long LeafRunBytes(int count, long sumWholeKeyLengths, long sumValueLengths, int lcp)
@@ -2055,7 +1930,7 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>Longest prefix <paramref name="first"/> shares with a cell's whole key, without materializing that key.</summary>
-		/// <remarks>Capped at <paramref name="cap"/> because the run's shared prefix only ever SHRINKS as the run grows, so the comparison never has to look past what is still shared.</remarks>
+		/// <remarks>Capped at <paramref name="cap"/> because the run's shared prefix only ever shrinks as the run grows, so the comparison never has to look past what is still shared.</remarks>
 		private static int LeafLcpWith(ReadOnlySpan<byte> first, in CellRef cell, ReadOnlySpan<byte> sourcePage, ReadOnlySpan<byte> sourcePrefix, int cap)
 		{
 			var stored = cell.ResolveKey(sourcePage);
@@ -2073,72 +1948,56 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>Appends cells [<paramref name="start"/>, <paramref name="end"/>) (already in key order) to a freshly formatted page image.</summary>
-		private static void AppendCells(Span<byte> image, bool isInternal, ReadOnlySpan<byte> sourcePage, ReadOnlySpan<CellRef> cells, int start, int end)
+		private static void AppendCells(Span<byte> image, ReadOnlySpan<byte> sourcePage, ReadOnlySpan<CellRef> cells, int start, int end)
 		{
 			int count = end - start;
 
-			if (!isInternal)
+			// A cell gathered from a page that stripped a prefix carries only its suffix, while a freshly built
+			// cell carries a whole key. So a key here is conceptually (sourcePrefix if page-backed) + stored, and
+			// the prefix this page will strip is computed over those whole keys.
+			var sourcePrefix = sourcePage.Length > 0 && FdbLitePageHeader.GetCellCount(sourcePage) > 0
+				? FdbLiteTreePage.GetPagePrefix(sourcePage, isInternal: false)
+				: default;
+
+			// only the first and last keys are assembled, never the whole run: the run is in key order, so the
+			// prefix shared by all of its keys is the one shared by those two, and the middle cannot diverge and
+			// then converge again
+			var keyScratch = ArrayPool<byte>.Shared.Rent(2 * FdbLiteTreePage.MaxKeyLength);
+			int prefixLen;
+			try
 			{
-				// A cell gathered from a page that stripped a prefix carries only its SUFFIX, while a freshly built
-				// cell carries a whole key. So a key here is conceptually (sourcePrefix if page-backed) + stored, and
-				// the prefix this page will strip is computed over those whole keys.
-				var sourcePrefix = sourcePage.Length > 0 && FdbLitePageHeader.GetCellCount(sourcePage) > 0
-					? FdbLiteTreePage.GetPagePrefix(sourcePage, isInternal: false)
-					: default;
+				var firstKey = MaterializeKey(cells[start], sourcePage, sourcePrefix, keyScratch.AsSpan(0, FdbLiteTreePage.MaxKeyLength));
+				var lastKey = MaterializeKey(cells[end - 1], sourcePage, sourcePrefix, keyScratch.AsSpan(FdbLiteTreePage.MaxKeyLength, FdbLiteTreePage.MaxKeyLength));
+				prefixLen = count > 1 ? FdbLiteTreePage.CommonPrefixLength(firstKey, lastKey) : 0;
 
-				// only the FIRST and LAST keys are assembled, never the whole run: the run is in key order, so the
-				// prefix shared by all of its keys is the one shared by those two, and the middle cannot diverge and
-				// then converge again
-				var keyScratch = ArrayPool<byte>.Shared.Rent(2 * FdbLiteTreePage.MaxKeyLength);
-				int prefixLen;
-				try
-				{
-					var firstKey = MaterializeKey(cells[start], sourcePage, sourcePrefix, keyScratch.AsSpan(0, FdbLiteTreePage.MaxKeyLength));
-					var lastKey = MaterializeKey(cells[end - 1], sourcePage, sourcePrefix, keyScratch.AsSpan(FdbLiteTreePage.MaxKeyLength, FdbLiteTreePage.MaxKeyLength));
-					prefixLen = count > 1 ? FdbLiteTreePage.CommonPrefixLength(firstKey, lastKey) : 0;
-
-					// must precede the run: the prefix sits in front of the slot directory, so it decides where every
-					// offset in this page lands
-					FdbLiteTreePage.WriteLeafPrefix(image, firstKey[..prefixLen]);
-				}
-				finally
-				{
-					ArrayPool<byte>.Shared.Return(keyScratch);
-				}
-
-				var run = new FdbLiteTreePage.LeafRunWriter(image, count);
-				for (int i = start; i < end; i++)
-				{
-					var stored = cells[i].ResolveKey(sourcePage);
-					var value = cells[i].ResolveValue(sourcePage);
-					if (cells[i].Buffer is not null)
-					{ // a whole key: strip this page's prefix outright
-						run.Add(stored[prefixLen..], value, cells[i].Flags);
-					}
-					else if (prefixLen >= sourcePrefix.Length)
-					{ // the new prefix reaches into the stored suffix, so the remainder is one slice of it
-						run.Add(stored[(prefixLen - sourcePrefix.Length)..], value, cells[i].Flags);
-					}
-					else
-					{ // the new prefix is SHORTER, so what is stored gains back the tail of the old one: two spans, no copy
-						run.Add(sourcePrefix[prefixLen..], stored, value, cells[i].Flags);
-					}
-				}
-				run.Complete();
-				return;
+				// must precede the run: the prefix sits in front of the slot directory, so it decides where every
+				// offset in this page lands
+				FdbLiteTreePage.WriteLeafPrefix(image, firstKey[..prefixLen]);
+			}
+			finally
+			{
+				ArrayPool<byte>.Shared.Return(keyScratch);
 			}
 
-			// internal cells stay contiguous, packed down from the end of the page
-			int tail = image.Length;
+			var run = new FdbLiteTreePage.LeafRunWriter(image, count);
 			for (int i = start; i < end; i++)
 			{
-				var cell = cells[i].ResolveKey(sourcePage);
-				tail -= cell.Length;
-				cell.CopyTo(image[tail..]);
-				FdbLiteTreePage.SetSlot(image, isInternal, i - start, (ushort) tail);
+				var stored = cells[i].ResolveKey(sourcePage);
+				var value = cells[i].ResolveValue(sourcePage);
+				if (cells[i].Buffer is not null)
+				{ // a whole key: strip this page's prefix outright
+					run.Add(stored[prefixLen..], value, cells[i].Flags);
+				}
+				else if (prefixLen >= sourcePrefix.Length)
+				{ // the new prefix reaches into the stored suffix, so the remainder is one slice of it
+					run.Add(stored[(prefixLen - sourcePrefix.Length)..], value, cells[i].Flags);
+				}
+				else
+				{ // the new prefix is shorter, so what is stored gains back the tail of the old one: two spans, no copy
+					run.Add(sourcePrefix[prefixLen..], stored, value, cells[i].Flags);
+				}
 			}
-			FdbLitePageHeader.SetCellCount(image, (ushort) count);
-			FdbLitePageHeader.SetCellAreaOffset(image, count > 0 ? (ushort) tail : (ushort) 0);
+			run.Complete();
 		}
 
 		#endregion
@@ -2146,8 +2005,8 @@ namespace FoundationDB.FdbLite
 		#region Pre-commit consolidation...
 
 		// The pre-commit consolidation arm: dirty pages have not been written yet, so merging N of them into
-		// fewer REMOVES page writes from the flush and frees their pages immediately. The trigger is
-		// delete/shrink-driven underflow ONLY: a page that is under-full because its region is GROWING (a fresh
+		// fewer removes page writes from the flush and frees their pages immediately. The trigger is
+		// delete/shrink-driven underflow only: a page that is under-full because its region is growing (a fresh
 		// append page, a freshly split half) must never be repacked, or the next insert re-splits it - which is
 		// why candidacy comes from the mutation sites' notes and never from occupancy alone.
 
@@ -2197,7 +2056,7 @@ namespace FoundationDB.FdbLite
 		/// <summary>Merges under-full dirty leaf runs, best run first, until the caps (or the caller's budget) stop the loop.</summary>
 		/// <param name="maxRuns">Maximum candidate runs to merge</param>
 		/// <param name="maxInputPages">Hard cap on total input pages consumed (the adaptive budget's safety net)</param>
-		/// <param name="outOfBudget">Polled before each merge; <c>true</c> stops the loop THERE - the candidate order itself stays deterministic, so two runs of the same commit differ at most in a suffix of the merge list</param>
+		/// <param name="outOfBudget">Polled before each merge; <c>true</c> stops the loop there - the candidate order itself stays deterministic, so two runs of the same commit differ at most in a suffix of the merge list</param>
 		/// <returns>Runs merged and net pages freed</returns>
 		public (int RunsMerged, int PagesFreed) ConsolidateUnderflow(int maxRuns, int maxInputPages = int.MaxValue, Func<bool>? outOfBudget = null)
 		{
@@ -2283,7 +2142,7 @@ namespace FoundationDB.FdbLite
 					return;
 				}
 
-				// maximal stretches of candidate children (noted at a delete/shrink site AND still under U)
+				// maximal stretches of candidate children (noted at a delete/shrink site and still under U)
 				int stretchStart = -1;
 				for (int i = 0; i <= childCount; i++)
 				{
@@ -2311,7 +2170,7 @@ namespace FoundationDB.FdbLite
 			}
 		}
 
-		/// <summary>True when the child at <paramref name="childIndex"/> is a COLD sparse leaf: clean (a page dirtied this generation is not cold, which is also what keeps a freshly split half out) and itself under the underflow threshold. Reading it is the writer's ordinary verified first touch, the cost the ruling priced at ~one cold read per extra page freed.</summary>
+		/// <summary>True when the child at <paramref name="childIndex"/> is a cold sparse leaf: clean (a page dirtied this generation is not cold, which is also what keeps a freshly split half out) and itself under the underflow threshold. Reading it is the writer's ordinary verified first touch, the cost the ruling priced at ~one cold read per extra page freed.</summary>
 		private bool IsColdSparseChild(ReadOnlySpan<byte> parent, int childIndex, int childCount)
 		{
 			if (childIndex < 0 || childIndex >= childCount)
@@ -2410,7 +2269,7 @@ namespace FoundationDB.FdbLite
 		/// <returns>Pages actually freed (the emission's real part count can differ from the sizing estimate by a page)</returns>
 		private int MergeConsolidationRun(ConsolidationRun run)
 		{
-			// extent cells travel as their descriptors: the extents themselves do not move and must NOT be
+			// extent cells travel as their descriptors: the extents themselves do not move and must not be
 			// freed - only the emptied leaf pages are
 			var merged = MergeConsolidationCellsStreamed(run.InputIds, run.FillCeiling, caller: nameof(MergeConsolidationRun));
 			for (int p = 1; p < run.InputIds.Length; p++)
@@ -2440,12 +2299,12 @@ namespace FoundationDB.FdbLite
 
 		#region Background vacuum...
 
-		// A vacuum step is an ordinary writer generation with NO logical changes: descend by the occupancy
+		// A vacuum step is an ordinary writer generation with no logical changes: descend by the occupancy
 		// aggregates to the worst leaf-parent, gather the live cells of a run of adjacent sparse leaves, and
 		// re-emit them at the volatility-adaptive fill target. Same primitives as everything else; candidacy
-		// is OCCUPANCY here (not the delete-site notes), which is what lets whatever the pre-commit arm
-		// skipped on budget fall to this arm by construction. Cross-parent consolidation is in scope HERE and
-		// only here: a run may extend across ONE leaf-parent boundary into the forward neighbor's leading
+		// is occupancy here (not the delete-site notes), which is what lets whatever the pre-commit arm
+		// skipped on budget fall to this arm by construction. Cross-parent consolidation is in scope here and
+		// only here: a run may extend across one leaf-parent boundary into the forward neighbor's leading
 		// sparse leaves (ponytail: one boundary per step, and the neighbor keeps its last leaf so the join
 		// separator always exists one level down; longer chains take one extra step each).
 
@@ -2455,7 +2314,7 @@ namespace FoundationDB.FdbLite
 			public int PagesFreed => this.InputPages - this.OutputPages;
 		}
 
-		/// <summary>Descends to the worst-occupancy leaf-parent and merges its best run of adjacent sparse leaves (possibly extending over one boundary); all-zero when nothing viable exists, in which case NOTHING was allocated or written and the generation can be abandoned.</summary>
+		/// <summary>Descends to the worst-occupancy leaf-parent and merges its best run of adjacent sparse leaves (possibly extending over one boundary); all-zero when nothing viable exists, in which case nothing was allocated or written and the generation can be abandoned.</summary>
 		public VacuumOutcome VacuumWorstRegion(int maxInputPages)
 		{
 			Contract.GreaterOrEqual(maxInputPages, 2);
@@ -2562,7 +2421,7 @@ namespace FoundationDB.FdbLite
 			return new(best.InputIds.Length, best.InputIds.Length - freed, CrossedParentBoundary: false);
 		}
 
-		/// <summary>Everything a cross-parent merge needs, captured against the ORIGINAL tree before any surgery.</summary>
+		/// <summary>Everything a cross-parent merge needs, captured against the original tree before any surgery.</summary>
 		private readonly record struct CrossParentRun(
 			uint[] Path1Pages, int[] Path1Children, int Depth1, uint Parent1Id, int FirstChildIndex,
 			uint[] Path2Pages, int[] Path2Children, int Depth2, uint Parent2Id, int ConsumedFromParent2,
@@ -2588,7 +2447,7 @@ namespace FoundationDB.FdbLite
 				return null;
 			}
 
-			// path to the neighbor: shared up to the join, its NEXT child there, then leftmost all the way down
+			// path to the neighbor: shared up to the join, its next child there, then leftmost all the way down
 			var path2Pages = new uint[MaxDepth];
 			var path2Children = new int[MaxDepth];
 			pathPages[..depth].CopyTo(path2Pages);
@@ -2616,7 +2475,7 @@ namespace FoundationDB.FdbLite
 			int p1ChildCount = FdbLiteTreePage.GetChildCount(parent);
 			int p1RunLength = p1ChildCount - firstChild;
 
-			// the neighbor's leading sparse leaves, keeping its LAST leaf whatever happens: the join separator
+			// the neighbor's leading sparse leaves, keeping its last leaf whatever happens: the join separator
 			// must exist one level down (its cell b), and a fully consumed neighbor would push the surgery
 			// into an unbounded ancestor cascade
 			int consumable = 0;
@@ -2683,7 +2542,7 @@ namespace FoundationDB.FdbLite
 				joinLevel, joinSeparator, inputIds, fillCeiling, inputIds.Length - outputParts);
 		}
 
-		/// <summary>Executes a cross-parent merge: one emission, both leaf-parents rebuilt, and ONE combined bottom-up ascent that rebuilds every ancestor at most once and moves the join separator where the cells went.</summary>
+		/// <summary>Executes a cross-parent merge: one emission, both leaf-parents rebuilt, and one combined bottom-up ascent that rebuilds every ancestor at most once and moves the join separator where the cells went.</summary>
 		private VacuumOutcome ExecuteCrossParentRun(in CrossParentRun run)
 		{
 			var merged = MergeConsolidationCellsStreamed(run.InputIds, run.FillCeiling, caller: nameof(ExecuteCrossParentRun));
@@ -2692,7 +2551,7 @@ namespace FoundationDB.FdbLite
 				FreePage(run.InputIds[p]);
 			}
 
-			// both leaf-parents rebuilt against their ORIGINAL images, then one combined ascent
+			// both leaf-parents rebuilt against their original images, then one combined ascent
 			int p1LastChild = FdbLiteTreePage.GetChildCount(ReadPage(run.Parent1Id)) - 1;
 			var outcome1 = RebuildInternalReplaceRun(run.Parent1Id, run.FirstChildIndex, p1LastChild, merged);
 			var outcome2 = RebuildInternalDropLeadingChildren(run.Parent2Id, run.ConsumedFromParent2);
@@ -2717,7 +2576,7 @@ namespace FoundationDB.FdbLite
 			return RebuildInternalDropLeadingChildrenStreamed(pageId, page, cellCount, dropCount);
 		}
 
-		/// <summary>Rebuilds the JOIN ancestor: the left-path child carries the merge's parts, the right-path child is the neighbor's rebuilt remainder, and the separator between them moves to <paramref name="joinSeparator"/> - the bound of the cells that stayed behind.</summary>
+		/// <summary>Rebuilds the join ancestor: the left-path child carries the merge's parts, the right-path child is the neighbor's rebuilt remainder, and the separator between them moves to <paramref name="joinSeparator"/> - the bound of the cells that stayed behind.</summary>
 		private RebuildResult RebuildInternalJoin(uint pageId, int leftChildIndex, in RebuildResult left, in RebuildResult right, byte[] joinSeparator)
 		{
 			Contract.Debug.Requires(right.Siblings is null, "the right side only shrinks");
@@ -2726,7 +2585,7 @@ namespace FoundationDB.FdbLite
 			return RebuildInternalJoinStreamed(pageId, page, cellCount, leftChildIndex, in left, in right, joinSeparator);
 		}
 
-		/// <summary>The two-path ascent of a cross-parent merge: each side climbs to (not including) the join level, the join ancestor is rebuilt ONCE with both sides and the moved separator, and one ordinary ascent continues above it.</summary>
+		/// <summary>The two-path ascent of a cross-parent merge: each side climbs to (not including) the join level, the join ancestor is rebuilt once with both sides and the moved separator, and one ordinary ascent continues above it.</summary>
 		/// <remarks>Every page along both paths is rebuilt at most once, strictly bottom-up, each read against its pre-surgery image - which is what makes the recorded paths safe to use without re-descending between the surgeries.</remarks>
 		private void AscendPatchPair(
 			uint[] path1Pages, int[] path1Children, int depth1, RebuildResult outcome1,
@@ -2786,7 +2645,7 @@ namespace FoundationDB.FdbLite
 			}
 		}
 
-		/// <summary>True when moving the minimal run of boundary cells into <paramref name="sibling"/> would have let the rest of the split run fit ONE page, with every run sized against the prefix it would actually strip.</summary>
+		/// <summary>True when moving the minimal run of boundary cells into <paramref name="sibling"/> would have let the rest of the split run fit one page, with every run sized against the prefix it would actually strip.</summary>
 		/// <param name="sibling">The dirty image of the adjacent recipient leaf</param>
 		/// <param name="parts">The split's freshly written part pages, in key order</param>
 		/// <param name="fromLowEdge">True to move the run's lowest cells into the left sibling, false to move its highest into the right one</param>
@@ -2827,7 +2686,7 @@ namespace FoundationDB.FdbLite
 				}
 
 				// minimal move found (a larger one only loads the recipient more): does the recipient take it,
-				// sized against ITS post-move prefix, which the arriving foreign keys may shorten?
+				// sized against its post-move prefix, which the arriving foreign keys may shorten?
 				int sibCount = 0;
 				long sibWhole = 0, sibValue = 0;
 				AccumulateLeafCells(sibling, ref sibCount, ref sibWhole, ref sibValue);
@@ -2898,7 +2757,7 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>Records a page image for this generation: in place when this generation owns the page, else copy-on-write to a fresh page (queueing the old one for delayed free).</summary>
-		/// <remarks>The image is buffered, NOT written: it reaches the pager at <see cref="FlushDirtyPages"/>, sealed once, however many times this generation modified it.</remarks>
+		/// <remarks>The image is buffered, not written: it reaches the pager at <see cref="FlushDirtyPages"/>, sealed once, however many times this generation modified it.</remarks>
 		private uint WritePage(uint oldPageId, ReadOnlySpan<byte> image)
 		{
 			uint id;
@@ -2956,7 +2815,7 @@ namespace FoundationDB.FdbLite
 				=> new(a.Entries + b.Entries, a.KeyBytes + b.KeyBytes, a.ValueBytes + b.ValueBytes, a.LeafLiveBytes + b.LeafLiveBytes, a.Leaves + b.Leaves, a.ExtentBlocks + b.ExtentBlocks);
 		}
 
-		/// <summary>Stamps the subtree aggregates into every dirty INTERNAL page, bottom-up, before the images are sealed.</summary>
+		/// <summary>Stamps the subtree aggregates into every dirty internal page, bottom-up, before the images are sealed.</summary>
 		/// <remarks>
 		/// <para>This is free of extra page writes by the dirty-chain invariant: every page whose numbers changed has its whole ancestor chain in this generation's dirty set, so the pass recurses over dirty pages only. The totals of a page that replaces a committed page are the totals of that page, minus the children that it lost, plus the children that it gained. Any other page takes the sum of its children. Both forms read the header of a clean child, which is exact because the same pass wrote it.</para>
 		/// <para>Dirty leaves are already exact: the run writer and the in-place mutation paths maintain their aggregate block as they go.</para>
@@ -3058,7 +2917,7 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>Seals and writes every page image this generation is holding, then releases them.</summary>
-		/// <remarks>Called by the engine before the commit protocol's first flush barrier, and wherever the writer must let a raw pager read observe its work. Ordering of the two commit barriers is unaffected: this only decides WHEN the data blocks are handed over, never that they are handed over after the header.</remarks>
+		/// <remarks>Called by the engine before the commit protocol's first flush barrier, and wherever the writer must let a raw pager read observe its work. Ordering of the two commit barriers is unaffected: this only decides when the data blocks are handed over, never that they are handed over after the header.</remarks>
 		public void FlushDirtyPages() => FlushDirtyPages(manifest: null);
 
 		/// <inheritdoc cref="FlushDirtyPages()"/>
@@ -3085,13 +2944,13 @@ namespace FoundationDB.FdbLite
 			foreach (var id in ids)
 			{
 				var image = this.Dirty[id];
-				// the stamp says which generation PUBLISHED the page, and a verbatim-copied image still carries
+				// the stamp says which generation published the page, and a verbatim-copied image still carries
 				// its source's; every dirty image passes through here exactly once, so this is where it is true
 				FdbLitePageHeader.SetGeneration(image, this.Generation);
 				FdbLitePageHeader.Seal(image, id);
 				this.Pager.WriteBlocks(id, image);
 				manifest?.AddPage(id, FdbLitePageHeader.GetChecksum(image));
-				// this process computed these bytes, so their first READ needs no checksum verification:
+				// this process computed these bytes, so their first read needs no checksum verification:
 				// without this, a build-then-scan in one open re-hashes its whole store (measured +2.2 us/op
 				// on value scans - the 2026-08-06 range-scan regression)
 				this.Pager.MarkTouched(id);

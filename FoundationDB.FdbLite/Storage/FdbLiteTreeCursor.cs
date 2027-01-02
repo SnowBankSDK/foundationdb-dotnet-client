@@ -30,7 +30,7 @@ namespace FoundationDB.FdbLite
 	/// <summary>Point reads over a committed tree generation.</summary>
 	/// <remarks>
 	/// <para>Returned spans point into pager memory: valid while the generation stays pinned, engine-internal per the memory-safety contract (what leaves the engine is a copy or a delegate-scoped span).</para>
-	/// <para>Read-path verification is FIRST TOUCH PER OPEN: the first time any read enters a page (or resolves an extent) since the pager opened, its checksum is verified and corruption throws with the block named - gated by <see cref="IFdbLitePager.MarkTouched"/>, so the warm path pays one bitmap test. Rot that develops after a block's first touch is the offline audit's to find.</para>
+	/// <para>Read-path verification is first touch per open: the first time any read enters a page (or resolves an extent) since the pager opened, its checksum is verified and corruption throws with the block named - gated by <see cref="IFdbLitePager.MarkTouched"/>, so the warm path pays one bitmap test. Rot that develops after a block's first touch is the offline audit's to find.</para>
 	/// </remarks>
 	public static class FdbLiteTreeReader
 	{
@@ -93,7 +93,7 @@ namespace FoundationDB.FdbLite
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		internal static ReadOnlySpan<byte> ResolveLeafValue(IFdbLitePager pager, ReadOnlySpan<byte> leaf, int slot)
 		{
-			// ONE pass: asking for the flag and then the value walked the cell's whole entry chain twice, per row
+			// One pass: asking for the flag and then the value walked the cell's whole entry chain twice, per row
 			var (offset, length, flags) = FdbLiteTreePage.LeafValueAndFlags(leaf, slot);
 			if ((flags & FdbLiteTreePage.FlagValueIsExtent) == 0)
 			{
@@ -122,7 +122,7 @@ namespace FoundationDB.FdbLite
 
 	/// <summary>Ordered bidirectional cursor over a committed tree generation.</summary>
 	/// <remarks>
-	/// <para>The tree has no leaf sibling links (COW would cascade through them), so the cursor carries the root-to-leaf path and steps through parents. Exposed key/value spans point into pager memory and are valid while the generation stays pinned.</para>
+	/// <para>The tree has no leaf sibling links (copy-on-write would cascade through them), so the cursor carries the root-to-leaf path and steps through parents. Exposed key/value spans point into pager memory and are valid while the generation stays pinned.</para>
 	/// <para>Seek semantics match the committed-store seam: <see cref="SeekFloor"/> positions on the largest key below (or at) the pivot, <see cref="SeekCeiling"/> on the smallest at/above it.</para>
 	/// </remarks>
 	public struct FdbLiteTreeCursor
@@ -174,7 +174,7 @@ namespace FoundationDB.FdbLite
 		/// <summary>Key at the current position.</summary>
 		/// <remarks>
 		/// <para>Points straight at pager memory (valid while the generation is pinned) for a page that strips no prefix, which is the common case and costs nothing.</para>
-		/// <para>When the page DOES strip a prefix there is no contiguous whole key anywhere in it, so one is assembled into cursor-owned scratch. That is a copy per key, and it is the reason searching should compare against the page prefix and the suffix separately rather than asking for this: a probe never needs the assembled key, only a caller that genuinely wants the whole bytes does.</para>
+		/// <para>When the page does strip a prefix there is no contiguous whole key anywhere in it, so one is assembled into cursor-owned scratch. That is a copy per key, and it is the reason searching should compare against the page prefix and the suffix separately rather than asking for this: a probe never needs the assembled key, only a caller that genuinely wants the whole bytes does.</para>
 		/// </remarks>
 		public ReadOnlySpan<byte> CurrentKey
 		{
@@ -209,8 +209,8 @@ namespace FoundationDB.FdbLite
 
 		/// <summary>Storage of the current leaf, resolved through the pager once per LEAF rather than two to three times per row.</summary>
 		/// <remarks>
-		/// <para>A pager read is not free even inlined: a disposed check, three always-on preconditions and a region lookup, paid by <see cref="CurrentKey"/> and <see cref="CurrentValue"/> on every row. The legacy prototype keeps a page POINTER on its cursor, which is why its per-row access is so much cheaper; <see cref="FdbLitePageRef"/> is that pointer with the array-backed pagers covered.</para>
-		/// <para>Self-invalidating on the page id, so no seek path has to remember to clear it. Sound because a cursor runs over a COMMITTED generation: the pages under it are immutable for as long as the pin is held, and the ref's lifetime is exactly the lifetime of the span <see cref="IFdbLitePager.ReadBlocks"/> already hands out.</para>
+		/// <para>A pager read is not free even inlined: a disposed check, three always-on preconditions and a region lookup, paid by <see cref="CurrentKey"/> and <see cref="CurrentValue"/> on every row. The legacy prototype keeps a page pointer on its cursor, which is why its per-row access is so much cheaper; <see cref="FdbLitePageRef"/> is that pointer with the array-backed pagers covered.</para>
+		/// <para>Self-invalidating on the page id, so no seek path has to remember to clear it. Sound because a cursor runs over a committed generation: the pages under it are immutable for as long as the pin is held, and the ref's lifetime is exactly the lifetime of the span <see cref="IFdbLitePager.ReadBlocks"/> already hands out.</para>
 		/// </remarks>
 		private FdbLitePageRef CachedLeaf;
 
@@ -245,7 +245,7 @@ namespace FoundationDB.FdbLite
 			return this.CachedCellCount;
 		}
 
-		/// <summary>Reads a page the cursor is ENTERING (seek and sibling steps): first-touch verified. <see cref="ReadLeaf"/> re-reads the already-entered leaf and stays raw, so the per-row paths pay nothing.</summary>
+		/// <summary>Reads a page the cursor is entering (seek and sibling steps): first-touch verified. <see cref="ReadLeaf"/> re-reads the already-entered leaf and stays raw, so the per-row paths pay nothing.</summary>
 		private ReadOnlySpan<byte> ReadPage(uint pageId) => FdbLiteTreeReader.ReadPageVerified(this.Pager, pageId);
 
 		/// <summary>Positions on the smallest key of the tree.</summary>

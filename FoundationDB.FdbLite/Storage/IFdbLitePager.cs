@@ -31,7 +31,7 @@ namespace FoundationDB.FdbLite
 	/// <remarks>
 	/// <para>Blocks (<see cref="FdbLiteGeometry.BlockSize"/>) are the allocation unit. The file is presented as fixed-size mapping regions; a read never crosses a region boundary, which is why the allocator never places a page or extent across one (<see cref="RegionSizeInBlocks"/>).</para>
 	/// <para><see cref="ReadBlocks"/> hands out read-only spans over the pager's own memory (mapped regions, or heap arrays for the in-memory pager); the span stays valid until the blocks are reused or truncated - the engine's pin/horizon machinery provides that guarantee, and the read-only mapping makes stray writes fault at the culprit.</para>
-	/// <para>Writes are positional and only durable after <see cref="Flush"/>; the two-fsync commit protocol is: write data blocks, Flush, write the snapshot header block, Flush.</para>
+	/// <para>Writes are positional and only durable after <see cref="Flush"/>; a commit writes its data blocks, then its commit slot. A large commit calls <see cref="Flush"/> before and after the slot, a small one only after it.</para>
 	/// </remarks>
 	public interface IFdbLitePager : IDisposable
 	{
@@ -48,7 +48,7 @@ namespace FoundationDB.FdbLite
 		/// <summary>Returns a read-only view over a contiguous run of blocks (which must not straddle a region boundary).</summary>
 		ReadOnlySpan<byte> ReadBlocks(uint firstBlock, int count);
 
-		/// <summary>Returns a HOLDABLE reference to a contiguous run of blocks, with the same validity contract as <see cref="ReadBlocks"/>.</summary>
+		/// <summary>Returns a holdable reference to a contiguous run of blocks, with the same validity contract as <see cref="ReadBlocks"/>.</summary>
 		/// <remarks>The scan path's per-leaf cache: a cursor (a plain struct, so it cannot hold a span) resolves the pager once per LEAF and reads rows off <see cref="FdbLitePageRef.Span"/>, instead of paying this interface two to three times per row.</remarks>
 		FdbLitePageRef ReadBlocksRef(uint firstBlock, int count);
 
@@ -73,7 +73,7 @@ namespace FoundationDB.FdbLite
 		/// <summary>Enables the first-touch tracking behind <see cref="IsTouched"/> (on by default). Turn off to measure the raw read path: readers then skip checksum verification entirely.</summary>
 		bool TrackFirstTouch { get; set; }
 
-		/// <summary>Forgets every recorded touch, so the next read of ANY block pays first-touch checksum verification again. The measurement counterpart of <see cref="TrackFirstTouch"/>: off = pretend everything is verified, reset = pretend nothing is.</summary>
+		/// <summary>Forgets every recorded touch, so the next read of any block pays first-touch checksum verification again. The measurement counterpart of <see cref="TrackFirstTouch"/>: off = pretend everything is verified, reset = pretend nothing is.</summary>
 		void ResetFirstTouch();
 
 		/// <summary>True when the content that starts at this block was already verified, or written, since this pager opened. Always true when <see cref="TrackFirstTouch"/> is off.</summary>
@@ -87,7 +87,7 @@ namespace FoundationDB.FdbLite
 
 	/// <summary>A reference to a run of blocks in a pager's own memory that a plain struct (a cursor) can hold across row accesses.</summary>
 	/// <remarks>
-	/// <para>Backed by a heap array (heap-pager regions, the writer overlay's buffered images) or by a raw pointer into a mapped region. It carries EXACTLY the lifetime of the span <see cref="IFdbLitePager.ReadBlocks"/> hands out: valid until the blocks are reused or truncated, which the engine's pin/horizon machinery guarantees for a pinned generation. Every state that would dangle this ref already dangles a plain <see cref="IFdbLitePager.ReadBlocks"/> span the same way.</para>
+	/// <para>Backed by a heap array (heap-pager regions, the writer overlay's buffered images) or by a raw pointer into a mapped region. It carries exactly the lifetime of the span <see cref="IFdbLitePager.ReadBlocks"/> hands out: valid until the blocks are reused or truncated, which the engine's pin/horizon machinery guarantees for a pinned generation. Every state that would dangle this ref already dangles a plain <see cref="IFdbLitePager.ReadBlocks"/> span the same way.</para>
 	/// <para><see cref="Span"/> is one branch and a span construction, no call: the reason this exists instead of a <see cref="ReadOnlyMemory{T}"/> (whose unmanaged backing would pay a virtual <c>GetSpan</c> per access, the very cost the cache removes).</para>
 	/// </remarks>
 	public readonly unsafe struct FdbLitePageRef
@@ -131,7 +131,7 @@ namespace FoundationDB.FdbLite
 
 		private readonly object GrowLock = new();
 
-		/// <summary>Forgets every touch, so the next read of ANY block pays first-touch verification again. Measurement aid (the deliberate cold-integrity scan); single-writer context assumed.</summary>
+		/// <summary>Forgets every touch, so the next read of any block pays first-touch verification again. Measurement aid (the deliberate cold-integrity scan); single-writer context assumed.</summary>
 		public void Reset()
 		{
 			lock (this.GrowLock)

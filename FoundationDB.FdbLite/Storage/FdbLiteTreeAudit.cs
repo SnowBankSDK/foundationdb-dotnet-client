@@ -27,10 +27,10 @@
 namespace FoundationDB.FdbLite
 {
 
-	/// <summary>Structural audit of a committed tree generation: checks each page against what its ANCESTORS say it must contain.</summary>
+	/// <summary>Structural audit of a committed tree generation: checks each page against what its ancestors say it must contain.</summary>
 	/// <remarks>
-	/// <para>This exists because a page-internal check cannot arbitrate a corrupt page. Whether keys ascend, whether the header agrees with the cells, whether a rebuild preserved what it was handed - all of those are computed FROM the page under suspicion, so a defect that still satisfies them is invisible no matter how carefully the check is written. A key that lost its last bytes is the standard example: it is a proper prefix of every key after it, so it sorts exactly where a search expects it and every ordering check passes.</para>
-	/// <para>A B+tree carries its own oracle. The separators on either side of a child were written by the PARENT, when that child was created, and they state what the child's key range must be. Nothing inside the child contributes to them, so comparing the two can settle what neither can settle alone. That is the check here, and it is the class of check that finds corruption a page cannot self-report.</para>
+	/// <para>This exists because a page-internal check cannot arbitrate a corrupt page. Whether keys ascend, whether the header agrees with the cells, whether a rebuild preserved what it was handed - all of those are computed from the page under suspicion, so a defect that still satisfies them is invisible no matter how carefully the check is written. A key that lost its last bytes is the standard example: it is a proper prefix of every key after it, so it sorts exactly where a search expects it and every ordering check passes.</para>
+	/// <para>A B+tree carries its own oracle. The separators on either side of a child were written by the parent, when that child was created, and they state what the child's key range must be. Nothing inside the child contributes to them, so comparing the two can settle what neither can settle alone. That is the check here, and it is the class of check that finds corruption a page cannot self-report.</para>
 	/// <para>Cost is one pass over every page, so this belongs in a verify mode, a test, or a debugging session - not on the read path.</para>
 	/// </remarks>
 	public static class FdbLiteTreeAudit
@@ -228,7 +228,7 @@ namespace FoundationDB.FdbLite
 				}
 
 				// the two heaps grow towards each other, so they crossing is the page holding more than it can:
-				// checked FIRST because every key it reports past that point is meaningless
+				// checked first because every key it reports past that point is meaningless
 				int keyEnd = FdbLiteTreePage.LeafKeyBase(page) + FdbLitePageHeader.GetKeyAreaLength(page);
 				int valueFloor = FdbLitePageHeader.GetCellAreaOffset(page);
 				if (count > 0 && valueFloor > 0 && keyEnd > valueFloor)
@@ -260,7 +260,7 @@ namespace FoundationDB.FdbLite
 				{
 					var key = WholeLeafKey(page, i);
 
-					// THE CROSS-LEVEL CHECK. The parent derived these bounds when it created this page, so a key
+					// The cross-level check. The parent derived these bounds when it created this page, so a key
 					// outside them is a disagreement between two independently written things - which is exactly
 					// what a page-internal check can never produce.
 					if (lower is not null && key.AsSpan().SequenceCompareTo(lower) < 0)
@@ -278,7 +278,7 @@ namespace FoundationDB.FdbLite
 					previous = key;
 
 					if ((FdbLiteTreePage.GetLeafFlags(page, i) & FdbLiteTreePage.FlagValueIsExtent) != 0)
-					{ // the read path verifies a page or extent only on its FIRST touch per open; the audit
+					{ // the read path verifies a page or extent only on its first touch per open; the audit
 					  // re-verifies unconditionally, so it also catches rot that develops after that first touch
 						var (start, blockCount, totalLength, checksum) = FdbLiteTreePage.GetLeafExtentDescriptor(page, i);
 						if (!context.Claim(start, (uint) blockCount, Owner.Extent, $"leaf {pageId} cell {i}"))
@@ -366,7 +366,7 @@ namespace FoundationDB.FdbLite
 			return whole;
 		}
 
-		/// <summary>Hex, with the length, because a key of the WRONG LENGTH is the interesting case and hex alone hides it.</summary>
+		/// <summary>Hex, with the length, because a key of the wrong length is the interesting case and hex alone hides it.</summary>
 		private static string Describe(byte[] key) => $"{Convert.ToHexString(key)}({key.Length}B)";
 
 	}

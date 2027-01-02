@@ -30,12 +30,12 @@ namespace FoundationDB.FdbLite
 	/// <summary>Slotted-page layout shared by leaf and internal tree pages.</summary>
 	/// <remarks>
 	/// <para>After the universal header: internal pages carry the leftmost child id (u32, which does not fit a u16 header field), then the page prefix, then the slot directory (u16, in key order, binary-searchable) growing up.</para>
-	/// <para><b>A leaf holds THREE regions</b>: <c>[header][prefix][slots -&gt;][key heap -&gt;][ free ][&lt;- value heap]</c>. A binary search reads the slot directory and the key heap, both contiguous and dense, and never touches the value heap until there is a hit. An interleaved key/value heap instead scatters ~11 probes of a 32 KiB leaf across most of the 4 KiB OS pages behind it.</para>
+	/// <para><b>A leaf holds three regions</b>: <c>[header][prefix][slots -&gt;][key heap -&gt;][ free ][&lt;- value heap]</c>. A binary search reads the slot directory and the key heap, both contiguous and dense, and never touches the value heap until there is a hit. An interleaved key/value heap instead scatters ~11 probes of a 32 KiB leaf across most of the 4 KiB OS pages behind it.</para>
 	/// <para><b>Leaf key-heap entry</b>: keyLen u16, key suffix bytes, value offset u16, value length u16, flags u8 (bit 0 = the value is an extent reference). <b>Value heap</b>: payload bytes only, or the extent descriptor. Per cell that is 9 bytes of overhead including the slot, against the 9 of the interleaved layout it replaces, so the locality is bought for nothing.</para>
 	/// <para><b>Slots are key-heap-relative.</b> The directory and the key heap grow towards the same end, so the heap's base moves whenever a slot is added; relative slots make that a memmove that invalidates nothing. Key-only pages (an index, whose values are empty) are all key heap, which is optimal for space and the worst case for that shift.</para>
 	/// <para>Internal pages keep one contiguous cell heap growing down from the page end, since a separator has no value to separate out.</para>
 	/// <para><b>Internal cell</b>: child page id u32, keyLen u16, separator key bytes. A page with N cells has N separators and N+1 children; child i (i &gt;= 1) covers keys &gt;= separator i-1, child 0 covers everything below separator 0.</para>
-	/// <para>A page is compact after a REBUILD; the in-place mutation paths (<see cref="TryOverwriteLeafValue"/>, <see cref="TryRelocateLeafValue"/>, <see cref="TryRemoveLeafCell"/>) deliberately leave dead bytes behind and book them in <see cref="FdbLitePageHeader.GetWastedBytes"/>, which only a rebuild reclaims. The free GAP is therefore not all of a page's free space.</para>
+	/// <para>A page is compact after a rebuild; the in-place mutation paths (<see cref="TryOverwriteLeafValue"/>, <see cref="TryRelocateLeafValue"/>, <see cref="TryRemoveLeafCell"/>) deliberately leave dead bytes behind and book them in <see cref="FdbLitePageHeader.GetWastedBytes"/>, which only a rebuild reclaims. The free gap is therefore not all of a page's free space.</para>
 	/// </remarks>
 	internal static class FdbLiteTreePage
 	{
@@ -176,8 +176,10 @@ namespace FoundationDB.FdbLite
 		// the key heap and never touches the value heap, which is the whole point of the layout.
 
 		/// <summary>Where the key heap starts: immediately after the slot directory, whose size depends on the cell count.</summary>
-		/// <remarks><b>Slots are key-heap-RELATIVE, so the key region can move freely.</b> That is the invariant, not an implementation detail of insertion: the directory and the key heap grow towards the same end of the page, so the base shifts whenever a slot is added, and relative slots mean such a move costs one memmove and leaves every slot valid. It is also what would make a reserve, a compaction or a defragmentation a memmove rather than a rewrite. Do NOT "simplify" these to absolute page offsets.</remarks>
-		/// <remarks>Based on the RESERVED slot count, so headroom keeps the key heap still across inserts. <c>Max</c> is a fail-safe: a page whose capacity was never stamped reports zero and falls back to the cell count, which is exactly the pre-headroom layout.</remarks>
+		/// <remarks>
+		/// <para>A slot is relative to the start of the key heap. When the directory grows, one memory move shifts the key heap, and every slot stays valid. Absolute offsets would need a rewrite of all the slots.</para>
+		/// <para>The start depends on the number of reserved slots, so most inserts do not move the key heap. A reserved count of zero means that the directory has exactly one slot per cell.</para>
+		/// </remarks>
 		public static int LeafKeyBase(ReadOnlySpan<byte> page)
 			=> SlotsOffset(page, isInternal: false) + (Math.Max(FdbLitePageHeader.GetSlotCapacity(page), FdbLitePageHeader.GetCellCount(page)) * 2);
 
@@ -188,13 +190,13 @@ namespace FoundationDB.FdbLite
 		/// <para>A knob rather than a constant so a benchmark can measure both ways, as
 		/// <c>FdbLiteTreeWriter.AvoidSequentialAppendSplits</c> already is. <b>A value of 1 reproduces the
 		/// pre-headroom behaviour exactly</b> (the key area slides by one slot on every insert), which is what
-		/// makes an A/B of this change possible from a single binary. Zero is NOT a legal "off": the directory
+		/// makes an A/B of this change possible from a single binary. Zero is not a legal "off": the directory
 		/// would grow into the key heap without ever moving it.</para>
 		/// </remarks>
 		public static int SlotGrowth { get; set; } = 32;
 
 		/// <summary>Debug-only invariant: the occupied key heap must never reach into the value heap.</summary>
-		/// <remarks>Asserted at every site that moves the directory or the key heap, so a base disagreement is caught where it is CREATED rather than several operations later inside a binary search reading past the page.</remarks>
+		/// <remarks>Asserted at every site that moves the directory or the key heap, so a base disagreement is caught where it is created rather than several operations later inside a binary search reading past the page.</remarks>
 		[Conditional("DEBUG")]
 		private static void AssertHeapsIntact(ReadOnlySpan<byte> page, string site)
 		{
@@ -220,8 +222,8 @@ namespace FoundationDB.FdbLite
 			return page.Slice(entry + 2, BinaryPrimitives.ReadUInt16LittleEndian(page[entry..]));
 		}
 
-		/// <summary>Orders leaf cell <paramref name="cellIndex"/>'s WHOLE key against <paramref name="other"/>, without assembling it.</summary>
-		/// <remarks>The comparison walks the page prefix and then the stored suffix, so it stays copy-free on a prefix-stripped page. Comparing <see cref="GetLeafKey"/> directly against a bound is a BUG once a prefix is stripped: that returns the suffix, so a shorter string is compared against a whole key and the ordering is silently wrong rather than failing.</remarks>
+		/// <summary>Orders leaf cell <paramref name="cellIndex"/>'s whole key against <paramref name="other"/>, without assembling it.</summary>
+		/// <remarks>The comparison walks the page prefix and then the stored suffix, so it stays copy-free on a prefix-stripped page. Comparing <see cref="GetLeafKey"/> directly against a bound is a bug once a prefix is stripped: that returns the suffix, so a shorter string is compared against a whole key and the ordering is silently wrong rather than failing.</remarks>
 		public static int CompareLeafKey(ReadOnlySpan<byte> page, int cellIndex, ReadOnlySpan<byte> other)
 		{
 			int prefixLen = FdbLitePageHeader.GetPrefixLength(page);
@@ -258,11 +260,11 @@ namespace FoundationDB.FdbLite
 			return (BinaryPrimitives.ReadUInt16LittleEndian(page[f..]), BinaryPrimitives.ReadUInt16LittleEndian(page[(f + 2)..]));
 		}
 
-		/// <summary>Value extent AND flags of leaf cell <paramref name="cellIndex"/>, resolved in ONE pass over its key-heap entry.</summary>
+		/// <summary>Value extent and flags of leaf cell <paramref name="cellIndex"/>, resolved in one pass over its key-heap entry.</summary>
 		/// <remarks>
 		/// The pair exists because reading a value needs both, and asking for them separately walks the whole
 		/// entry chain twice per cell: slot lookup, key-heap base (itself a cell-count read), then the
-		/// value-offset field. On a scan that is per ROW, and it showed up in a profile as time inside
+		/// value-offset field. On a scan that is per row, and it showed up in a profile as time inside
 		/// <see cref="ValueOffsetField"/> and <c>ReadUInt16LittleEndian</c>. Same reasoning as
 		/// <c>CellRef.OfLeafPage</c>, which already resolves a whole cell in one pass for the same reason.
 		/// </remarks>
@@ -270,14 +272,6 @@ namespace FoundationDB.FdbLite
 		{
 			int f = ValueOffsetField(page, LeafEntry(page, cellIndex));
 			return (BinaryPrimitives.ReadUInt16LittleEndian(page[f..]), BinaryPrimitives.ReadUInt16LittleEndian(page[(f + 2)..]), page[f + 4]);
-		}
-
-		/// <summary>Inline value bytes of leaf cell <paramref name="cellIndex"/> (the caller checked the extent flag)</summary>
-		public static ReadOnlySpan<byte> GetLeafInlineValue(ReadOnlySpan<byte> page, int cellIndex)
-		{
-			Contract.Debug.Requires((GetLeafFlags(page, cellIndex) & FlagValueIsExtent) == 0);
-			var (off, len) = LeafValueExtent(page, cellIndex);
-			return page.Slice(off, len);
 		}
 
 		/// <summary>Size of the extent descriptor, which occupies the value heap in place of inline bytes</summary>
@@ -346,18 +340,18 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>Bytes between the two heaps that no cell occupies: the room a splice or a relocation can use without reclaiming anything.</summary>
-		/// <remarks>This is the free GAP only. It deliberately excludes <see cref="FdbLitePageHeader.GetWastedBytes"/>, which is real room but needs a repack to reach.</remarks>
+		/// <remarks>This is the free gap only. It deliberately excludes <see cref="FdbLitePageHeader.GetWastedBytes"/>, which is real room but needs a repack to reach.</remarks>
 		public static int LeafFreeGap(ReadOnlySpan<byte> page)
 			=> LeafValueFrontier(page) - (LeafKeyBase(page) + FdbLitePageHeader.GetKeyAreaLength(page));
 
 		/// <summary>Fill-oriented live bytes of a leaf, derived from its v1 header fields: everything but the free gap and the booked waste.</summary>
-		/// <remarks>A leaf does not STORE this number, because its own fields already carry it: header + prefix region + slots + occupied key heap + occupied value heap, minus the dead bytes the in-place mutations booked. This is the per-leaf term of the subtree occupancy aggregates, so the derivation must stay in one place.</remarks>
+		/// <remarks>A leaf does not store this number, because its own fields already carry it: header + prefix region + slots + occupied key heap + occupied value heap, minus the dead bytes the in-place mutations booked. This is the per-leaf term of the subtree occupancy aggregates, so the derivation must stay in one place.</remarks>
 		public static long LeafLiveBytes(ReadOnlySpan<byte> page)
 			=> LeafKeyBase(page) - UnusedSlotBytes(page) + FdbLitePageHeader.GetKeyAreaLength(page)
 			+ (page.Length - LeafValueFrontier(page))
 			- FdbLitePageHeader.GetWastedBytes(page);
 
-		/// <summary>Bytes of directory the page has RESERVED but not yet filled.</summary>
+		/// <summary>Bytes of directory the page has reserved but not yet filled.</summary>
 		/// <remarks>Occupancy must not count these, or a page looks fuller simply for having headroom and the underflow and consolidation arms start deciding on the headroom rather than on the data. Subtracting them makes <see cref="LeafLiveBytes"/> identical for the same cells with and without reserved slots.</remarks>
 		private static int UnusedSlotBytes(ReadOnlySpan<byte> page)
 			=> (Math.Max(FdbLitePageHeader.GetSlotCapacity(page), FdbLitePageHeader.GetCellCount(page)) - FdbLitePageHeader.GetCellCount(page)) * 2;
@@ -391,7 +385,7 @@ namespace FoundationDB.FdbLite
 			=> (GetLeafFlags(page, cellIndex) & FlagValueIsExtent) != 0 ? GetLeafExtentDescriptor(page, cellIndex).BlockCount : 0;
 
 		/// <summary>True when the free gap between the two heaps can take one more cell of these sizes, slot included.</summary>
-		/// <remarks>Counts the free GAP only. A page can also hold reclaimable room in <see cref="FdbLitePageHeader.GetWastedBytes"/>, which this does NOT include, so a false here means "cannot take it without reclaiming", not "cannot take it at all". The slot array is about to grow by one, and it grows into the key heap's end, so the entry has to clear that too.</remarks>
+		/// <remarks>Counts the free gap only. A page can also hold reclaimable room in <see cref="FdbLitePageHeader.GetWastedBytes"/>, which this does not include, so a false here means "cannot take it without reclaiming", not "cannot take it at all". The slot array is about to grow by one, and it grows into the key heap's end, so the entry has to clear that too.</remarks>
 		public static bool LeafHasRoomFor(ReadOnlySpan<byte> page, int keySuffixLength, int storedValueLength)
 			=> LeafFreeGap(page) >= LeafCellOverhead + keySuffixLength + storedValueLength;
 
@@ -434,12 +428,12 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>Overwrites a cell's stored value where it lies, when the replacement fits in the room it already has.</summary>
-		/// <returns><c>false</c> when the replacement is LONGER or the flags differ, which is the caller's signal to rebuild instead.</returns>
+		/// <returns><c>false</c> when the replacement is longer or the flags differ, which is the caller's signal to rebuild instead.</returns>
 		/// <remarks>
 		/// <para>Nothing moves: no cell is relocated, no offset changes, no slot is touched and the key is not
 		/// even read. That is what makes it safe to do to a live page image, and it is the whole difference
 		/// between a replace costing O(1) and costing O(cells).</para>
-		/// <para>A SHORTER replacement keeps the slot it already had. The surplus is zeroed (so no bytes of the
+		/// <para>A shorter replacement keeps the slot it already had. The surplus is zeroed (so no bytes of the
 		/// old value survive where a later reader could reach them) and added to
 		/// <see cref="FdbLitePageHeader.GetWastedBytes"/>, which is what lets a later probe know the page can be
 		/// repacked instead of split. Reclaiming it immediately would cost the O(cells) shuffle this exists to
@@ -474,7 +468,7 @@ namespace FoundationDB.FdbLite
 		/// <returns><c>false</c> when the free gap cannot take it, which is the caller's signal to rebuild the page (compacting it) or split it.</returns>
 		/// <remarks>
 		/// <para>The entry is appended to the key heap and the payload to the value heap, and only the slot suffix after <paramref name="index"/> moves. Cost is two copies plus a slot-sized memmove, against a rebuild's re-serialization of every cell.</para>
-		/// <para>Neither heap is kept in key order: the slot directory carries the ordering, which is what lets an insert append instead of shifting a heap. Callers must not use this for a REPLACE, since it always adds a slot.</para>
+		/// <para>Neither heap is kept in key order: the slot directory carries the ordering, which is what lets an insert append instead of shifting a heap. Callers must not use this for a replace, since it always adds a slot.</para>
 		/// <para>A leaf is no longer gap-free by construction: <see cref="TryOverwriteLeafValue"/> and
 		/// <see cref="TryRelocateLeafValue"/> deliberately leave slack behind rather than pay O(cells) to close
 		/// it, and record it in <see cref="FdbLitePageHeader.GetWastedBytes"/>. Anything reasoning about how
@@ -484,7 +478,7 @@ namespace FoundationDB.FdbLite
 		{
 			int cellCount = FdbLitePageHeader.GetCellCount(page);
 			Contract.Debug.Requires(index >= 0 && index <= cellCount);
-			int wholeKeyLength = key.Length; // captured before the prefix strip below: the aggregates count WHOLE keys
+			int wholeKeyLength = key.Length; // captured before the prefix strip below: the aggregates count whole keys
 
 			// every key on the page must start with the page prefix, so a key that does not cannot be spliced in:
 			// the page's shared prefix would have to shrink, which means re-expanding every stored suffix. Refusing
@@ -500,11 +494,11 @@ namespace FoundationDB.FdbLite
 			}
 			var keySuffix = key;
 
-			// The directory grows INTO the key heap. Rather than sliding the key region on every insert, the
-			// directory reserves slots ahead of the count: while headroom remains, NOTHING moves. Only when it is
+			// The directory grows into the key heap. Rather than sliding the key region on every insert, the
+			// directory reserves slots ahead of the count: while headroom remains, nothing moves. Only when it is
 			// exhausted does the key area slide, by a whole growth step at once, so the O(key-area) cost is paid
 			// once per SlotGrowth inserts instead of once per insert. That per-insert slide was the dominant cost
-			// of a sequential load, and it is why FdbLite got slower as values got SMALLER (more cells per page,
+			// of a sequential load, and it is why FdbLite got slower as values got smaller (more cells per page,
 			// so more key area to move) where the legacy prototype, whose append moves nothing, got faster.
 			AssertHeapsIntact(page, "TryInsertLeafCell entry");
 			int capacity = Math.Max(FdbLitePageHeader.GetSlotCapacity(page), cellCount);
@@ -543,9 +537,6 @@ namespace FoundationDB.FdbLite
 			FdbLitePageHeader.SetCellCount(page, (ushort) (cellCount + 1));
 			SetSlot(page, isInternal: false, index, (ushort) keyUsed);
 			// keyBase already accounts for the reserved directory (and for a growth step, when one just happened),
-			// so the append point is simply the end of the occupied key heap. The old "+ 2" here was the
-			// per-insert slide, which no longer takes place.
-			// keyBase already accounts for the reserved directory (and for a growth step, when one just happened),
 			// so the append point is the end of the occupied key heap. The old "+ 2" here was the per-insert slide.
 			WriteLeafEntry(page, keyBase + keyUsed, valueAt, keySuffix, storedValue, flags);
 			FdbLitePageHeader.SetKeyAreaLength(page, checked((ushort) (keyUsed + 2 + keySuffix.Length + 5)));
@@ -556,10 +547,10 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>Removes one cell from a leaf without rewriting the others, booking the room it held as wasted.</summary>
-		/// <returns><c>false</c> when this is the page's LAST cell or the value is an extent: both need the writer, not the page.</returns>
+		/// <returns><c>false</c> when this is the page's last cell or the value is an extent: both need the writer, not the page.</returns>
 		/// <remarks>
 		/// <para>The exact mirror of <see cref="TryInsertLeafCell"/>. The directory loses a slot and therefore
-		/// shrinks INTO the key heap, so the key region slides DOWN by one slot's width - and because slots are
+		/// shrinks into the key heap, so the key region slides down by one slot's width - and because slots are
 		/// key-heap-relative, the region moves and not one slot changes. With absolute offsets this would be an
 		/// O(cells) fixup and the whole thing would be pointless.</para>
 		/// <para>The removed key entry stays where it is as a gap, and its bytes plus the value's are booked
@@ -595,14 +586,14 @@ namespace FoundationDB.FdbLite
 				page.Slice(from, tailBytes).CopyTo(page[(from - 2)..]);
 			}
 
-			// The key heap does NOT move. The directory keeps its reserved capacity when a cell goes, so the slot
+			// The key heap does not move. The directory keeps its reserved capacity when a cell goes, so the slot
 			// the removal freed becomes headroom for the next insert instead of a reason to slide the whole key
 			// area down and then back up on the next splice. Capacity is pinned here for pages that carry none:
 			// without it, dropping the count would move LeafKeyBase and orphan every key on the page.
 			FdbLitePageHeader.SetSlotCapacity(page, checked((ushort) Math.Max(FdbLitePageHeader.GetSlotCapacity(page), cellCount)));
 			FdbLitePageHeader.SetCellCount(page, (ushort) (cellCount - 1));
 			FdbLitePageHeader.SetWastedBytes(page, checked((ushort) (FdbLitePageHeader.GetWastedBytes(page) + entryBytes + valueLength)));
-			// extents are refused above, so the stored value length IS the logical one
+			// extents are refused above, so the stored value length is the logical one
 			AdjustLeafAggregates(page, -1, -(FdbLitePageHeader.GetPrefixLength(page) + keyLen), -valueLength, 0);
 			AssertHeapsIntact(page, "TryRemoveLeafCell exit");
 			return true;
@@ -640,7 +631,7 @@ namespace FoundationDB.FdbLite
 				=> Add(default, keySuffix, storedValue, flags);
 
 			/// <summary>Adds a cell whose stored key is <paramref name="keyHead"/> followed by <paramref name="keyTail"/>.</summary>
-			/// <remarks>The two-part form exists so a rebuild never has to materialize a whole key. A cell gathered from a page that stripped a prefix holds only its suffix, and the page being built may strip a shorter prefix; the difference is then a slice of the OLD prefix followed by that suffix, which is two spans and no copy.</remarks>
+			/// <remarks>The two-part form exists so a rebuild never has to materialize a whole key. A cell gathered from a page that stripped a prefix holds only its suffix, and the page being built may strip a shorter prefix; the difference is then a slice of the old prefix followed by that suffix, which is two spans and no copy.</remarks>
 			public void Add(ReadOnlySpan<byte> keyHead, ReadOnlySpan<byte> keyTail, ReadOnlySpan<byte> storedValue, byte flags)
 			{
 				int keyLen = keyHead.Length + keyTail.Length;
@@ -648,7 +639,7 @@ namespace FoundationDB.FdbLite
 
 				int at = this.KeyBase + this.KeyUsed;
 				// the caller's size plan is the only thing standing between the two heaps: a wrong plan writes
-				// keys over values SILENTLY (that was the shape of the prefix-boundary defect), so catch it at
+				// keys over values silently (that was the shape of the prefix-boundary defect), so catch it at
 				// the first offending cell instead of at the next audit
 				Contract.Debug.Assert(at + 2 + keyLen + 5 <= this.ValueAt, "key heap and value heap crossed: the caller's size plan was wrong");
 				BinaryPrimitives.WriteUInt16LittleEndian(this.Image[at..], (ushort) keyLen);
@@ -688,19 +679,19 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>Binary search of a leaf: index of the first cell whose key is &gt;= <paramref name="key"/> (= cell count when all keys are smaller); <paramref name="exact"/> reports an exact hit.</summary>
-		/// <remarks>The slot directory's position and the key heap's base are computed ONCE here rather than per probe. Both depend on page data (the prefix length and the cell count), so resolving them inside the loop would put several header reads on every step of the search this layout exists to make cheap.</remarks>
+		/// <remarks>The slot directory's position and the key heap's base are computed once here rather than per probe. Both depend on page data (the prefix length and the cell count), so resolving them inside the loop would put several header reads on every step of the search this layout exists to make cheap.</remarks>
 		public static int FindLeafSlot(ReadOnlySpan<byte> page, ReadOnlySpan<byte> key, out bool exact)
 		{
 			int count = FdbLitePageHeader.GetCellCount(page);
 			int slotsAt = SlotsOffset(page, isInternal: false);
-			// MUST go through LeafKeyBase: the directory reserves slots ahead of the cell count, so the base is
-			// NOT slotsAt + count * 2. Inlining that expression here (which this did, for the one-read-per-search
+			// Must go through LeafKeyBase: the directory reserves slots ahead of the cell count, so the base is
+			// not slotsAt + count * 2. Inlining that expression here (which this did, for the one-read-per-search
 			// reason in the remarks) silently resolved every slot against the wrong base the moment headroom
 			// existed, and the search then read past the key heap. Still one call, still once per search.
 			int keyBase = LeafKeyBase(page);
 			exact = false;
 
-			// The probe is compared against the page prefix ONCE, not once per probe, which is what keeps the
+			// The probe is compared against the page prefix once, not once per probe, which is what keeps the
 			// search at fixed cost per step. Every key on the page starts with this prefix, so a probe that
 			// diverges inside it sorts entirely before or entirely after the page and needs no search at all.
 			int prefixLen = FdbLitePageHeader.GetPrefixLength(page);

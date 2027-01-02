@@ -29,7 +29,7 @@ namespace FoundationDB.FdbLite
 
 	/// <summary>Runtime size parameters of a store: the allocation-block size and the tree-page size (as a block multiple).</summary>
 	/// <remarks>
-	/// <para>Both sizes are per-store data, carried in the file header and chosen at store creation: the engine must run correctly at ANY legal geometry, and no code may assume a fixed size at compile time (the default geometry is a tuning decision made on benchmarks, and the sizes double as per-store tuning knobs).</para>
+	/// <para>Both sizes are per-store data, carried in the file header and chosen at store creation: the engine must run correctly at any legal geometry, and no code may assume a fixed size at compile time (the default geometry is a tuning decision made on benchmarks, and the sizes double as per-store tuning knobs).</para>
 	/// <para>The 64 KiB tree-page ceiling is load-bearing: the page format's 2-byte slot/offset fields span exactly that much, and a larger page would force wider offsets in every slot of every page.</para>
 	/// </remarks>
 	[DebuggerDisplay("Block={BlockSize}, Page={PageSize}")]

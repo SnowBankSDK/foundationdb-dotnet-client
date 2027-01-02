@@ -35,7 +35,7 @@ namespace FoundationDB.FdbLite
 		/// <summary>Default region size for heap stores: small (1 MiB), so region-boundary handling is exercised constantly by ordinary tests</summary>
 		public const int DefaultRegionSizeInBytes = 1 << 20;
 
-		/// <summary>Backing regions, as an IMMUTABLE snapshot: a published array is never mutated again, which is what lets reads stay lock-free while <see cref="Grow"/> races them (single writer, any readers - the same contract as the file pager). A volatile FIELD rather than a property, because volatile is the publish barrier.</summary>
+		/// <summary>Backing regions, as an immutable snapshot: a published array is never mutated again, which is what lets reads stay lock-free while <see cref="Grow"/> races them (single writer, any readers - the same contract as the file pager). A volatile field rather than a property, because volatile is the publish barrier.</summary>
 		private volatile byte[][] Regions = [ ];
 
 		public FdbLiteHeapPager(FdbLiteGeometry geometry, int regionSizeInBytes = DefaultRegionSizeInBytes)
@@ -154,7 +154,7 @@ namespace FoundationDB.FdbLite
 				{
 					grown[i] = new byte[this.RegionSizeInBytes];
 				}
-				// publish the regions BEFORE the block count: a reader that passes the bounds check must find
+				// publish the regions before the block count: a reader that passes the bounds check must find
 				// its region present
 				this.Regions = grown;
 			}

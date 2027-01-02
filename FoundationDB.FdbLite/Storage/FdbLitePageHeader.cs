@@ -40,9 +40,9 @@ namespace FoundationDB.FdbLite
 	/// <summary>Span accessors for the 128-byte universal header at the start of every formatted page.</summary>
 	/// <remarks>
 	/// <para>Layout (little-endian). The v1 block, bytes 0..32: checksum u64 (XxHash3-64 over the page with this field zeroed, seeded by the page's first block id), generation u64 (commit generation the page was written at), type u8, encoding u8 (payload-transform door, Plain=0 in v1), cell count u16, value-area offset u16 (the down-growing heap), prefix length u16, key-area length u16 (bytes occupied by the up-growing heap), wasted-bytes u16 (dead room booked by in-place mutations), then 4 bytes zero.</para>
-	/// <para>The aggregate block, bytes 32..69: entry count u64, logical key bytes u64, logical value bytes u64, subtree live bytes u64, leaf count u32, volatility episodes u8, and (format 3, at offset 72) subtree extent blocks u64. A LEAF stores its own exact totals (entry count = its live cells, logical key bytes = whole key lengths with the page prefix re-expanded, logical value bytes = full value lengths where an extent cell contributes its total extent length rather than its descriptor, leaf count = 1, subtree live bytes = 0 since its own fill derives from the v1 fields); an INTERNAL page stores its subtree's sums, maintained for free by the dirty-chain invariant (anything that changes a leaf dirties its whole ancestor chain, so a stamp pass at flush time reaches every stale sum without one extra page write). Aggregates live in pages and pages are copy-on-write versioned, so every retained generation carries its own consistent totals. An <i>entry</i> is a cell visible in the generation whose root the descent started from; the v1 tree stores no tombstones, and if a future layer introduces them they count in fill-oriented live bytes (they occupy page room) and NOT in the entry/logical aggregates.</para>
+	/// <para>The aggregate block, bytes 32..69: entry count u64, logical key bytes u64, logical value bytes u64, subtree live bytes u64, leaf count u32, volatility episodes u8, and (format 3, at offset 72) subtree extent blocks u64. A LEAF stores its own exact totals (entry count = its live cells, logical key bytes = whole key lengths with the page prefix re-expanded, logical value bytes = full value lengths where an extent cell contributes its total extent length rather than its descriptor, leaf count = 1, subtree live bytes = 0 since its own fill derives from the v1 fields); an internal page stores its subtree's sums, maintained for free by the dirty-chain invariant (anything that changes a leaf dirties its whole ancestor chain, so a stamp pass at flush time reaches every stale sum without one extra page write). Aggregates live in pages and pages are copy-on-write versioned, so every retained generation carries its own consistent totals. An <i>entry</i> is a cell visible in the generation whose root the descent started from; the v1 tree stores no tombstones, and if a future layer introduces them they count in fill-oriented live bytes (they occupy page room) and not in the entry/logical aggregates.</para>
 	/// <para>Bytes 80..88: checksum u64 of bytes 8..80 alone (XxHash3-64, same seed). A commit and a vacuum read the totals of pages that they leave in place, and this checksum protects those reads without a read of the whole page.</para>
-	/// <para>Bytes 69..72 and 88..128 are reserved and MUST be zero: asserted at <see cref="Format"/>, checked at <see cref="Verify"/>, so a stale writer scribbling there is caught by an explicit check rather than discovered by a future feature reading garbage.</para>
+	/// <para>Bytes 69..72 and 88..128 are reserved and must be zero: asserted at <see cref="Format"/>, checked at <see cref="Verify"/>, so a stale writer scribbling there is caught by an explicit check rather than discovered by a future feature reading garbage.</para>
 	/// <para>The block-id seed makes a page written to the wrong location fail verification; the generation stamp lets a lock-free inspector detect a page reused under its feet.</para>
 	/// </remarks>
 	public static class FdbLitePageHeader
@@ -50,8 +50,8 @@ namespace FoundationDB.FdbLite
 
 		/// <summary>Size of the universal page header, in bytes</summary>
 		/// <remarks>
-		/// <para>Two cache lines: the search-hot v1 fields and the aggregate block sit in the first. It does NOT align the slot directory: the variable-length page prefix sits between this header and the slots, so what keeps that u16 array 2-byte aligned is the prefix being padded to an even length, and nothing else. Removing that pad as redundant would make the alignment of the array depend on each page's prefix.</para>
-		/// <para>The 43-byte reserve exists for named future occupants (feature flags, encryption-at-rest nonce/tag material: an AES-GCM nonce plus tag alone is 28 bytes) and MUST stay zero until one claims its bytes. Pages are zeroed on format, so the reserve costs nothing today, and that is what makes its bytes safe to give a meaning later.</para>
+		/// <para>Two cache lines: the search-hot v1 fields and the aggregate block sit in the first. It does not align the slot directory: the variable-length page prefix sits between this header and the slots, so what keeps that u16 array 2-byte aligned is the prefix being padded to an even length, and nothing else. Removing that pad as redundant would make the alignment of the array depend on each page's prefix.</para>
+		/// <para>The 43-byte reserve exists for named future occupants (feature flags, encryption-at-rest nonce/tag material: an AES-GCM nonce plus tag alone is 28 bytes) and must stay zero until one claims its bytes. Pages are zeroed on format, so the reserve costs nothing today, and that is what makes its bytes safe to give a meaning later.</para>
 		/// </remarks>
 		public const int Size = 128;
 
@@ -95,7 +95,7 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>Total allocated blocks of every value extent under this subtree (format 3): a leaf sums its own extent descriptors, an internal page sums its children.</summary>
-		/// <remarks>Blocks, not bytes, so the page layer needs no geometry to maintain it. Zero is the load-bearing value: it is what lets a range clear free a whole subtree WITHOUT reading its leaves, since nothing in them needs releasing beyond the pages themselves.</remarks>
+		/// <remarks>Blocks, not bytes, so the page layer needs no geometry to maintain it. Zero is the load-bearing value: it is what lets a range clear free a whole subtree without reading its leaves, since nothing in them needs releasing beyond the pages themselves.</remarks>
 		public static ulong GetExtentBlocks(ReadOnlySpan<byte> page) => BinaryPrimitives.ReadUInt64LittleEndian(page[ExtentBlocksOffset..]);
 
 		public static void SetExtentBlocks(Span<byte> page, ulong value) => BinaryPrimitives.WriteUInt64LittleEndian(page[ExtentBlocksOffset..], value);
@@ -126,11 +126,11 @@ namespace FoundationDB.FdbLite
 
 		/// <summary>Bytes of the key heap that are occupied - including dead entries booked in <see cref="GetWastedBytes"/> - measured from its base rather than from the page.</summary>
 		/// <remarks>
-		/// <para>A LENGTH, not an offset, and deliberately so: the key heap's base moves whenever the slot directory grows, and a length survives that move untouched while an absolute end would have to be rewritten.</para>
+		/// <para>A length, not an offset, and deliberately so: the key heap's base moves whenever the slot directory grows, and a length survives that move untouched while an absolute end would have to be rewritten.</para>
 		/// <para>The leaf holds two heaps growing towards each other and so needs two frontiers: this one and <see cref="GetCellAreaOffset"/>, the down-growing value heap. Neither is derivable from the slot directory, because the heaps are packed in insertion order rather than key order; keeping them in key order would cost a memmove per insert, which is the trade the layout deliberately refuses.</para>
 		/// </remarks>
-		/// <summary>Slots the leaf's directory has RESERVED, which may exceed its cell count. Zero means "exactly the cell count", which is what a page built by a rebuild carries.</summary>
-		/// <remarks>Lives in the padding between the wasted-bytes and aggregate fields, NOT in the reserved block at the end of the header, which <see cref="Verify"/> requires to stay zero.</remarks>
+		/// <summary>Slots the leaf's directory has reserved, which may exceed its cell count. Zero means "exactly the cell count", which is what a page built by a rebuild carries.</summary>
+		/// <remarks>Lives in the padding between the wasted-bytes and aggregate fields, not in the reserved block at the end of the header, which <see cref="Verify"/> requires to stay zero.</remarks>
 		public static ushort GetSlotCapacity(ReadOnlySpan<byte> page) => BinaryPrimitives.ReadUInt16LittleEndian(page[SlotCapacityOffset..]);
 
 		public static void SetSlotCapacity(Span<byte> page, ushort value) => BinaryPrimitives.WriteUInt16LittleEndian(page[SlotCapacityOffset..], value);
@@ -143,7 +143,7 @@ namespace FoundationDB.FdbLite
 		/// <remarks>
 		/// <para>Zero for any page written by the rebuild path, which is compact by construction. It becomes
 		/// non-zero only where a mutation deliberately leaves a gap rather than paying O(cells) to close it:
-		/// a value replaced by a SHORTER one keeps its slot and the slack is recorded here, a relocated value
+		/// a value replaced by a shorter one keeps its slot and the slack is recorded here, a relocated value
 		/// leaves its old slot behind, and an in-place delete leaves its entry and value as booked holes.</para>
 		/// <para>The counter is booked by those paths but consumed by nothing yet: the rebuild path reclaims
 		/// waste as a side effect without reading it. It occupies two of the six header bytes FL-36 reserved
@@ -165,18 +165,18 @@ namespace FoundationDB.FdbLite
 
 		public static void SetEntryCount(Span<byte> page, ulong value) => BinaryPrimitives.WriteUInt64LittleEndian(page[EntryCountOffset..], value);
 
-		/// <summary>Sum of WHOLE key lengths (the page prefix re-expanded) in this page's subtree: a leaf's own total, an internal page's subtree sum.</summary>
+		/// <summary>Sum of whole key lengths (the page prefix re-expanded) in this page's subtree: a leaf's own total, an internal page's subtree sum.</summary>
 		public static ulong GetLogicalKeyBytes(ReadOnlySpan<byte> page) => BinaryPrimitives.ReadUInt64LittleEndian(page[LogicalKeyBytesOffset..]);
 
 		public static void SetLogicalKeyBytes(Span<byte> page, ulong value) => BinaryPrimitives.WriteUInt64LittleEndian(page[LogicalKeyBytesOffset..], value);
 
-		/// <summary>Sum of FULL value lengths in this page's subtree (an extent cell contributes its total extent length, not its descriptor): a leaf's own total, an internal page's subtree sum.</summary>
+		/// <summary>Sum of full value lengths in this page's subtree (an extent cell contributes its total extent length, not its descriptor): a leaf's own total, an internal page's subtree sum.</summary>
 		/// <remarks>u64 on purpose: this counts extent contents, so a subtree's total is bounded by nothing smaller than the file's data plus extents, and a u32 saturates at 4 GiB, which is a realistic single subtree.</remarks>
 		public static ulong GetLogicalValueBytes(ReadOnlySpan<byte> page) => BinaryPrimitives.ReadUInt64LittleEndian(page[LogicalValueBytesOffset..]);
 
 		public static void SetLogicalValueBytes(Span<byte> page, ulong value) => BinaryPrimitives.WriteUInt64LittleEndian(page[LogicalValueBytesOffset..], value);
 
-		/// <summary>Sum of the fill-oriented live bytes of the LEAVES in this page's subtree (internal pages only; a leaf stores 0, since its own live bytes derive from its v1 fields).</summary>
+		/// <summary>Sum of the fill-oriented live bytes of the leaves in this page's subtree (internal pages only; a leaf stores 0, since its own live bytes derive from its v1 fields).</summary>
 		public static ulong GetSubtreeLiveBytes(ReadOnlySpan<byte> page) => BinaryPrimitives.ReadUInt64LittleEndian(page[SubtreeLiveBytesOffset..]);
 
 		public static void SetSubtreeLiveBytes(Span<byte> page, ulong value) => BinaryPrimitives.WriteUInt64LittleEndian(page[SubtreeLiveBytesOffset..], value);
@@ -186,9 +186,9 @@ namespace FoundationDB.FdbLite
 
 		public static void SetLeafCount(Span<byte> page, uint value) => BinaryPrimitives.WriteUInt32LittleEndian(page[LeafCountOffset..], value);
 
-		/// <summary>Saturating count of POST-FILL mutation episodes of this page: bumped at most once per generation that mutates it, reset when its cells are repacked into a merged output.</summary>
+		/// <summary>Saturating count of post-fill mutation episodes of this page: bumped at most once per generation that mutates it, reset when its cells are repacked into a merged output.</summary>
 		/// <remarks>
-		/// <para>The signal is HOW OFTEN, never WHEN: a write-once page from yesterday equals one from last month. Deletes, in-place value mutations and interior inserts (a key strictly below the receiving leaf's own maximum: the leaf's right edge is its append edge, which holds for any number of append-shaped subspaces at once) are episodes; append-edge growth is a page FILLING rather than mutating and must reach its packed state at count zero; whole-page death counts nothing.</para>
+		/// <para>The signal is how often, never when: a write-once page from yesterday equals one from last month. Deletes, in-place value mutations and interior inserts (a key strictly below the receiving leaf's own maximum: the leaf's right edge is its append edge, which holds for any number of append-shaped subspaces at once) are episodes; append-edge growth is a page filling rather than mutating and must reach its packed state at count zero; whole-page death counts nothing.</para>
 		/// <para>Reset-on-repack is part of the definition, not an optimization: counted since birth, a one-time bulk load brands its leaves volatile forever (its own interior inserts are episodes) and the write-once shape the count exists to identify can never be packed full.</para>
 		/// <para>Consumers quantize at read (0 = never changed since filled, 1 = changed rarely, 2+ = volatile); storing the byte rather than the class keeps re-bucketing free of a format change.</para>
 		/// </remarks>
@@ -196,11 +196,11 @@ namespace FoundationDB.FdbLite
 
 		public static void SetVolatilityEpisodes(Span<byte> page, byte value) => page[VolatilityEpisodesOffset] = value;
 
-		/// <summary>Computes the page checksum: XxHash3-64 over everything AFTER the checksum field, seeded by the page's first block id.</summary>
+		/// <summary>Computes the page checksum: XxHash3-64 over everything after the checksum field, seeded by the page's first block id.</summary>
 		/// <remarks>
-		/// <para>The checksum field is EXCLUDED from its own input rather than zeroed inside it, which makes the hashed bytes one contiguous run and the whole thing a single static call. The previous form fed 8 zero bytes and then the rest through a streaming <c>XxHash3</c>, and <c>XxHash3</c> is a CLASS: that allocated one instance per page sealed and per page verified, which measured at 466 MB on one benchmark sweep. A constant zero prefix contributes no integrity, so dropping it costs nothing but the constant.</para>
+		/// <para>The checksum field is excluded from its own input rather than zeroed inside it, which makes the hashed bytes one contiguous run and the whole thing a single static call. The previous form fed 8 zero bytes and then the rest through a streaming <c>XxHash3</c>, and <c>XxHash3</c> is a class: that allocated one instance per page sealed and per page verified, which measured at 466 MB on one benchmark sweep. A constant zero prefix contributes no integrity, so dropping it costs nothing but the constant.</para>
 		/// <para>The seed is what ties a page to its location, so a page written to the wrong block still fails verification.</para>
-		/// <para>FORMAT: this changes the checksum VALUES. A store written by an older build fails <see cref="Verify"/> against this one.</para>
+		/// <para>Format: this changes the checksum values. A store written by an older build fails <see cref="Verify"/> against this one.</para>
 		/// </remarks>
 		public static ulong ComputeChecksum(ReadOnlySpan<byte> page, uint firstBlockId)
 		{
@@ -239,7 +239,7 @@ namespace FoundationDB.FdbLite
 			SetEncoding(page, EncodingPlain);
 			SetGeneration(page, generation);
 			// the cell heap is empty: it starts at the end of the page (cells will grow down from there).
-			// The cell-area offset stores the offset of the LOWEST allocated cell byte, and an empty page
+			// The cell-area offset stores the offset of the lowest allocated cell byte, and an empty page
 			// stores 0 meaning "no cell allocated yet" - a full 64 KiB page's end offset (65536) does not
 			// fit a u16, so "empty" cannot be encoded as the page length itself.
 			SetCellAreaOffset(page, 0);

@@ -29,7 +29,7 @@ namespace FoundationDB.FdbLite
 
 	/// <summary>How likely imported data is to be written again, which selects the fill ceiling its pages are packed to.</summary>
 	/// <remarks>
-	/// <para>The engine normally EARNS this classification by observation: only an interior insert bumps a page's
+	/// <para>The engine normally earns this classification by observation: only an interior insert bumps a page's
 	/// volatility episode count, so a page that has never been written into carries 0. An import knows the answer up
 	/// front and says so, which is the one thing about the data that no commit-time heuristic can infer.</para>
 	/// <para>The values match the episode counts <c>MergedFillCeiling</c> keys off, so a grafted page and a

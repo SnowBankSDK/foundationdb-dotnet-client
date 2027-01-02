@@ -32,7 +32,7 @@ namespace FoundationDB.FdbLite
 
 	/// <summary>The persistent backend behind the emulator's committed-store seam: an engine generation seen as an <see cref="IFdbCommittedStore"/>.</summary>
 	/// <remarks>
-	/// <para>A READABLE store wraps one committed generation (pinned by its owner); <see cref="Copy"/> opens the engine's writable copy-on-write generation, whose mutation surface (<see cref="Remove"/>, <see cref="RemoveRange"/>, the set indexer) drives the tree writer directly - the write path copies caller bytes into pages and extents, so the shared transaction machinery needs no backend allocator.</para>
+	/// <para>A readable store wraps one committed generation (pinned by its owner); <see cref="Copy"/> opens the engine's writable copy-on-write generation, whose mutation surface (<see cref="Remove"/>, <see cref="RemoveRange"/>, the set indexer) drives the tree writer directly - the write path copies caller bytes into pages and extents, so the shared transaction machinery needs no backend allocator.</para>
 	/// <para>Memory contract (the ruled two-tier form): every <see cref="Key"/>/<see cref="Value"/> this store returns is a caller-owned heap copy (arena-less, so the machinery's interning treats it as stable); only the <see cref="Read{TState,TResult}"/> delegate leg passes spans straight over engine pages, scoped to the delegate call inside the owner's pin.</para>
 	/// </remarks>
 	public sealed class FdbLiteCommittedStore : IFdbCommittedStore<FdbLiteCommittedCursor>

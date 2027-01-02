@@ -74,12 +74,12 @@ namespace FoundationDB.FdbLite
 		/// <param name="path">The path to the store file.</param>
 		/// <param name="geometry">The geometry of the store.</param>
 		/// <param name="regionSizeInBytes">The size of each region in bytes.</param>
-		/// <param name="initialSizeInBytes">Reserve this much file up front instead of growing into it one region at a time. Rounded UP to a whole number of regions; ignored when the file is already at least this long.</param>
+		/// <param name="initialSizeInBytes">Reserve this much file up front instead of growing into it one region at a time. Rounded up to a whole number of regions; ignored when the file is already at least this long.</param>
 		/// <remarks>
 		/// <para>Pre-allocating costs nothing at rest - the file is sparse until written - but it moves every
 		/// extension out of the write path. On a bulk import that is the difference between paying a file
 		/// extension every <see cref="DefaultRegionSizeInBytes"/> of data and paying none at all.</para>
-		/// <para>It is a HINT, not a cap: the store still grows past it on demand.</para>
+		/// <para>It is a hint, not a cap: the store still grows past it on demand.</para>
 		/// </remarks>
 		public static FdbLiteMemoryMappedPager Open(string path, FdbLiteGeometry geometry, int regionSizeInBytes = DefaultRegionSizeInBytes, long initialSizeInBytes = 0)
 		{
@@ -138,7 +138,7 @@ namespace FoundationDB.FdbLite
 
 		private SafeFileHandle Handle { get; }
 
-		/// <summary>Mapped regions, as an IMMUTABLE snapshot: a published array is never mutated again, which is what lets <see cref="ReadBlocks"/> stay lock-free on any thread; only the COLD first touch of a region takes <see cref="RegionsLock"/>. A volatile FIELD rather than a property, because volatile is the publish barrier.</summary>
+		/// <summary>Mapped regions, as an immutable snapshot: a published array is never mutated again, which is what lets <see cref="ReadBlocks"/> stay lock-free on any thread; only the cold first touch of a region takes <see cref="RegionsLock"/>. A volatile field rather than a property, because volatile is the publish barrier.</summary>
 		private volatile Region?[] Regions = [ ];
 
 		private readonly object RegionsLock = new();
@@ -172,8 +172,8 @@ namespace FoundationDB.FdbLite
 
 		/// <inheritdoc />
 		/// <remarks>
-		/// <para>Real on Linux (the production target): <c>fallocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE)</c> makes the file sparse over the run and lets the filesystem deallocate the underlying device blocks (TRIM), while the logical length and every mapping stay untouched - a punched hole reads as zeros. Failures are swallowed: the operation is advisory and a filesystem without hole support just keeps the bytes.</para>
-		/// <para>No-op on macOS: the only API is <c>fcntl(F_PUNCHHOLE)</c>, and fcntl is VARIADIC - on Apple arm64 a P/Invoke passes the argument struct where a variadic callee will not look for it, and a garbage-range punch is data loss. macOS is a development platform; do not wire it without a native shim. No-op on Windows (dev platform; would need SET_SPARSE + SET_ZERO_DATA).</para>
+		/// <para>Real on Linux (the production target): <c>fallocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE)</c> makes the file sparse over the run and lets the filesystem deallocate the underlying device blocks (trim), while the logical length and every mapping stay untouched - a punched hole reads as zeros. Failures are swallowed: the operation is advisory and a filesystem without hole support just keeps the bytes.</para>
+		/// <para>No-op on macOS: the only API is <c>fcntl(F_PUNCHHOLE)</c>, and fcntl is variadic - on Apple arm64 a P/Invoke passes the argument struct where a variadic callee will not look for it, and a garbage-range punch is data loss. macOS is a development platform; do not wire it without a native shim. No-op on Windows (dev platform; would need SET_SPARSE + SET_ZERO_DATA).</para>
 		/// </remarks>
 		public void PunchHole(uint firstBlock, uint count)
 		{
@@ -188,7 +188,7 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <inheritdoc />
-		/// <remarks><c>madvise(MADV_WILLNEED)</c> on macOS and Linux (it is NOT variadic, unlike fcntl, so the P/Invoke is sound on arm64); no-op elsewhere. Mapping a region is cheap and faults nothing by itself, so prefetching a cold region only maps it and hands the kernel the read-ahead hint.</remarks>
+		/// <remarks><c>madvise(MADV_WILLNEED)</c> on macOS and Linux (it is not variadic, unlike fcntl, so the P/Invoke is sound on arm64); no-op elsewhere. Mapping a region is cheap and faults nothing by itself, so prefetching a cold region only maps it and hands the kernel the read-ahead hint.</remarks>
 		public void Prefetch(uint firstBlock, uint count)
 		{
 			ObjectDisposedException.ThrowIf(this.Disposed, this);
@@ -325,7 +325,7 @@ namespace FoundationDB.FdbLite
 			}
 			// region-granular growth: a read-only view cannot extend past the end of file, so the file is
 			// always long enough for any region that can be mapped (sparse/lazy allocation keeps this cheap).
-			// The extension is done by WRITING past the end of file, never SetLength: Windows refuses ANY
+			// The extension is done by writing past the end of file, never SetLength: Windows refuses any
 			// end-of-file change while a user-mapped section exists on the file, but write-extension is allowed.
 			uint regionsNeeded = (minimumBlockCount + this.RegionSizeInBlocks - 1) / this.RegionSizeInBlocks;
 			long newLength = (long) regionsNeeded * this.RegionSizeInBytes;
@@ -339,8 +339,8 @@ namespace FoundationDB.FdbLite
 		{
 			ObjectDisposedException.ThrowIf(this.Disposed, this);
 			Contract.Requires(newBlockCount <= this.BlockCount);
-			// Windows refuses end-of-file changes while ANY user-mapped section exists, so truncation
-			// unmaps EVERY view (invalidating all outstanding spans) and remaps lazily afterwards: the
+			// Windows refuses end-of-file changes while any user-mapped section exists, so truncation
+			// unmaps every view (invalidating all outstanding spans) and remaps lazily afterwards: the
 			// engine only truncates in pin-free quiet moments, where no span can be live
 			foreach (var region in this.Regions)
 			{

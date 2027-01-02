@@ -32,7 +32,7 @@ namespace FoundationDB.FdbLite
 	/// <para><see cref="WastedBytes"/> surfaces the per-page wasted-bytes counter (see
 	/// <see cref="FdbLitePageHeader.GetWastedBytes"/>) as a per-GENERATION total. The counter itself is two
 	/// bytes in each page's header: booked by the in-place mutations (a shrink's slack, a relocated value's
-	/// vacated slot, a removed cell's entry and value), reset only when THAT page is rebuilt. No file-level
+	/// vacated slot, a removed cell's entry and value), reset only when that page is rebuilt. No file-level
 	/// number is stored anywhere - it exists only by summing the pages a generation can reach, which is what
 	/// this walk does. Two generations of one store can therefore report different totals, since each reaches
 	/// its own pages.</para>
@@ -137,7 +137,7 @@ namespace FoundationDB.FdbLite
 
 	}
 
-	/// <summary>Tree-wide totals of one committed generation, read from its ROOT page's aggregate block in O(1).</summary>
+	/// <summary>Tree-wide totals of one committed generation, read from its root page's aggregate block in O(1).</summary>
 	/// <remarks>
 	/// <para>Maintained exactly by the dirty-chain invariant (see <see cref="FdbLitePageHeader"/>): no walk, no sampling, no estimation machinery. <see cref="LeafLiveBytes"/> counts the LEAVES' fill-oriented live bytes only (internal pages are ~1 in fanout and are not occupancy the vacuum can reclaim).</para>
 	/// <para><c>idealLeaves = ceil(LeafLiveBytes / (fillTarget * pageSize))</c> against <see cref="LeafCount"/> is a subtree's reclaim opportunity, which is what makes a threshold-guided vacuum descent cost O(hot paths). The logical byte totals are the exact FDB-cluster-style storage numbers (logical k/v bytes against file size).</para>

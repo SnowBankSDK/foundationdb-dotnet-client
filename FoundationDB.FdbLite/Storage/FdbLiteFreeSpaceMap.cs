@@ -110,7 +110,7 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>Moves every pending range freed at or before <paramref name="reusableUpToInclusive"/> into the reusable set.</summary>
-		/// <param name="promoted">Invoked once per promoted range (start, count), AFTER it entered the reusable set: the hook the engine hangs the hole punch on.</param>
+		/// <param name="promoted">Invoked once per promoted range (start, count), after it entered the reusable set: the hook the engine hangs the hole punch on.</param>
 		public void Promote(ulong reusableUpToInclusive, Action<uint, uint>? promoted = null)
 		{
 			while (this.Pending.TryPeek(out var head) && head.Generation <= reusableUpToInclusive)
@@ -141,7 +141,7 @@ namespace FoundationDB.FdbLite
 
 			if (fromHighEnd)
 			{
-				// Leaf pages allocate from the HIGH end so that, over the churn of copy-on-write, they cluster near
+				// Leaf pages allocate from the high end so that, over the churn of copy-on-write, they cluster near
 				// the end of the file and leave the low reusable runs for internal pages (which allocate low). Scan
 				// ranges high to low, and within a range take the highest aligned run that fits without straddling a
 				// region boundary.

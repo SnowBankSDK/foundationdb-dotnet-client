@@ -24,7 +24,7 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #endregion
 
-// THE rebuild path (see the cell-source streaming design note): rebuilds read their cells straight
+// The rebuild path (see the cell-source streaming design note): rebuilds read their cells straight
 // off the source pages through ref-struct ICellSource implementations instead of gathering a
 // materialized CellRef[]. It replaced the materialized path outright after a bracketed A/B measured
 // it 6-16% faster warm at byte-identical output (the materialized twin served as the differential
@@ -154,7 +154,7 @@ namespace FoundationDB.FdbLite
 			public void Rebase(ReadOnlySpan<byte> snapshot) => this.Page = snapshot;
 		}
 
-		/// <summary>The generalized internal-rebuild source, covering every internal gather site: the page's cells with a DROPPED child range [<c>dropFrom</c>, <c>dropTo</c>), the cell before it patched, an injected run (split-sibling separators, then optionally one extra owned cell - the join's moved separator) in the gap, and optionally the cell at <c>dropTo</c> raised. Separator cells are BUILT ON DEMAND into one shared scratch, so a returned <see cref="CellRef"/> is valid only until the next access - every consumer in this file resolves and copies before touching another index.</summary>
+		/// <summary>The generalized internal-rebuild source, covering every internal gather site: the page's cells with a dropped child range [<c>dropFrom</c>, <c>dropTo</c>), the cell before it patched, an injected run (split-sibling separators, then optionally one extra owned cell - the join's moved separator) in the gap, and optionally the cell at <c>dropTo</c> raised. Separator cells are built on demand into one shared scratch, so a returned <see cref="CellRef"/> is valid only until the next access - every consumer in this file resolves and copies before touching another index.</summary>
 		/// <remarks>The four sites are points of this one shape: RebuildInternal is an empty drop range at the child index (raise allowed), RebuildInternalReplaceRun drops the merged-away run, RebuildInternalJoin drops the old separator and injects the moved one as the extra cell, and RebuildInternalDropLeadingChildren drops the leading range with nothing injected.</remarks>
 		internal ref struct InternalRunSource : ICellSource
 		{
@@ -226,7 +226,7 @@ namespace FoundationDB.FdbLite
 			public void Rebase(ReadOnlySpan<byte> snapshot) => this.Page = snapshot;
 		}
 
-		/// <summary>Streamed variant of <see cref="RebuildInternal(uint,int,uint,ReadOnlySpan{ValueTuple{Slice,uint}},ReadOnlySpan{byte})"/>: same patched/raised construction, but the separators build on demand into ONE scratch and no cell list is materialized.</summary>
+		/// <summary>Streamed variant of <see cref="RebuildInternal(uint,int,uint,ReadOnlySpan{ValueTuple{Slice,uint}},ReadOnlySpan{byte})"/>: same patched/raised construction, but the separators build on demand into one scratch and no cell list is materialized.</summary>
 		private RebuildResult RebuildInternalStreamed(uint pageId, ReadOnlySpan<byte> page, int cellCount, int childIndex, uint childFirstId, ReadOnlySpan<(Slice Separator, uint PageId)> childSiblings, ReadOnlySpan<byte> raiseFollowingSeparator)
 		{
 			this.StreamedInternalRebuilds++;
@@ -263,7 +263,7 @@ namespace FoundationDB.FdbLite
 				}
 
 				if (childSiblings.Length > 0)
-				{ // ONE scratch serves every injected separator, built on demand (the materialized path rents one per sibling)
+				{ // One scratch serves every injected separator, built on demand (the materialized path rents one per sibling)
 					separatorScratch = ArrayPool<byte>.Shared.Rent(6 + FdbLiteTreePage.MaxKeyLength);
 				}
 
@@ -377,7 +377,7 @@ namespace FoundationDB.FdbLite
 			}
 		}
 
-		/// <summary>Streaming twin of the INTERNAL half of <see cref="WriteCells"/>: no prefix machinery, so the single-page fast path is a straight fused measure-and-pack, and only a genuine split walks twice.</summary>
+		/// <summary>Streaming twin of the internal half of <see cref="WriteCells"/>: no prefix machinery, so the single-page fast path is a straight fused measure-and-pack, and only a genuine split walks twice.</summary>
 		private RebuildResult WriteInternalCellsStreamed<TSource>(uint oldPageId, uint leftmostChild, ReadOnlySpan<byte> sourcePage, TSource cells, [CallerMemberName] string? caller = null)
 			where TSource : ICellSource, allows ref struct
 		{
@@ -391,7 +391,7 @@ namespace FoundationDB.FdbLite
 			{
 				var image = scratch.AsSpan(0, pageSize);
 
-				// FAST PATH: fused measure-and-pack; crossing the usable capacity proves a split and abandons
+				// Fast path: fused measure-and-pack; crossing the usable capacity proves a split and abandons
 				// the image (WritePage only sees completed images, Format clears on reuse)
 				{
 					FdbLitePageHeader.Format(image, FdbLitePageType.Internal, this.Generation);
@@ -428,8 +428,8 @@ namespace FoundationDB.FdbLite
 					}
 				}
 
-				// SLOW PATH: a genuine split. Totals for the balance targets, then the same sizing walk,
-				// boundary PROMOTION (the boundary cell's child seeds the next part, its key separates), and
+				// Slow path: a genuine split. Totals for the balance targets, then the same sizing walk,
+				// boundary promotion (the boundary cell's child seeds the next part, its key separates), and
 				// tail-packed emit as the materialized internal path.
 				long totalBytes = 0;
 				for (int i = 0; i < count; i++)
@@ -478,7 +478,7 @@ namespace FoundationDB.FdbLite
 						end++;
 					}
 
-					// on an internal boundary the boundary cell is PROMOTED: its child seeds the next part, its key separates
+					// on an internal boundary the boundary cell is promoted: its child seeds the next part, its key separates
 					int nextStart;
 					byte[]? nextSeparator = null;
 					uint nextLeftmost = 0;
@@ -577,7 +577,7 @@ namespace FoundationDB.FdbLite
 			}
 		}
 
-		/// <summary>The K-to-1 merge source: every cell of every input page in order, re-based to its whole key ON DEMAND into one shared scratch. Input 0 reads from a snapshot taken at construction: part 0 of the emission rewrites that page in place, and inputs 1+ are only freed after the emission, never written during it.</summary>
+		/// <summary>The K-to-1 merge source: every cell of every input page in order, re-based to its whole key on demand into one shared scratch. Input 0 reads from a snapshot taken at construction: part 0 of the emission rewrites that page in place, and inputs 1+ are only freed after the emission, never written during it.</summary>
 		internal ref struct LeafMergeSource : ICellSource
 		{
 			private readonly FdbLiteTreeWriter Owner;
@@ -663,7 +663,7 @@ namespace FoundationDB.FdbLite
 			where TSource : ICellSource, allows ref struct
 		{
 			int pageSize = this.Pager.Geometry.PageSize;
-			int usable = pageSize; // leaf sizing: LeafRunBytes is the FULL page footprint, so capacity is the full page
+			int usable = pageSize; // leaf sizing: LeafRunBytes is the full page footprint, so capacity is the full page
 			int fillCeiling = maxLeafFillBytes > 0 ? Math.Min(maxLeafFillBytes, usable) : usable;
 			int count = cells.Count;
 
@@ -674,7 +674,7 @@ namespace FoundationDB.FdbLite
 			byte carriedEpisodes = sourcePage.Length > 0 ? FdbLitePageHeader.GetVolatilityEpisodes(sourcePage) : (byte) 0;
 
 			var scratch = ArrayPool<byte>.Shared.Rent(pageSize);
-			// both boundary keys at once: the fast path needs the first key's BYTES (they become the page prefix)
+			// both boundary keys at once: the fast path needs the first key's bytes (they become the page prefix)
 			// while the last key is probed; the slow path reuses the first half as its per-part scratch
 			var partScratch = ArrayPool<byte>.Shared.Rent(2 * FdbLiteTreePage.MaxKeyLength);
 			byte[]? sourceCopy = null;
@@ -690,7 +690,7 @@ namespace FoundationDB.FdbLite
 					return new(fastId, null);
 				}
 
-				// SLOW PATH: a genuine split. Only now do the balance targets need the run's exact total, so the
+				// Slow path: a genuine split. Only now do the balance targets need the run's exact total, so the
 				// sums walk runs here, on the minority of rebuilds that split.
 				long totalBytes;
 				{
@@ -707,7 +707,7 @@ namespace FoundationDB.FdbLite
 
 				if (!sourcePage.IsEmpty)
 				{ // splitting: part 0 may rewrite the source page in place (shadowed), which would clobber the
-				  // memory later parts still resolve their cells from - snapshot the source first, and REBASE the
+				  // memory later parts still resolve their cells from - snapshot the source first, and rebase the
 				  // source so its own reads move to the snapshot too (with the array this was implicit: the
 				  // descriptors were gathered before any write; a streaming source re-reads, so it must follow)
 					sourceCopy = ArrayPool<byte>.Shared.Rent(sourcePage.Length);
@@ -736,7 +736,7 @@ namespace FoundationDB.FdbLite
 					int nextStart;
 					byte[]? nextSeparator = null;
 					if (end < count)
-					{ // the separator is promoted to the PARENT, which shares no prefix with this leaf: whole key
+					{ // the separator is promoted to the parent, which shares no prefix with this leaf: whole key
 						nextSeparator = WholeKeyOf(cells[end], sourcePage);
 						nextStart = end;
 					}
@@ -791,7 +791,7 @@ namespace FoundationDB.FdbLite
 			}
 		}
 
-		/// <summary>The FAST PATH: speculative single-page emit, fusing measure and emit into ONE scan. Returns the written page's id, or 0 when the run does not fit one page (in which case NOTHING was written: the caller's image is scratch, and <see cref="FdbLitePageHeader.Format"/> clears it on reuse).</summary>
+		/// <summary>The fast path: speculative single-page emit, fusing measure and emit into one scan. Returns the written page's id, or 0 when the run does not fit one page (in which case nothing was written: the caller's image is scratch, and <see cref="FdbLitePageHeader.Format"/> clears it on reuse).</summary>
 		/// <remarks>A single-page rebuild's destination prefix is the run's own LCP, known from two O(1) boundary probes, so nothing depends on a cut point. The same <see cref="LeafRunBytes"/> accounting the split decision uses runs incrementally alongside the emit; crossing the page size proves this is really a split. "Fits by formula" and "fits by emit" are the same statement (the two-scan byte-identity invariant), so this takes exactly the rebuilds the materialized path would emit as one page - the differential suite proves it.</remarks>
 		/// <param name="keyScratch">At least 2 x <see cref="FdbLiteTreePage.MaxKeyLength"/> bytes, for the two boundary keys.</param>
 		/// <param name="runLcp">The run's whole-key LCP from the boundary probe, for the split slow path to reuse.</param>
@@ -803,7 +803,7 @@ namespace FoundationDB.FdbLite
 			var sourcePrefix = sourcePrefixLength > 0 ? FdbLiteTreePage.GetPagePrefix(sourcePage, isInternal: false) : default;
 
 			// the whole run's shared prefix is what its first and last keys share (they are in key order);
-			// the FIRST key is held across the last-key access, so it must be materialized STABLE
+			// the first key is held across the last-key access, so it must be materialized stable
 			var firstKey = MaterializeKeyStable(cells[0], sourcePage, sourcePrefix, keyScratch[..FdbLiteTreePage.MaxKeyLength]);
 			runLcp = 0;
 			if (count > 1)
@@ -813,7 +813,7 @@ namespace FoundationDB.FdbLite
 			}
 
 			int effective = count > 1 ? runLcp : 0;
-			// the slot directory is committed for the WHOLE run the moment the LeafRunWriter is built, so the
+			// the slot directory is committed for the whole run the moment the LeafRunWriter is built, so the
 			// running total must carry all count*2 slot bytes up front; charging each cell's slot as it is
 			// added under-counts the real frontier by 2 x (remaining cells) and lets a deep abort write into
 			// directory space (the sum still ends at LeafRunBytes exactly, so the fit verdict is unchanged)
@@ -826,7 +826,7 @@ namespace FoundationDB.FdbLite
 			{
 				var cell = cells[i];
 				total += LeafWholeKeyLength(in cell, sourcePrefixLength) - effective + (FdbLiteTreePage.LeafCellOverhead - 2) + cell.ValueLength;
-				// the ceiling binds from the SECOND cell on, mirroring LeafPartEnd's first-cell exemption: a
+				// the ceiling binds from the second cell on, mirroring LeafPartEnd's first-cell exemption: a
 				// single cell above the merge ceiling but within the page still emits as one page there
 				if (total > image.Length || (i > 0 && total > fillCeiling))
 				{
@@ -843,7 +843,7 @@ namespace FoundationDB.FdbLite
 					run.Add(stored[(effective - sourcePrefix.Length)..], value, cell.Flags);
 				}
 				else
-				{ // the new prefix is SHORTER, so what is stored gains back the tail of the old one
+				{ // the new prefix is shorter, so what is stored gains back the tail of the old one
 					run.Add(sourcePrefix[effective..], stored, value, cell.Flags);
 				}
 			}
@@ -922,7 +922,7 @@ namespace FoundationDB.FdbLite
 			}
 		}
 
-		/// <summary>Like <see cref="MaterializeKey"/>, but the result is guaranteed to SURVIVE further source accesses: a buffer-backed cell from a streaming source may live in that source's shared scratch (rebuilt on every access), so its key is copied out into <paramref name="scratch"/>. Required for any key held across another <c>cells[i]</c> - the boundary keys of the probe and sizing walks.</summary>
+		/// <summary>Like <see cref="MaterializeKey"/>, but the result is guaranteed to survive further source accesses: a buffer-backed cell from a streaming source may live in that source's shared scratch (rebuilt on every access), so its key is copied out into <paramref name="scratch"/>. Required for any key held across another <c>cells[i]</c> - the boundary keys of the probe and sizing walks.</summary>
 		private static ReadOnlySpan<byte> MaterializeKeyStable(in CellRef cell, ReadOnlySpan<byte> sourcePage, ReadOnlySpan<byte> sourcePrefix, Span<byte> scratch)
 		{
 			if (cell.Buffer is null)
@@ -939,7 +939,7 @@ namespace FoundationDB.FdbLite
 			where TSource : ICellSource, allows ref struct
 		{
 			var sourcePrefix = sourcePrefixLength > 0 ? FdbLiteTreePage.GetPagePrefix(sourcePage, isInternal: false) : default;
-			// held across every candidate access below, so it must be materialized STABLE
+			// held across every candidate access below, so it must be materialized stable
 			var firstKey = MaterializeKeyStable(cells[start], sourcePage, sourcePrefix, scratch);
 			int lcp = firstKey.Length;
 			long sumWhole = 0, sumValue = 0;
@@ -983,13 +983,13 @@ namespace FoundationDB.FdbLite
 				? FdbLiteTreePage.GetPagePrefix(sourcePage, isInternal: false)
 				: default;
 
-			// only the FIRST and LAST keys are assembled: the run is in key order, so the prefix shared by all
+			// only the first and last keys are assembled: the run is in key order, so the prefix shared by all
 			// of its keys is the one shared by those two
 			var keyScratch = ArrayPool<byte>.Shared.Rent(2 * FdbLiteTreePage.MaxKeyLength);
 			int prefixLen;
 			try
 			{
-				// the first key survives the last-key access AND feeds WriteLeafPrefix after it: STABLE
+				// the first key survives the last-key access and feeds WriteLeafPrefix after it: stable
 				var firstKey = MaterializeKeyStable(cells[start], sourcePage, sourcePrefix, keyScratch.AsSpan(0, FdbLiteTreePage.MaxKeyLength));
 				var lastKey = MaterializeKey(cells[end - 1], sourcePage, sourcePrefix, keyScratch.AsSpan(FdbLiteTreePage.MaxKeyLength, FdbLiteTreePage.MaxKeyLength));
 				prefixLen = count > 1 ? FdbLiteTreePage.CommonPrefixLength(firstKey, lastKey) : 0;
@@ -1017,7 +1017,7 @@ namespace FoundationDB.FdbLite
 					run.Add(stored[(prefixLen - sourcePrefix.Length)..], value, cell.Flags);
 				}
 				else
-				{ // the new prefix is SHORTER, so what is stored gains back the tail of the old one: two spans, no copy
+				{ // the new prefix is shorter, so what is stored gains back the tail of the old one: two spans, no copy
 					run.Add(sourcePrefix[prefixLen..], stored, value, cell.Flags);
 				}
 			}

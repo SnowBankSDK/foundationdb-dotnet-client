@@ -27,7 +27,7 @@
 namespace FoundationDB.FdbLite
 {
 
-	/// <summary>Serializes the free-space map as a fresh chain of free-list blocks on each commit (the ruled v1 representation; a paged FIFO with amortized cost is the planned post-v1 upgrade behind a format-version bump).</summary>
+	/// <summary>Serializes the free-space map as a fresh chain of free-list blocks on each commit (the ruled v1 representation; a paged fifo with amortized cost is the planned post-v1 upgrade behind a format-version bump).</summary>
 	/// <remarks>Block layout: the universal page header (type FreeList, cell count = entries in this block), next block id u32 (0 = end of chain), then 16-byte entries (start u32, count u32, freed-at generation u64; generation 0 = immediately reusable).</remarks>
 	public static class FdbLiteFreeListChain
 	{
@@ -42,7 +42,7 @@ namespace FoundationDB.FdbLite
 		public static int CapacityPerBlock(FdbLiteGeometry geometry) => (geometry.BlockSize - EntriesOffset) / EntrySize;
 
 		/// <summary>Writes the current free-space state as a fresh chain and returns its root block id (0 when there is nothing to record).</summary>
-		/// <remarks>The chain's own blocks are allocated first (through the allocator, so they leave the free set), then the REMAINING state is what gets serialized; the previous generation's chain must have been freed by the caller before this runs.</remarks>
+		/// <remarks>The chain's own blocks are allocated first (through the allocator, so they leave the free set), then the remaining state is what gets serialized; the previous generation's chain must have been freed by the caller before this runs.</remarks>
 		public static uint Persist(FdbLiteFreeSpaceMap map, FdbLiteBlockAllocator allocator, IFdbLitePager pager, ulong generation)
 			=> Persist(map, allocator, pager, generation, manifest: null, chain: [ ]);
 
@@ -65,7 +65,7 @@ namespace FoundationDB.FdbLite
 			int capacity = CapacityPerBlock(pager.Geometry);
 
 			// allocating a chain block can itself split or consume free ranges, so allocate until the chain
-			// covers the CURRENT range count (each iteration changes the count by at most one: converges)
+			// covers the current range count (each iteration changes the count by at most one: converges)
 			Contract.Debug.Requires(chain.Count == 0);
 			while (chain.Count < (map.TotalRangeCount + capacity - 1) / capacity)
 			{

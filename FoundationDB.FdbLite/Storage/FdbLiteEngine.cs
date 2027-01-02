@@ -30,7 +30,7 @@ namespace FoundationDB.FdbLite
 
 	/// <summary>Policy for merging under-full dirty leaves at commit, before the flush (the pre-commit consolidation arm).</summary>
 	/// <remarks>
-	/// <para><see cref="Off"/> is the deterministic default and the EMULATOR posture: wall-clock heuristics are nondeterministic, and a determinism-sensitive configuration must never inherit one silently. <see cref="FixedBudget"/> merges up to K runs per commit, deterministically, which is also what lets a test exercise the merge machinery byte-for-byte reproducibly. <see cref="Adaptive"/> spends a fraction of the recent commit cost (an EMA the engine maintains) and is the file store's shipped default; whatever it skips falls to the background vacuum by construction.</para>
+	/// <para><see cref="Off"/> is the deterministic default and the emulator posture: wall-clock heuristics are nondeterministic, and a determinism-sensitive configuration must never inherit one silently. <see cref="FixedBudget"/> merges up to K runs per commit, deterministically, which is also what lets a test exercise the merge machinery byte-for-byte reproducibly. <see cref="Adaptive"/> spends a fraction of the recent commit cost (an EMA the engine maintains) and is the file store's shipped default; whatever it skips falls to the background vacuum by construction.</para>
 	/// </remarks>
 	public readonly struct FdbLitePreCommitConsolidation
 	{
@@ -65,9 +65,9 @@ namespace FoundationDB.FdbLite
 
 	}
 
-	/// <summary>The engine facade: opens or creates a store, runs the two-fsync commit protocol, and manages read-snapshot pins.</summary>
+	/// <summary>The engine facade: opens or creates a store, commits the generations, and manages read-snapshot pins.</summary>
 	/// <remarks>
-	/// <para>Commit protocol: COW data blocks and the fresh free-list chain are written and flushed FIRST; only then is the alternate snapshot-header slot written and flushed. A crash before the second flush leaves the previous header valid, and because the free-list chain is rewritten fresh each commit, reopening at the previous generation automatically forgets every allocation the torn generation made: crash recovery needs no sweep at all.</para>
+	/// <para>Commit protocol: copy-on-write data blocks and the fresh free-list chain are written and flushed first; only then is the alternate snapshot-header slot written and flushed. A crash before the second flush leaves the previous header valid, and because the free-list chain is rewritten fresh each commit, reopening at the previous generation automatically forgets every allocation the torn generation made: crash recovery needs no sweep at all.</para>
 	/// <para>One writer at a time (the emulator's commit path is serialized); read pins may be taken and released from any thread. A pin holds the reclamation horizon: pages of the pinned generation can never be reused, relocated, or truncated while it lives.</para>
 	/// </remarks>
 	public sealed class FdbLiteEngine : IDisposable
@@ -98,13 +98,13 @@ namespace FoundationDB.FdbLite
 		private uint DurableSlot { get; set; }
 
 		/// <summary>Retention policy: the reclaimer never promotes a freed-at generation above this floor.</summary>
-		/// <remarks>The default (<see cref="ulong.MaxValue"/>) is the PRODUCTION policy - reclamation is bounded only by the live read pins and the backup generation (self-limiting: freed blocks come back as soon as no reader can see them). Drop it to <c>0</c> to RETAIN every generation - nothing freed is ever reclaimed - which is the retain-all-in-memory / inspection policy. This is deliberately one explicit knob, defaulted open: the production reclamation path can never silently inherit the retain-all assumption, it has to be asked for.</remarks>
+		/// <remarks>The default (<see cref="ulong.MaxValue"/>) is the production policy - reclamation is bounded only by the live read pins and the backup generation (self-limiting: freed blocks come back as soon as no reader can see them). Drop it to <c>0</c> to retain every generation - nothing freed is ever reclaimed - which is the retain-all-in-memory / inspection policy. This is deliberately one explicit knob, defaulted open: the production reclamation path can never silently inherit the retain-all assumption, it has to be asked for.</remarks>
 		public ulong RetainFloor
 		{
 			get => field;
 			set
 			{
-				// lowering (retaining more) is always safe; RAISING re-enables promotion of generations the old
+				// lowering (retaining more) is always safe; raising re-enables promotion of generations the old
 				// floor retained - and readers of a retain-all store hold no engine pins at all, so their pages
 				// would be reused under them. A raise is therefore only legal while nothing is retained yet.
 				if (value > field && this.FreeSpace.PendingBlockCount != 0)
@@ -318,7 +318,7 @@ namespace FoundationDB.FdbLite
 		/// <param name="regionSizeInBytes">The size of each region in bytes.</param>
 		/// <param name="initialSizeInBytes">Reserve this much file up front rather than growing into it a region at a time. See <see cref="FdbLiteMemoryMappedPager.Open"/>; it is a hint, not a cap.</param>
 		/// <remarks><b>The <paramref name="geometry"/> argument is only honoured when the file does not exist yet.</b>
-		/// For an existing store it is read back from the file's own header and this argument is IGNORED, so
+		/// For an existing store it is read back from the file's own header and this argument is ignored, so
 		/// re-opening a stale file with a different geometry silently keeps the old one.</remarks>
 		public static FdbLiteEngine OpenOrCreateFile(string path, FdbLiteGeometry geometry, int regionSizeInBytes = FdbLiteMemoryMappedPager.DefaultRegionSizeInBytes, long initialSizeInBytes = 0)
 		{
@@ -350,10 +350,10 @@ namespace FoundationDB.FdbLite
 		/// <summary>Append policy handed to every writer this engine starts (see <see cref="FdbLiteTreeWriter.AvoidSequentialAppendSplits"/>).</summary>
 		public bool AvoidSequentialAppendSplits { get; set; } = true;
 
-		/// <summary>BENCHMARK-ONLY, DANGEROUS: skips the data barrier so a commit ends in ONE flush. A crash can then persist the header without its pages, corrupting the store UNDETECTABLY. Exists solely to measure the ceiling of the single-fsync commit design (see the 2026-08-06 design note) before its recovery machinery is built; never enable outside a throwaway benchmark store.</summary>
+		/// <summary>Benchmark-only, dangerous: skips the data barrier so a commit ends in one flush. A crash can then persist the header without its pages, corrupting the store undetectably. Exists solely to measure the ceiling of the single-fsync commit design (see the 2026-08-06 design note) before its recovery machinery is built; never enable outside a throwaway benchmark store.</summary>
 		public bool UnsafeSingleCommitBarrier { get; set; }
 
-		/// <summary>Commit small generations with ONE flush, recording a validated manifest in the commit slot; a crashed-session recovery verifies the manifest and rolls back one generation on any missing or torn page. ON by default (owner format ruling 2026-08-06; measured x1.66-1.76 on small-transaction commits at the crash-consistency the 192-point injection sweep proves); off reproduces the two-barrier protocol.</summary>
+		/// <summary>Commit small generations with one flush, recording a validated manifest in the commit slot; a crashed-session recovery verifies the manifest and rolls back one generation on any missing or torn page. On by default (owner format ruling 2026-08-06; measured x1.66-1.76 on small-transaction commits at the crash-consistency the 192-point injection sweep proves); off reproduces the two-barrier protocol.</summary>
 		public bool SingleFsyncCommits { get; set; } = true;
 
 		/// <summary>Largest dirty set (tree pages) a single-fsync commit may carry; beyond it the commit takes the ordinary two-barrier path, which caps the worst-case crash validation by construction.</summary>
@@ -419,7 +419,7 @@ namespace FoundationDB.FdbLite
 		private FdbLiteTreeWriter? ActiveWriter;
 
 		/// <summary>Starts the writable generation (exactly one at a time; commit or abandon it before starting another).</summary>
-		/// <remarks>The RAW primitive: the caller owns the cleanup, and a writer that is neither committed nor abandoned blocks the engine and leaks its allocations. Prefer <see cref="Write()"/> (a disposable transaction) or the handler forms of <see cref="Write(ulong, Action{FdbLiteTreeWriter})"/>, which cannot leak.</remarks>
+		/// <remarks>The raw primitive: the caller owns the cleanup, and a writer that is neither committed nor abandoned blocks the engine and leaks its allocations. Prefer <see cref="Write()"/> (a disposable transaction) or the handler forms of <see cref="Write(ulong, Action{FdbLiteTreeWriter})"/>, which cannot leak.</remarks>
 		public FdbLiteTreeWriter BeginWrite()
 		{
 			if (this.ActiveWriter is not null)
@@ -463,7 +463,7 @@ namespace FoundationDB.FdbLite
 			return true;
 		}
 
-		/// <summary>Starts a write transaction whose DISPOSAL is the safety net: commit it, or everything rolls back.</summary>
+		/// <summary>Starts a write transaction whose disposal is the safety net: commit it, or everything rolls back.</summary>
 		public FdbLiteWriteTransaction Write() => new(this, BeginWrite());
 
 		/// <summary>Runs <paramref name="handler"/> against a fresh writer and commits at <paramref name="databaseVersion"/>; a throwing handler (or a failing commit) rolls everything back.</summary>
@@ -564,15 +564,15 @@ namespace FoundationDB.FdbLite
 			}
 			Contract.Debug.Assert(writer.Generation == this.Durable.Generation + 1);
 
-			// the EMA measures the TOTAL commit wall time, fsyncs and consolidation included: it is the cost
+			// the EMA measures the total commit wall time, fsyncs and consolidation included: it is the cost
 			// baseline the adaptive budget takes its fraction of
 			long commitStart = Stopwatch.GetTimestamp();
 
-			// consolidation runs BEFORE the flush, while under-full dirty pages are still in-process buffers:
+			// consolidation runs before the flush, while under-full dirty pages are still in-process buffers:
 			// merging them here removes page writes from the flush instead of adding any
 			RunPreCommitConsolidation(writer);
 
-			// AFTER consolidation: its merges rebuild parents through the same streamed sites
+			// After consolidation: its merges rebuild parents through the same streamed sites
 			this.LifetimeStreamedReplaceRuns += writer.StreamedReplaceRuns;
 			this.LifetimeStreamedDropLeading += writer.StreamedDropLeading;
 			this.LifetimeStreamedJoins += writer.StreamedJoins;
@@ -609,7 +609,7 @@ namespace FoundationDB.FdbLite
 					this.FreeSpace.FreeChainBlock(block, writer.Generation);
 				}
 			}
-			// the list rides the slot when its FINAL range count fits next to this commit's manifest ids
+			// the list rides the slot when its final range count fits next to this commit's manifest ids
 			// (every free of the generation has happened by now, and the inline path allocates nothing, so
 			// the count cannot move after the decision); a list that does not fit chains exactly as before
 			uint freeRoot = this.FreeSpace.TotalRangeCount <= FdbLiteSnapshotHeader.FreeRangeCapacity(this.Pager.Geometry.BlockSize, manifest is null ? 0 : FdbLiteCommitManifest.SizeOf(manifest.Pages.Count, manifest.Extents.Count))
@@ -617,7 +617,7 @@ namespace FoundationDB.FdbLite
 				: FdbLiteFreeListChain.Persist(this.FreeSpace, this.Allocator, this.Pager, writer.Generation, manifest, this.NewChain);
 
 			// barrier 1: every data and free-list block of this generation is durable before the header moves.
-			// A manifest commit SKIPS it: the manifest is what makes the missing ordering detectable.
+			// A manifest commit skips it: the manifest is what makes the missing ordering detectable.
 			if (!singleFlush && !this.UnsafeSingleCommitBarrier)
 			{
 				this.Pager.Flush();
@@ -643,7 +643,7 @@ namespace FoundationDB.FdbLite
 			lock (this.PinLock)
 			{ // BeginRead/TryBeginReadAtVersion read these under the same lock; the snapshot header is a
 			  // multi-field struct, so an unlocked assignment can tear against a concurrent pin and pin the
-			  // WRONG generation - which un-fences the reclaimer from blocks that root still references
+			  // wrong generation - which un-fences the reclaimer from blocks that root still references
 				this.PreviousDurable = this.Durable;
 				this.Durable = header;
 				this.DurableSlot = slot;
@@ -679,13 +679,13 @@ namespace FoundationDB.FdbLite
 				result = writer.ConsolidateUnderflow(policy.MaxRuns, ConsolidationHardPageCap);
 			}
 			else if (this.CommitSamples < AdaptiveSeedCommits)
-			{ // the EMA seeds on the first commits running WITHOUT consolidation, so the very first budget is
+			{ // the EMA seeds on the first commits running without consolidation, so the very first budget is
 			  // derived from this store's real commit cost rather than from a guess
 				return;
 			}
 			else
 			{
-				// the stopwatch decides only WHERE THE LOOP STOPS, never the order: two runs of the same
+				// the stopwatch decides only where the loop stops, never the order: two runs of the same
 				// commit differ at most in a suffix of the merge list, and that suffix falls to the
 				// background vacuum by construction - which is what makes a wall-clock heuristic tolerable
 				double budgetTicks = this.CommitEmaStopwatchTicks * ConsolidationBudgetFraction;
@@ -743,7 +743,7 @@ namespace FoundationDB.FdbLite
 			}
 		}
 
-		/// <summary>Pins the generation that published a database version, when it is still retained: the current generation always, the previous one thanks to the crash-safety rule (its pages are freed AT the current generation, which never promotes while current).</summary>
+		/// <summary>Pins the generation that published a database version, when it is still retained: the current generation always, the previous one thanks to the crash-safety rule (its pages are freed at the current generation, which never promotes while current).</summary>
 		public bool TryBeginReadAtVersion(ulong databaseVersion, out ReadSnapshot snapshot)
 		{
 			lock (this.PinLock)
@@ -876,12 +876,12 @@ namespace FoundationDB.FdbLite
 		/// <summary>Net pages freed by the background vacuum over this engine's lifetime</summary>
 		public long VacuumPagesFreed { get; private set; }
 
-		/// <summary>Runs one background-vacuum step: a maintenance generation with NO logical changes that merges the worst region's adjacent sparse leaves at the volatility-adaptive fill target.</summary>
+		/// <summary>Runs one background-vacuum step: a maintenance generation with no logical changes that merges the worst region's adjacent sparse leaves at the volatility-adaptive fill target.</summary>
 		/// <param name="maxInputPages">Bound on leaves one step may consume (the wall-clock bound of a step)</param>
 		/// <returns>What the step did; <c>PagesFreed == 0</c> means no viable run exists and nothing was written - the caller's signal to stop its trigger loop</returns>
 		/// <remarks>
-		/// <para>Serialized under the single-writer model like any write generation: never call it while another writer is open. The step commits at the CURRENT database version (readers observe no logical change), the trigger belongs to the caller: <see cref="GetTreeAggregates"/> is the O(1) signal (<c>LeafCount</c> against <c>ceil(LeafLiveBytes / (0.90 x pageSize))</c> is the tree's reclaim opportunity).</para>
-		/// <para>Whatever the pre-commit arm skips on budget falls to this arm by construction: its candidacy is OCCUPANCY, not the commit-time notes, so any leaf that sits sparse - noted or never noted - is found here. Cross-parent runs (out of the pre-commit arm's scope) are in scope here and only here.</para>
+		/// <para>Serialized under the single-writer model like any write generation: never call it while another writer is open. The step commits at the current database version (readers observe no logical change), the trigger belongs to the caller: <see cref="GetTreeAggregates"/> is the O(1) signal (<c>LeafCount</c> against <c>ceil(LeafLiveBytes / (0.90 x pageSize))</c> is the tree's reclaim opportunity).</para>
+		/// <para>Whatever the pre-commit arm skips on budget falls to this arm by construction: its candidacy is occupancy, not the commit-time notes, so any leaf that sits sparse - noted or never noted - is found here. Cross-parent runs (out of the pre-commit arm's scope) are in scope here and only here.</para>
 		/// </remarks>
 		public FdbLiteTreeWriter.VacuumOutcome VacuumStep(int maxInputPages = 16)
 		{
@@ -912,25 +912,25 @@ namespace FoundationDB.FdbLite
 		/// <param name="begin">Inclusive lower bound of the range the run targets.</param>
 		/// <param name="end">Exclusive upper bound of the range the run targets.</param>
 		/// <param name="options">Declared volatility, which selects the fill target; see <see cref="FdbLiteImportOptions"/>.</param>
-		/// <param name="databaseVersion">Version the import's generation is published at. The CALLER owns the version counter, exactly as for <see cref="Commit"/>: the engine never invents one.</param>
+		/// <param name="databaseVersion">Version the import's generation is published at. The caller owns the version counter, exactly as for <see cref="Commit"/>: the engine never invents one.</param>
 		/// <returns>Number of keys applied.</returns>
 		/// <remarks>
-		/// <para>The gate is EXACT rather than a share of the range: the graft path clears <c>[begin, end)</c> before it
+		/// <para>The gate is exact rather than a share of the range: the graft path clears <c>[begin, end)</c> before it
 		/// renders, so it may only run when the run supplies every key the range already holds, and a key the run does
 		/// not supply is never dropped. A restore owns 100% of its range by construction and always takes the graft; an
-		/// ordinary commit owns a fraction of a percent and always takes the fallback. Grafting AROUND a handful of
+		/// ordinary commit owns a fraction of a percent and always takes the fallback. Grafting around a handful of
 		/// survivors (one gap-graft per survivor, the design's situation D) is the follow-up that would move the gate off
 		/// zero, and until it exists a partial run is served correctly by the fallback rather than incorrectly by the
 		/// graft.</para>
 		/// <para>That a fallback exists at all is what the density curve says: the graft is worth its cost only when the
 		/// run owns a large share of the range it targets. Measured on 500,000 keys, fill against how much of the range
-		/// one ordered run covers is a VALLEY: 74% at 0.2% coverage, bottoming at 67% around a tenth, then 79% at half
+		/// one ordered run covers is a valley: 74% at 0.2% coverage, bottoming at 67% around a tenth, then 79% at half
 		/// and 99% at full, while scattered arrival sits flat at 76%. Ordered arrival therefore only beats scattered from
 		/// roughly half the range upward, and below that it packs no better while costing up to 20x the CPU.</para>
-		/// <para>Keys and values are stored INLINE. A key longer than <see cref="FdbLiteGeometry.MaxKeyLength"/> or a
+		/// <para>Keys and values are stored inline. A key longer than <see cref="FdbLiteGeometry.MaxKeyLength"/> or a
 		/// value longer than <see cref="FdbLiteGeometry.MaxInlineValueLength"/> is rejected instead of being silently
 		/// truncated: the out-of-line extent path that <c>Insert</c> uses is not wired into the graft renderer yet.</para>
-		/// <para>Everything the caller can get wrong is checked BEFORE any write begins, so a rejected import leaves the
+		/// <para>Everything the caller can get wrong is checked before any write begins, so a rejected import leaves the
 		/// store exactly as it was.</para>
 		/// <para>Commits its own generation, at <paramref name="databaseVersion"/>. An import changes what readers see,
 		/// so - unlike <see cref="VacuumStep"/>, which republishes the current version because it changes nothing
@@ -978,7 +978,7 @@ namespace FoundationDB.FdbLite
 					throw new ArgumentException($"The key at index {cells.Count} of the run does not sort strictly above the one before it: the run must be in strictly ascending key order.", nameof(run));
 				}
 
-				// ONE buffer per cell, key then value, which is the shape both paths below read: the graft renders
+				// One buffer per cell, key then value, which is the shape both paths below read: the graft renders
 				// these cells as they are, and the fallback resolves the two parts back out of them, so the run is
 				// materialised once whichever path is taken
 				var buffer = new byte[key.Length + value.Length];
@@ -991,13 +991,13 @@ namespace FoundationDB.FdbLite
 				return 0;
 			}
 
-			// the list IS the backing array: a span over it skips a full copy of the run (~24 MB on a 500k restore)
+			// the list is the backing array: a span over it skips a full copy of the run (~24 MB on a 500k restore)
 			ReadOnlySpan<FdbLiteTreeWriter.CellRef> all = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(cells);
 			var writer = BeginWrite();
 			try
 			{
 				// stopAfter is 1 because the gate is "no survivor at all": once one exists the answer is settled, and
-				// the walk has nothing left to learn. The count IS the density test - a run with survivors in its range
+				// the walk has nothing left to learn. The count is the density test - a run with survivors in its range
 				// is by definition not the whole of it.
 				if (writer.CountSurvivors(begin.Span, end.Span, all, stopAfter: 1) == 0)
 				{

@@ -33,7 +33,7 @@ namespace FoundationDB.FdbLite
 
 	/// <summary>Persistent storage over the memory-mapped engine: committed state lives in the engine's pages and survives the process for a file-backed store.</summary>
 	/// <remarks>
-	/// <para>Mode differences against the retain-everything in-memory backend, by design: there is NO full version history, because pages are reclaimed. A transaction reads the version it started at through a read PIN taken here, the readable window is the current version plus the immediately-previous one (a real cluster's recent-version window), and a read outside it fails with <see cref="FdbError.TransactionTooOld"/>.</para>
+	/// <para>Mode differences against the retain-everything in-memory backend, by design: there is no full version history, because pages are reclaimed. A transaction reads the version it started at through a read pin taken here, the readable window is the current version plus the immediately-previous one (a real cluster's recent-version window), and a read outside it fails with <see cref="FdbError.TransactionTooOld"/>.</para>
 	/// <para>The conflict history stays in memory whichever backend is used: a restarted process has no in-flight transactions to conflict with.</para>
 	/// </remarks>
 	public sealed class FdbLiteBackend : IFdbStorageBackend
@@ -71,7 +71,7 @@ namespace FoundationDB.FdbLite
 #endif
 
 		/// <inheritdoc />
-		/// <remarks>An engine that already holds committed state is adopted at ITS version, and <paramref name="initialVersion"/> is ignored: the durable state is the truth for a store reopened over an existing file.</remarks>
+		/// <remarks>An engine that already holds committed state is adopted at its version, and <paramref name="initialVersion"/> is ignored: the durable state is the truth for a store reopened over an existing file.</remarks>
 		public Snapshot CreateInitialSnapshot(long initialVersion)
 		{
 			var engine = this.Engine;

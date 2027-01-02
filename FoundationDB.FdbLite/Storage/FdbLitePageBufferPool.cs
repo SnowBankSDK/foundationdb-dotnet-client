@@ -31,7 +31,7 @@ namespace FoundationDB.FdbLite
 	/// <summary>Process-wide pool of page-image buffers, shared by every engine with the same page size.</summary>
 	/// <remarks>
 	/// <para>Per-engine pooling made every short-lived engine (a benchmark run, a tool, a test) pay the whole peak-dirty-set warm-up in fresh allocations: measured at ~1.8 GB of <c>byte[]</c> over one profiling session whose engines each started with an empty pool. Sharing per page size keeps the warm-up a once-per-process cost.</para>
-	/// <para>A rented buffer is UNINITIALIZED: every page image is written whole (<see cref="FdbLiteTreeWriter"/>'s WritePage copies a full page over it) before anything reads it, so the zeroing of <c>new byte[]</c> was pure waste. Any new consumer must keep that contract.</para>
+	/// <para>A rented buffer is uninitialized: every page image is written whole (<see cref="FdbLiteTreeWriter"/>'s WritePage copies a full page over it) before anything reads it, so the zeroing of <c>new byte[]</c> was pure waste. Any new consumer must keep that contract.</para>
 	/// <para>The pool has no fixed limit, because a limit below the number of pages of a transaction only moves the allocations past the limit. Instead, each full garbage collection releases the buffers that nothing used since the previous one, down to <see cref="MinimumRetained"/>.</para>
 	/// </remarks>
 	public sealed class FdbLitePageBufferPool
@@ -93,7 +93,7 @@ namespace FoundationDB.FdbLite
 			}
 		}
 
-		/// <summary>A page-image buffer, recycled when one is available. UNINITIALIZED on a miss: the caller must write it whole before anything reads it.</summary>
+		/// <summary>A page-image buffer, recycled when one is available. Uninitialized on a miss: the caller must write it whole before anything reads it.</summary>
 		public byte[] Rent()
 		{
 			if (this.Buffers.TryPop(out var buffer))
