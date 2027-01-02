@@ -4058,6 +4058,190 @@ namespace SnowBank.Data.Tuples.Tests
 
 		#endregion
 
+		#region Null items read through a typed embedded tuple
+
+		private static Slice Embed(params Slice[] items)
+		{
+			var writer = new SliceWriter(32);
+			writer.WriteByte(0x05);
+			foreach (var item in items)
+			{
+				if (item.IsNull)
+				{
+					writer.WriteByte(0x00);
+					writer.WriteByte(0xFF);
+				}
+				else
+				{
+					writer.WriteBytes(item);
+				}
+			}
+			writer.WriteByte(0x00);
+			return writer.ToSlice();
+		}
+
+		private static void VerifyNullInTypedEmbeddedTuple<T>(T value)
+		{
+			Assert.That(default(T), Is.Null, "the type must accept null");
+			var v = TuPack.EncodeKey(value);
+			var n = Slice.Nil;
+			string label = typeof(T).ToString();
+
+			Assert.That(TuPack.DecodeKey<STuple<T>>(Embed(n)).Item1, Is.Null, label);
+			Assert.That(TuPack.DecodeKey<ValueTuple<T>>(Embed(n)).Item1, Is.Null, label);
+			Assert.That(TuPack.DecodeKey<STuple<T>>(Embed(v)).Item1, Is.EqualTo(value), label);
+
+			{
+				var t = TuPack.DecodeKey<STuple<T, T>>(Embed(n, v));
+				Assert.That(t.Item1, Is.Null, label);
+				Assert.That(t.Item2, Is.EqualTo(value), label);
+			}
+			{
+				var t = TuPack.DecodeKey<(T, T)>(Embed(v, n));
+				Assert.That(t.Item1, Is.EqualTo(value), label);
+				Assert.That(t.Item2, Is.Null, label);
+			}
+			{
+				var t = TuPack.DecodeKey<STuple<T, T, T>>(Embed(n, n, n));
+				Assert.That(t.Item1, Is.Null, label);
+				Assert.That(t.Item2, Is.Null, label);
+				Assert.That(t.Item3, Is.Null, label);
+			}
+
+			// an embedded tuple inside an embedded tuple
+			{
+				var t = TuPack.DecodeKey<STuple<STuple<T, T>, T>>(Embed(Embed(n, v), n));
+				Assert.That(t.Item1.Item1, Is.Null, label);
+				Assert.That(t.Item1.Item2, Is.EqualTo(value), label);
+				Assert.That(t.Item2, Is.Null, label);
+			}
+			{
+				var t = TuPack.DecodeKey<(T, (T, T), T)>(Embed(v, Embed(v, n), v));
+				Assert.That(t.Item1, Is.EqualTo(value), label);
+				Assert.That(t.Item2.Item1, Is.EqualTo(value), label);
+				Assert.That(t.Item2.Item2, Is.Null, label);
+				Assert.That(t.Item3, Is.EqualTo(value), label);
+			}
+			{
+				var t = TuPack.DecodeKey<STuple<T, STuple<T>>>(Embed(n, Embed(n)));
+				Assert.That(t.Item1, Is.Null, label);
+				Assert.That(t.Item2.Item1, Is.Null, label);
+			}
+
+			// the embedded tuple is one item among others of the key
+			{
+				var key = TuPack.EncodeKey("hello") + Embed(n, v) + TuPack.EncodeKey(123);
+				var t = TuPack.DecodeKey<string, STuple<T, T>, int>(key);
+				Assert.That(t.Item1, Is.EqualTo("hello"), label);
+				Assert.That(t.Item2.Item1, Is.Null, label);
+				Assert.That(t.Item2.Item2, Is.EqualTo(value), label);
+				Assert.That(t.Item3, Is.EqualTo(123), label);
+			}
+		}
+
+		[Test]
+		public void Test_TuplePack_Typed_Embedded_Tuple_With_Null_Items()
+		{
+			Assert.That(TuPack.DecodeKey<STuple<bool?>>(Slice.FromHexString("0500FF00")).Item1, Is.Null);
+			Assert.That(TuPack.DecodeKey<STuple<int?, int>>(Slice.FromHexString("0500FF150500")), Is.EqualTo(STuple.Create((int?) null, 5)));
+
+			VerifyNullInTypedEmbeddedTuple<bool?>(true);
+			VerifyNullInTypedEmbeddedTuple<bool?>(false);
+			VerifyNullInTypedEmbeddedTuple<byte?>(200);
+			VerifyNullInTypedEmbeddedTuple<sbyte?>(-100);
+			VerifyNullInTypedEmbeddedTuple<short?>(-12345);
+			VerifyNullInTypedEmbeddedTuple<ushort?>(54321);
+			VerifyNullInTypedEmbeddedTuple<int?>(0);
+			VerifyNullInTypedEmbeddedTuple<int?>(-123456);
+			VerifyNullInTypedEmbeddedTuple<uint?>(3_000_000_000);
+			VerifyNullInTypedEmbeddedTuple<long?>(-(1L << 40));
+			VerifyNullInTypedEmbeddedTuple<ulong?>(1UL << 63);
+			VerifyNullInTypedEmbeddedTuple<float?>(1.5f);
+			VerifyNullInTypedEmbeddedTuple<double?>(Math.PI);
+			VerifyNullInTypedEmbeddedTuple<char?>('x');
+			VerifyNullInTypedEmbeddedTuple<BigInteger?>(BigInteger.Pow(2, 100));
+			VerifyNullInTypedEmbeddedTuple<Guid?>(Guid.Parse("8c4ec9ae-6e5b-4f5c-9a0b-1c2d3e4f5a6b"));
+			VerifyNullInTypedEmbeddedTuple<Uuid128?>(Uuid128.Parse("8c4ec9ae-6e5b-4f5c-9a0b-1c2d3e4f5a6b"));
+			VerifyNullInTypedEmbeddedTuple<Uuid64?>(new Uuid64(0x0123456789ABCDEFUL));
+			VerifyNullInTypedEmbeddedTuple<DateTime?>(new DateTime(2027, 1, 2, 12, 0, 0, DateTimeKind.Utc));
+			VerifyNullInTypedEmbeddedTuple<TimeSpan?>(TimeSpan.FromSeconds(5));
+			VerifyNullInTypedEmbeddedTuple<VersionStamp?>(VersionStamp.Complete(0x0123456789ABCDEFUL, 123));
+			VerifyNullInTypedEmbeddedTuple<string?>("hello");
+			VerifyNullInTypedEmbeddedTuple<string?>("");
+#if NET8_0_OR_GREATER
+			VerifyNullInTypedEmbeddedTuple<Int128?>(-(Int128.One << 100));
+			VerifyNullInTypedEmbeddedTuple<UInt128?>(UInt128.One << 100);
+#endif
+		}
+
+		private static void VerifyNullAtEveryPosition(int arity, Func<Slice, object?[]> decode)
+		{
+			// one null at each position
+			for (int position = 0; position < arity; position++)
+			{
+				var items = new Slice[arity];
+				for (int i = 0; i < arity; i++)
+				{
+					items[i] = i == position ? Slice.Nil : TuPack.EncodeKey(100 + i);
+				}
+				var actual = decode(Embed(items));
+				Assert.That(actual, Has.Length.EqualTo(arity));
+				for (int i = 0; i < arity; i++)
+				{
+					Assert.That(actual[i], i == position ? Is.Null : Is.EqualTo(100 + i), $"arity {arity}, null at {position}, item {i}");
+				}
+			}
+
+			// only nulls
+			{
+				var actual = decode(Embed(new Slice[arity]));
+				Assert.That(actual, Is.All.Null, $"arity {arity}, only nulls");
+			}
+		}
+
+		[Test]
+		public void Test_TuplePack_Typed_Embedded_Tuple_With_Null_At_Every_Position()
+		{
+			VerifyNullAtEveryPosition(1, s => { var t = TuPack.DecodeKey<STuple<int?>>(s); return [ t.Item1 ]; });
+			VerifyNullAtEveryPosition(2, s => { var t = TuPack.DecodeKey<STuple<int?, int?>>(s); return [ t.Item1, t.Item2 ]; });
+			VerifyNullAtEveryPosition(3, s => { var t = TuPack.DecodeKey<STuple<int?, int?, int?>>(s); return [ t.Item1, t.Item2, t.Item3 ]; });
+			VerifyNullAtEveryPosition(4, s => { var t = TuPack.DecodeKey<STuple<int?, int?, int?, int?>>(s); return [ t.Item1, t.Item2, t.Item3, t.Item4 ]; });
+			VerifyNullAtEveryPosition(5, s => { var t = TuPack.DecodeKey<STuple<int?, int?, int?, int?, int?>>(s); return [ t.Item1, t.Item2, t.Item3, t.Item4, t.Item5 ]; });
+			VerifyNullAtEveryPosition(6, s => { var t = TuPack.DecodeKey<STuple<int?, int?, int?, int?, int?, int?>>(s); return [ t.Item1, t.Item2, t.Item3, t.Item4, t.Item5, t.Item6 ]; });
+			VerifyNullAtEveryPosition(7, s => { var t = TuPack.DecodeKey<STuple<int?, int?, int?, int?, int?, int?, int?>>(s); return [ t.Item1, t.Item2, t.Item3, t.Item4, t.Item5, t.Item6, t.Item7 ]; });
+
+			VerifyNullAtEveryPosition(1, s => { var t = TuPack.DecodeKey<ValueTuple<int?>>(s); return [ t.Item1 ]; });
+			VerifyNullAtEveryPosition(2, s => { var t = TuPack.DecodeKey<(int?, int?)>(s); return [ t.Item1, t.Item2 ]; });
+			VerifyNullAtEveryPosition(3, s => { var t = TuPack.DecodeKey<(int?, int?, int?)>(s); return [ t.Item1, t.Item2, t.Item3 ]; });
+			VerifyNullAtEveryPosition(4, s => { var t = TuPack.DecodeKey<(int?, int?, int?, int?)>(s); return [ t.Item1, t.Item2, t.Item3, t.Item4 ]; });
+			VerifyNullAtEveryPosition(5, s => { var t = TuPack.DecodeKey<(int?, int?, int?, int?, int?)>(s); return [ t.Item1, t.Item2, t.Item3, t.Item4, t.Item5 ]; });
+			VerifyNullAtEveryPosition(6, s => { var t = TuPack.DecodeKey<(int?, int?, int?, int?, int?, int?)>(s); return [ t.Item1, t.Item2, t.Item3, t.Item4, t.Item5, t.Item6 ]; });
+			VerifyNullAtEveryPosition(7, s => { var t = TuPack.DecodeKey<(int?, int?, int?, int?, int?, int?, int?)>(s); return [ t.Item1, t.Item2, t.Item3, t.Item4, t.Item5, t.Item6, t.Item7 ]; });
+			VerifyNullAtEveryPosition(8, s => { var t = TuplePackers.DeserializeValueTuple<int?, int?, int?, int?, int?, int?, int?, int?>(s.Span); return [ t.Item1, t.Item2, t.Item3, t.Item4, t.Item5, t.Item6, t.Item7, t.Item8 ]; });
+		}
+
+		[Test]
+		public void Test_TuplePack_Typed_Embedded_Tuple_Matches_The_Untyped_Read()
+		{
+			// the key written for a tuple with a null item reads back through both paths
+			var packed = TuPack.EncodeKey("a", STuple.Create<int?, string?, bool?>(null, null, true), STuple.Create<string?, STuple<long?, long?>>(null, STuple.Create<long?, long?>(null, 7)));
+
+			var untyped = TuPack.Unpack(packed);
+			Assert.That(untyped.Count, Is.EqualTo(3));
+			Assert.That(untyped.Get<IVarTuple>(1), Is.EqualTo(STuple.Create<int?, string?, bool?>(null, null, true)));
+
+			var typed = TuPack.DecodeKey<string, STuple<int?, string?, bool?>, STuple<string?, STuple<long?, long?>>>(packed);
+			Assert.That(typed.Item1, Is.EqualTo("a"));
+			Assert.That(typed.Item2.Item1, Is.Null);
+			Assert.That(typed.Item2.Item2, Is.Null);
+			Assert.That(typed.Item2.Item3, Is.True);
+			Assert.That(typed.Item3.Item1, Is.Null);
+			Assert.That(typed.Item3.Item2.Item1, Is.Null);
+			Assert.That(typed.Item3.Item2.Item2, Is.EqualTo(7));
+		}
+
+		#endregion
+
 		#region Try methods and items that cannot be read as the requested type
 
 		private static void VerifyTryDecodeReturnsFalse<T>(Slice item, string label)
