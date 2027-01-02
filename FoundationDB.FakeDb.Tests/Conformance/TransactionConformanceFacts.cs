@@ -6316,6 +6316,151 @@ namespace FoundationDB.Client.Tests
 			}
 		}
 
+		[Test]
+		public async Task Test_Range_Read_Between_Any_Selectors_Conflicts_With_The_Writes_That_It_Depends_On()
+		{
+			// Each row was measured on a real cluster: the two selectors, the limit (0 for none), the direction, the keys
+			// that the read returns (with a "+" when the chunk says that there is more), and the keys whose write
+			// by another transaction makes the commit fail.
+			(bool DisableRyw, (string Key, bool OrEqual, int Offset) Begin, (string Key, bool OrEqual, int Offset) End, int Limit, bool Reversed, string Result, string Conflicts)[] cases =
+			[
+				(false, ("b", false, -1), ("k", true, -1), 2, false, "!4,!5+", "!4..k"),
+				(false, ("b", false, 1), ("k", false, 0), 1, true, "h+", "h..j"),
+				(false, ("c", false, -1), ("b", false, 3), 3, true, "d,b,!5+", "!5..d"),
+				(false, ("c", false, 1), ("f", false, 1), 1, false, "d+", "c..d"),
+				(false, ("c", true, 0), ("e", true, 2), 3, false, "b,d,f+", "b..f"),
+				(false, ("c", true, 1), ("i", true, 0), 2, true, "f,d+", "d..i"),
+				(false, ("c", true, 2), ("l", false, 0), 2, true, "h,f+", "d..k"),
+				(false, ("d", false, 3), ("d", false, 4), 1, false, "h+", "d..h"),
+				(false, ("d", true, -2), ("f", false, 2), 0, true, "f,d,b,!5", "!5..f"),
+				(false, ("e", false, -1), ("h", false, 0), 2, true, "d,b+", "b..g"),
+				(false, ("e", false, 0), ("i", true, 1), 3, true, "h,f,d+", "d..i"),
+				(false, ("e", true, 2), ("b", true, 4), 1, true, "h+", "c..h"),
+				(false, ("f", false, -1), ("f", false, 1), 2, false, "b,d+", "b..e"),
+				(false, ("f", false, 1), ("g", true, 2), 2, true, "h,f+", "f..h"),
+				(false, ("f", false, 1), ("k", false, 0), 1, false, "f+", "f..j"),
+				(false, ("f", true, -2), ("d", true, 0), 1, true, "b+", "b..f"),
+				(false, ("f", true, 2), ("k", true, -2), 0, false, "", "g..k"),
+				(false, ("g", false, -1), ("h", false, 1), 2, false, "d,f+", "d..f"),
+				(false, ("g", false, 0), ("h", true, 0), 1, false, "f+", "f..h"),
+				(false, ("g", false, 0), ("i", false, -2), 3, false, "", "g..h"),
+				(false, ("g", true, 1), ("g", false, 2), 1, true, "h+", "g..h"),
+				(false, ("h", false, 1), ("k", false, 0), 1, false, "h+", "h..j"),
+				(false, ("h", false, 2), ("l", true, -1), 3, true, "", "h..l"),
+				(false, ("h", true, -2), ("c", true, 1), 0, true, "", "d..h"),
+				(false, ("h", true, 4), ("l", true, 3), 1, true, "~1+", "i..~1"),
+				(false, ("i", true, -2), ("d", true, 0), 0, true, "", "e..i"),
+				(false, ("i", true, 0), ("k", true, 2), 3, true, "l,j,h+", "h..l"),
+				(false, ("j", false, 1), ("g", true, 2), 3, true, "", "h..i"),
+				(false, ("j", true, -1), ("f", false, 1), 2, false, "", "f..j"),
+				(false, ("j", true, -1), ("h", true, 3), 3, false, "h,j,l+", "h..l"),
+				(false, ("j", true, -2), ("h", false, 1), 0, false, "f", "f..j"),
+				(false, ("k", false, -2), ("h", false, -1), 2, false, "", "h..j"),
+				(false, ("k", false, 2), ("d", true, 4), 0, true, "", "e..j"),
+				(false, ("l", false, -1), ("b", false, 3), 2, true, "", "b..k"),
+				(false, ("l", false, 0), ("b", true, 2), 1, false, "", "c..k"),
+				(false, ("l", false, 1), ("c", true, 4), 2, false, "", "d..k"),
+				(false, ("l", false, 3), ("d", true, -1), 3, true, "", ""),
+				(true, ("b", false, -1), ("k", true, -1), 2, false, "!4,!5+", "!4..k"),
+				(true, ("b", false, -2), ("j", false, 2), 1, true, "j+", "j..l"),
+				(true, ("b", false, 1), ("i", true, 3), 0, true, "l,j,h,f,d,b", "b..~0"),
+				(true, ("b", false, 1), ("k", false, 0), 1, true, "h+", "h..j"),
+				(true, ("b", true, 3), ("i", true, 3), 0, true, "l,j,h", "c..~0"),
+				(true, ("c", false, 1), ("f", false, 1), 1, false, "d+", "c..d"),
+				(true, ("c", false, 2), ("k", true, 0), 2, false, "f,h+", "c..k"),
+				(true, ("c", false, 4), ("l", true, 1), 2, true, "l,j+", "c..l"),
+				(true, ("c", true, 0), ("e", true, 2), 3, false, "b,d,f+", "b..f"),
+				(true, ("c", true, 1), ("i", true, 0), 2, true, "f,d+", "d..i"),
+				(true, ("d", true, -1), ("c", true, 4), 0, true, "h,f,d,b", "b..j"),
+				(true, ("d", true, 1), ("d", true, 2), 0, true, "f", "e..h"),
+				(true, ("e", false, -1), ("h", false, 0), 2, true, "d,b+", "b..g"),
+				(true, ("e", false, 0), ("i", true, 1), 3, true, "h,f,d+", "d..i"),
+				(true, ("e", true, 2), ("b", true, 4), 1, true, "h+", "c..j"),
+				(true, ("e", true, 4), ("b", false, 4), 0, true, "", ""),
+				(true, ("f", false, 1), ("g", true, 2), 2, true, "h,f+", "f..j"),
+				(true, ("f", false, 3), ("l", true, 1), 2, false, "j,l+", "f..l"),
+				(true, ("f", true, -2), ("d", true, 0), 1, true, "b+", "b..f"),
+				(true, ("g", false, -1), ("h", false, 1), 2, false, "d,f+", "d..f"),
+				(true, ("g", false, 1), ("i", false, 1), 1, true, "h+", "h..h"),
+				(true, ("h", false, 1), ("e", false, 4), 1, true, "j+", "e..l"),
+				(true, ("h", false, 1), ("k", false, 0), 1, false, "h+", "h..j"),
+				(true, ("h", true, -2), ("c", true, 1), 0, true, "", "d..h"),
+				(true, ("h", true, 1), ("e", true, 4), 1, false, "j+", "f..j"),
+				(true, ("h", true, 4), ("l", true, 3), 1, true, "~1+", "i..~2"),
+				(true, ("i", false, 2), ("b", false, 4), 2, false, "", "b..h"),
+				(true, ("i", true, -2), ("d", true, 0), 0, true, "", "e..i"),
+				(true, ("j", false, 1), ("g", true, 2), 3, true, "", "h..j"),
+				(true, ("j", true, -1), ("h", true, 3), 3, false, "h,j,l+", "h..l"),
+				(true, ("j", true, 3), ("k", false, 3), 0, true, "", "k..~1"),
+				(true, ("k", false, 2), ("d", true, 4), 0, true, "", "e..l"),
+				(true, ("k", true, -1), ("j", true, 2), 2, true, "l,j+", "j..~0"),
+				(true, ("l", false, -1), ("b", false, 3), 2, true, "", "b..k"),
+				(true, ("l", false, 1), ("c", true, 4), 2, false, "", "d..k"),
+			];
+
+			string[] present = [ "!0", "!1", "!2", "!3", "!4", "!5", "b", "d", "f", "h", "j", "l", "~0", "~1", "~2", "~3", "~4", "~5" ];
+			string[] written = [ "!3", "!4", "!5", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "~0", "~1", "~2" ];
+
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+
+			// one copy of the keys per written key, so that one read can be tested against all the writes at once
+			var root = await db.ReadWriteAsync(async tr =>
+			{
+				var prefix = (await db.Root.Resolve(tr)).GetPrefix();
+				for (int i = 0; i < written.Length; i++)
+				{
+					foreach (var key in present) tr.Set(prefix + Slice.FromStringAscii($"{i:D2}/{key}"), Slice.FromStringAscii("old"));
+				}
+				return prefix;
+			}, this.Cancellation);
+
+			var failures = new List<string>();
+			foreach (var (disableRyw, begin, end, limit, reversed, expectedResult, expectedConflicts) in cases)
+			{
+				foreach (bool ownWrite in (bool[]) [ false, true ])
+				{
+					var outcomes = await Task.WhenAll(written.Select(async (key, i) =>
+					{
+						var prefix = root + Slice.FromStringAscii($"{i:D2}/");
+						using var tr = db.BeginTransaction(this.Cancellation);
+						if (disableRyw) tr.Options.WithReadYourWritesDisable();
+						if (ownWrite) tr.Set(root + Slice.FromStringAscii($"~~{i}"), Slice.FromStringAscii("x"));
+						var chunk = await tr.GetRangeAsync(
+							new KeySelector(prefix + Slice.FromStringAscii(begin.Key), begin.OrEqual, begin.Offset),
+							new KeySelector(prefix + Slice.FromStringAscii(end.Key), end.OrEqual, end.Offset),
+							new FdbRangeOptions { Limit = limit == 0 ? null : limit, IsReversed = reversed, Streaming = FdbStreamingMode.WantAll },
+							iteration: 1
+						);
+						var result = string.Join(",", chunk.Items.ToArray().Select(kv => kv.Key.Substring(prefix.Count).ToStringAscii())) + (chunk.HasMore ? "+" : "");
+						tr.Set(root + Slice.FromStringAscii($"~~{i}"), Slice.FromStringAscii("x"));
+
+						await db.WriteAsync(t => t.Set(prefix + Slice.FromStringAscii(key), Slice.FromStringAscii("new")), this.Cancellation);
+						bool conflict = false;
+						try
+						{
+							await tr.CommitAsync();
+						}
+						catch (FdbException e) when (e.Code == FdbError.NotCommitted)
+						{
+							conflict = true;
+						}
+						if (!present.Contains(key)) await db.WriteAsync(t => t.Clear(prefix + Slice.FromStringAscii(key)), this.Cancellation);
+						return (Key: key, Result: result, Conflict: conflict);
+					}));
+
+					var conflicts = outcomes.Where(x => x.Conflict).Select(x => x.Key).ToArray();
+					var actual = conflicts.Length == 0 ? "" : $"{conflicts[0]}..{conflicts[^1]}";
+					if (actual != expectedConflicts || outcomes.Any(x => x.Result != expectedResult))
+					{
+						failures.Add($"{begin} to {end}, limit {limit}, reversed {reversed}, ryw disabled {disableRyw}, own write {ownWrite}: expected '{expectedResult}' and conflicts '{expectedConflicts}', got '{outcomes[0].Result}' and '{actual}'");
+					}
+				}
+			}
+			foreach (var failure in failures) Log(failure);
+			Assert.That(failures, Is.Empty);
+		}
+
 		// Inlined from FoundationDB.Tests/TestHelpers.cs (not available outside that assembly).
 		private static async Task AssertThrowsFdbErrorAsync(Func<Task> asyncTest, FdbError expectedCode, string message)
 		{

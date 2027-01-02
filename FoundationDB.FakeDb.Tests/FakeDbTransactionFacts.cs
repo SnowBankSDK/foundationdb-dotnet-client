@@ -244,6 +244,37 @@ namespace FoundationDB.Testing.Tests
 		}
 
 		[Test]
+		public async Task Test_Range_Read_That_Reaches_An_End_Of_The_Database_Conflicts_With_New_Keys_There([Values] bool ownWrite, [Values] bool reversed)
+		{
+			using var db = new FakeDbStore().OpenDatabase(FdbPath.Root, readOnly: false);
+			await db.WriteAsync(tr => { tr.Set(Key("f"), Text("old")); tr.Set(Key("h"), Text("old")); }, this.Cancellation);
+
+			async Task<bool> Conflicts(KeySelector begin, KeySelector end, string written)
+			{
+				using var tr = db.BeginTransaction(this.Cancellation);
+				if (ownWrite) tr.Set(Key("zzz"), Text("x"));
+				_ = await tr.GetRangeAsync(begin, end, new FdbRangeOptions { IsReversed = reversed }, iteration: 1);
+				tr.Set(Key("out"), Text("x"));
+				await db.WriteAsync(t => t.Set(Key(written), Text("new")), this.Cancellation);
+				bool conflict = false;
+				try { await tr.CommitAsync(); } catch (FdbException e) when (e.Code == FdbError.NotCommitted) { conflict = true; }
+				await db.WriteAsync(t => { t.Clear(Key(written)); t.Clear(Key("out")); t.Clear(Key("zzz")); }, this.Cancellation);
+				return conflict;
+			}
+
+			using (Assert.EnterMultipleScope())
+			{
+				// no key before "f": a new key there would become the first result
+				Assert.That(await Conflicts(KeySelector.LastLessThan(Key("f")), KeySelector.FirstGreaterOrEqual(Key("g")), "a"), Is.True, "new first key");
+				// fewer keys than the offset after "h": a new key there would become the last result
+				Assert.That(await Conflicts(KeySelector.FirstGreaterOrEqual(Key("g")), new KeySelector(Key("i"), orEqual: false, offset: 20), "m"), Is.True, "new last key");
+				// control: both bounds are found inside the data
+				Assert.That(await Conflicts(KeySelector.FirstGreaterOrEqual(Key("f")), KeySelector.FirstGreaterOrEqual(Key("g")), "a"), Is.False, "key before the range");
+				Assert.That(await Conflicts(KeySelector.FirstGreaterOrEqual(Key("f")), KeySelector.FirstGreaterOrEqual(Key("g")), "m"), Is.False, "key after the range");
+			}
+		}
+
+		[Test]
 		public async Task Test_Retry_Backoff_Runs_On_Virtual_Time()
 		{
 			// A retryable error backs off on the store's TimeProvider: with a fake clock and a realistic

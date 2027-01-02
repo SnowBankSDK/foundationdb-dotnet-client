@@ -142,18 +142,6 @@ namespace FoundationDB.Storage
 			long bytes = 0;
 			foreach (var kv in source)
 			{
-				if (limit != 0 && res.Count == limit)
-				{
-					hasMore = true;
-					break;
-				}
-
-				if (targetBytes != 0 && bytes >= targetBytes)
-				{
-					hasMore = true;
-					break;
-				}
-
 				// very unlikely, but make should that we would not read more than 2GB !?
 				int delta = checked(kv.Key.Count + kv.Value.Count);
 				if (bytes + delta >= int.MaxValue)
@@ -164,6 +152,13 @@ namespace FoundationDB.Storage
 
 				res.Add(KeyValuePair.Create(kv.Key.Slice, kv.Value.Slice));
 				bytes += delta;
+
+				// like the native client, a read that reaches its limit says that there is more, even when it also reached the last key
+				if ((limit != 0 && res.Count == limit) || (targetBytes != 0 && bytes >= targetBytes))
+				{
+					hasMore = true;
+					break;
+				}
 			}
 
 			int count = res.Count;
@@ -233,9 +228,6 @@ namespace FoundationDB.Storage
 			/// <summary>Returns <c>false</c> to stop the walk (limit / target-bytes reached, or the outer visitor asked to stop)</summary>
 			public bool Accept(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value)
 			{
-				// stop checks BEFORE including this pair (identical order to the chunk builder)
-				if (this.Limit != 0 && this.Count == this.Limit) { this.HasMore = true; return false; }
-				if (this.TargetBytes != 0 && this.Bytes >= this.TargetBytes) { this.HasMore = true; return false; }
 				int delta = checked(key.Length + value.Length);
 				if (this.Bytes + delta >= int.MaxValue) { this.HasMore = true; return false; }
 
@@ -249,7 +241,8 @@ namespace FoundationDB.Storage
 				// the fetch mode hides one side from the visitor (as an empty span), like ApplyFetchMode's Slice.Nil
 				var vk = this.Fetch == FdbFetchMode.ValuesOnly ? default : key;
 				var vv = this.Fetch == FdbFetchMode.KeysOnly ? default : value;
-				return this.Visitor(this.State, vk, vv);
+				this.HasMore = (this.Limit != 0 && this.Count == this.Limit) || (this.TargetBytes != 0 && this.Bytes >= this.TargetBytes);
+				return this.Visitor(this.State, vk, vv) && !this.HasMore;
 			}
 		}
 

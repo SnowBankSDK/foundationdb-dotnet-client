@@ -617,56 +617,77 @@ namespace FoundationDB.Storage
 				}
 			}
 
-			/// <summary>Marks the read conflict of a range read from its selector bounds and scan outcome.</summary>
+			/// <summary>Marks the read conflict of a range read: the range of keys whose change could alter the result</summary>
+			/// <param name="beginSelector">Selector for the start of the range</param>
+			/// <param name="endSelector">Selector for the end of the range</param>
+			/// <param name="begin">Key that <paramref name="beginSelector"/> resolved to</param>
+			/// <param name="end">Key that <paramref name="endSelector"/> resolved to</param>
+			/// <param name="lowest">Lowest key that was returned, or <see cref="Key.Nil"/> if the result is empty</param>
+			/// <param name="highest">Highest key that was returned, or <see cref="Key.Nil"/> if the result is empty</param>
+			/// <param name="hasMore">A limit stopped the read</param>
+			/// <param name="reversed">The read started from the end of the range</param>
+			/// <param name="merged">The result includes the writes of this transaction</param>
+			/// <param name="ryw">The transaction sees its own writes (<see cref="FdbTransactionOption.ReadYourWritesDisable"/> is not set)</param>
 			/// <remarks>
-			/// <para>The extent the result depends on anchors on the pivot span [begin pivot (excluded when orEqual), end pivot (included when orEqual)): a proper span records even when nothing was returned, a degenerate span records nothing, and resolution slack beyond either pivot is not a dependency. Returned keys, and the gap between each pivot and the served keys on its side, are always covered.</para>
-			/// <para>A satisfied limit clamps the truncated side: the high side under a forward-resolving end, the low side on a reverse read - unless the begin selector walks forward (offset above +1), in which case the whole span from the begin pivot bound stays a dependency.</para>
+			/// <para>The same rules as the native client, which has one set for transactions that see their own writes, and another one for <see cref="FdbTransactionOption.ReadYourWritesDisable"/>.</para>
+			/// <para>The range covers the distance between the keys of the two selectors, in any order, and the returned keys. When a limit stopped the read, the side that the read did not reach is left out, unless the offset of its selector makes the result depend on it.</para>
 			/// </remarks>
-			private void MarkRangeReadConflict(Selector beginSelector, Selector endSelector, Key lowestReturned, Key highestReturned, bool limitHit, bool reversed, bool merged)
+			private void MarkRangeReadConflict(Selector beginSelector, Selector endSelector, Key begin, Key end, Key lowest, Key highest, bool hasMore, bool reversed, bool merged, bool ryw)
 			{
-				// oracle-fitted against the full 378-shape x 12-position calibration matrix (the calibration
-				// loops; zero mismatches): the extent anchors on the pivot span [begin pivot (excl when orEqual),
-				// end pivot (incl when orEqual)) - a proper span records even when it returned nothing (the
-				// phantom rule), a degenerate pivot span records nothing, resolution slack beyond either pivot is
-				// not a dependency. On top of the span: returned keys are always covered; the gap between a pivot
-				// and the served keys on its side is always covered (a backward begin walk below its pivot, the
-				// reversed serve gap between the end pivot and the highest returned key); a satisfied limit clamps
-				// the far scan bound (forward, under a forward-resolving end); and on a reverse-truncated read the
-				// scan span clamps to the lowest returned key only under a canonical or backward begin (offset
-				// <= 1) - a forward begin walk keeps the whole span, down to its pivot bound, a dependency.
-				var beginPivotBound = beginSelector.OrEqual ? beginSelector.Key.GetSuccessor(this.Arena) : beginSelector.Key;
-				var endPivotBound = endSelector.OrEqual ? endSelector.Key.GetSuccessor(this.Arena) : endSelector.Key;
+				var beginKey = beginSelector.OrEqual ? beginSelector.Key.GetSuccessor(this.Arena) : beginSelector.Key;
+				var endKey = endSelector.OrEqual ? endSelector.Key.GetSuccessor(this.Arena) : endSelector.Key;
+				int beginOffset = beginSelector.Offset, endOffset = endSelector.Offset;
+				if (beginOffset >= endOffset && beginKey >= endKey)
+				{ // always empty, whatever the database contains
+					return;
+				}
 
-				var from = beginPivotBound;
-				if (!lowestReturned.IsNull && lowestReturned < from) from = lowestReturned;
+				bool empty = lowest.IsNull;
+				Key from, to;
+				if (ryw)
+				{
+					if (beginKey < endKey)
+					{
+						from = reversed && hasMore && beginOffset <= 1 ? endKey : beginKey;
+						to = !reversed && hasMore && endOffset > 0 ? beginKey : endKey;
+					}
+					else
+					{
+						from = endKey;
+						to = beginKey;
+					}
 
-				Key to;
-				if (limitHit && !reversed && endSelector.Offset >= 1)
-				{ // truncated at the high end under a forward-resolving end: keys above the highest returned key
-					// cannot change the result - the scan never reached them
-					to = highestReturned.GetSuccessor(this.Arena);
+					if (!empty)
+					{
+						if ((reversed || beginOffset <= 0) && lowest < from) from = lowest;
+						if ((!reversed || endOffset > 0) && highest >= to) to = highest.GetSuccessor(this.Arena);
+					}
 				}
 				else
 				{
-					to = endPivotBound;
-					if (!highestReturned.IsNull)
-					{ // returned keys stay covered even above the end pivot (a negative end offset resolves below its pivot)
-						var returnedTo = highestReturned.GetSuccessor(this.Arena);
-						if (returnedTo > to) to = returnedTo;
+					from = empty || (beginOffset > 0 && (!reversed || !hasMore || beginOffset > 1)) ? beginKey : lowest;
+					if (endOffset > beginOffset && endKey < from) from = endKey;
+
+					if (reversed && endOffset > 1)
+					{ // the native client first resolves the end of the range
+						to = end.GetSuccessor(this.Arena);
+						endOffset = 1;
 					}
+					else
+					{
+						to = empty || (endOffset <= 1 && (reversed || !hasMore || endOffset <= 0)) ? endKey : highest.GetSuccessor(this.Arena);
+					}
+					if (beginOffset < endOffset && beginKey > to) to = beginKey;
 				}
 
-				if (!lowestReturned.IsNull)
-				{ // pivot-to-served gap zones, both sides (no-ops when the pivot sits inside the served span)
-					MarkRange(lowestReturned, beginPivotBound, merged);
-					MarkRange(endPivotBound, highestReturned, merged);
+				// a selector that went past the first or last key of the database depends on all the keys on that side
+				if (begin.IsEmpty && beginOffset <= 0 && !(reversed && hasMore))
+				{
+					from = Key.Empty;
 				}
-
-				if (limitHit && reversed && beginSelector.Offset <= 1)
-				{ // truncated at the LOW end under a canonical or backward begin: the scan span clamps to the
-					// lowest returned key. A FORWARD begin walk (offset > 1) voids the clamp instead: the walked
-					// keys steer where the serve starts, so the whole span below the served keys stays a dependency.
-					from = lowestReturned;
+				if (endSelector.Offset > 0 && (reversed || !hasMore) && end > to && (end == SpecialKeys.SystemPrefix || end == SpecialKeys.SystemEnd))
+				{
+					to = end;
 				}
 
 				MarkRange(from, to, merged);
@@ -884,18 +905,19 @@ namespace FoundationDB.Storage
 					var end = this.Inner.Resolve<TCursor>(endExclusive, accessSystemKeys);
 
 					var res = begin.Equals(end)
-						? new FdbRangeChunk([], false, iteration, options, default, default, 0, SliceOwner.Nil) // empty range (an empty read records no dependency: the marking below no-ops)
+						? new FdbRangeChunk([], false, iteration, options, default, default, 0, SliceOwner.Nil)
 						: this.Inner.GetRange<TCursor>(begin, end, options, iteration);
 
 					if (!snapshotRead)
 					{
 						// note: a reverse chunk is ordered high-to-low, so res.Last is its lowest key
-						MarkRangeReadConflict(beginInclusive, endExclusive,
-							lowestReturned: res.Count > 0 ? new Key(options.IsReversed ? res.Last : res.First) : default,
-							highestReturned: res.Count > 0 ? new Key(options.IsReversed ? res.First : res.Last) : default,
-							limitHit: options.Limit is not null && res.Count == options.Limit,
+						MarkRangeReadConflict(beginInclusive, endExclusive, begin, end,
+							lowest: res.Count > 0 ? new Key(options.IsReversed ? res.Last : res.First) : default,
+							highest: res.Count > 0 ? new Key(options.IsReversed ? res.First : res.Last) : default,
+							hasMore: res.HasMore,
 							reversed: options.IsReversed,
-							merged: false);
+							merged: false,
+							ryw: ryw);
 					}
 
 					return res;
@@ -933,16 +955,15 @@ namespace FoundationDB.Storage
 
 					var res = new List<KeyValuePair<Slice, Slice>>();
 					long sum = 0;
-					bool hasMore = false;
 					int limit = options.Limit ?? 0;
 					bool reversed = options.IsReversed;
 					if (reversed && limit != 0 && beginKey < endKey)
-					{ // the scan goes forward: start it at the last keys that the read can return, plus one that sets hasMore
+					{ // the scan goes forward: start it at the lowest key that the limit allows
 						int found = 0;
 						foreach (var key in EnumerateMergedVisibleKeys(endKey, includePivot: false, ascending: false, accessSystemKeys))
 						{
 							if (key < beginKey) break;
-							if (IsContentPresentInMergedView(key) && ++found > limit)
+							if (IsContentPresentInMergedView(key) && ++found == limit)
 							{
 								beginKey = key;
 								break;
@@ -961,34 +982,19 @@ namespace FoundationDB.Storage
 						{
 							var cur = iter.Current;
 							if (cur.Key.IsNull || cur.Key >= endKey) goto complete;
-							if (!reversed && limit != 0 && res.Count >= limit)
-							{ // forward: the limit truncates at the high end; a reverse read drops its extra key below
-								hasMore = true;
-								goto complete;
-							}
-
 							Kenobi($"**** #{this.Id} => Take {cur.Key:K} = {cur.Value:V}");
 							res.Add(KeyValuePair.Create(Detach(cur.Key), Detach(cur.Value)));
 							sum += cur.Key.Count;
 							sum += cur.Value.Count;
 						}
-						while (iter.Next());
+						while ((limit == 0 || res.Count < limit) && iter.Next());
 					}
 				complete:
 
-					if (reversed)
-					{ // a reverse read returns the range from its high end; the limit truncates at the low end
-						res.Reverse();
-						if (limit != 0 && res.Count > limit)
-						{
-							hasMore = true;
-							for (int i = limit; i < res.Count; i++)
-							{
-								sum -= res[i].Key.Count + res[i].Value.Count;
-							}
-							res.RemoveRange(limit, res.Count - limit);
-						}
-					}
+					if (reversed) res.Reverse();
+
+					// like the native client, a read that reaches its limit says that there is more, even when it also reached the last key
+					bool hasMore = limit != 0 && res.Count == limit;
 
 					var first = res.Count > 0 ? res[0].Key : default;
 					var last = res.Count > 0 ? res[^1].Key : default;
@@ -996,13 +1002,13 @@ namespace FoundationDB.Storage
 					if (!snapshotRead)
 					{
 						// note: res is already normalized (a reverse read is ordered high-to-low)
-						var lowest = res.Count > 0 ? new Key(res[reversed ? ^1 : 0].Key) : default;
-						MarkRangeReadConflict(beginInclusive, endExclusive,
-							lowestReturned: lowest,
-							highestReturned: res.Count > 0 ? new Key(res[reversed ? 0 : ^1].Key) : default,
-							limitHit: limit != 0 && res.Count == limit, // not hasMore: a limit satisfied exactly at the end of the data clamps the result all the same
+						MarkRangeReadConflict(beginInclusive, endExclusive, beginKey, endKey,
+							lowest: res.Count > 0 ? new Key(res[reversed ? ^1 : 0].Key) : default,
+							highest: res.Count > 0 ? new Key(res[reversed ? 0 : ^1].Key) : default,
+							hasMore: hasMore,
 							reversed: reversed,
-							merged: true);
+							merged: true,
+							ryw: true);
 
 						// the documented read-your-writes caveat, range flavor: an atomic chain whose key the read
 						// actually returned is converted into a set of the read value (keys the scan merely walked
@@ -1051,18 +1057,19 @@ namespace FoundationDB.Storage
 					var end = this.Inner.Resolve<TCursor>(endExclusive, accessSystemKeys);
 
 					var res = begin.Equals(end)
-						? new FdbRangeResult(0, false, iteration, options, default, default, 0) // empty range records no dependency
+						? new FdbRangeResult(0, false, iteration, options, default, default, 0)
 						: this.Inner.VisitRange<TState>(begin, end, options, iteration, state, visitor);
 
 					if (!snapshotRead)
 					{
 						// note: a reverse read reports First as its highest key, so the lowest returned is Last (same as GetRange)
-						MarkRangeReadConflict(beginInclusive, endExclusive,
-							lowestReturned: res.Count > 0 ? new Key(options.IsReversed ? res.Last : res.First) : default,
-							highestReturned: res.Count > 0 ? new Key(options.IsReversed ? res.First : res.Last) : default,
-							limitHit: options.Limit is not null && res.Count == options.Limit,
+						MarkRangeReadConflict(beginInclusive, endExclusive, begin, end,
+							lowest: res.Count > 0 ? new Key(options.IsReversed ? res.Last : res.First) : default,
+							highest: res.Count > 0 ? new Key(options.IsReversed ? res.First : res.Last) : default,
+							hasMore: res.HasMore,
 							reversed: options.IsReversed,
-							merged: false);
+							merged: false,
+							ryw: ryw);
 					}
 
 					return res;

@@ -122,6 +122,7 @@ namespace FoundationDB.Client.Tests
 		[TestCase("sel", 153)]
 		[TestCase("sel", 1073)]
 		[TestCase("sel", 1308)]
+		[TestCase("sel", 50118)]
 		public async Task DiagnoseSeed(string family, int seed)
 		{
 			var scenario = ScenarioGeneratorFacts.Family(family)(seed);
@@ -205,6 +206,12 @@ namespace FoundationDB.Client.Tests
 		[TestCase("rwa", 0, 200)]
 		[TestCase("rwa", 200, 800)]
 		[TestCase("rwa", 1000, 1000)] // family-4 round-two closing round: 1000 virgin seeds, must be dry to close the family
+		[TestCase("ryw", 50_000, 1000)]
+		[TestCase("mtx", 50_000, 1000)]
+		[TestCase("wch", 50_000, 1000)]
+		[TestCase("sel", 50_000, 1000)]
+		[TestCase("vsa", 50_000, 1000)]
+		[TestCase("rwa", 50_000, 1000)]
 		public async Task FuzzDualLive(string family, int firstSeed, int count)
 		{
 			var generate = ScenarioGeneratorFacts.Family(family);
