@@ -210,7 +210,8 @@ namespace SnowBank.Data.Tuples.Binary
 		public static TupleReader UnpackEmbeddedTuple(ReadOnlySpan<byte> packed)
 		{
 			Contract.Debug.Requires(packed.Length >= 2 && packed[0] == TupleTypes.EmbeddedTuple && packed[^1] == 0);
-			return new TupleReader(packed.Slice(1, packed.Length - 2));
+			// inside an embedded tuple, a null item is written <00><FF>
+			return new TupleReader(packed.Slice(1, packed.Length - 2), depth: 1);
 		}
 
 	}
