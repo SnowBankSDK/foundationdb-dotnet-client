@@ -954,6 +954,42 @@ namespace SnowBank.Data.Json.Binary.Tests
 			}
 		}
 
+		[Test]
+		public void Test_Jsonb_Decodes_An_Object_Without_Offset_Entries_In_Linear_Time()
+		{
+			const int N = 40_000;
+			var obj = new JsonObject(N);
+			for (int i = 0; i < N; i++)
+			{
+				obj[$"k{i}"] = i;
+			}
+
+			// the writer stores an offset every 32 entries: replace each of them by a length, which is also valid
+			var packed = Jsonb.Encode(obj).ToArray();
+			const int entries = 4 + 4;
+			Assert.That(BitConverter.ToUInt32(packed, 4) & 0x0FFFFFFF, Is.EqualTo(N));
+			uint position = 0;
+			for (int i = 0; i < N * 2; i++)
+			{
+				uint entry = BitConverter.ToUInt32(packed, entries + i * 4);
+				uint length = entry & 0x0FFFFFFF;
+				if ((entry & 0x80000000) != 0)
+				{
+					length -= position;
+					BitConverter.GetBytes((entry & 0x70000000) | length).CopyTo(packed, entries + i * 4);
+				}
+				position += length;
+			}
+
+			var sw = System.Diagnostics.Stopwatch.StartNew();
+			var decoded = Jsonb.Decode(packed);
+			sw.Stop();
+			Log($"Decoded {N:N0} pairs in {sw.Elapsed.TotalMilliseconds:N1} ms");
+			Assert.That(decoded, IsJson.EqualTo(obj));
+			Assert.That(Jsonb.Select(packed, "k39999"), IsJson.EqualTo(39999));
+			Assert.That(sw.Elapsed, Is.LessThan(TimeSpan.FromSeconds(3)), "the decode time must grow with the size of the buffer, not with its square");
+		}
+
 	}
 
 }
