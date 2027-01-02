@@ -1262,6 +1262,76 @@ namespace FoundationDB.Client.Tests
 		}
 
 		[Test]
+		public async Task Test_Limited_Reverse_Range_Stays_Inside_The_Range()
+		{
+			using (var db = await OpenTestPartitionAsync())
+			{
+				var location = db.Root;
+				await CleanLocation(db, location);
+
+				var a = location.WithPrefix(TuPack.EncodeKey("a"));
+				var b = location.WithPrefix(TuPack.EncodeKey("b"));
+				var c = location.WithPrefix(TuPack.EncodeKey("c"));
+				var d = location.WithPrefix(TuPack.EncodeKey("d"));
+
+				// two keys under 'a', 'b' and 'd', nothing under 'c'
+				await db.WriteAsync(async (tr) =>
+				{
+					var fa = await a.Resolve(tr);
+					var fb = await b.Resolve(tr);
+					var fd = await d.Resolve(tr);
+					for (int i = 0; i < 2; i++)
+					{
+						tr.Set(fa.Key(i), Slice.FromInt32(100 + i));
+						tr.Set(fb.Key(i), Slice.FromInt32(200 + i));
+						tr.Set(fd.Key(i), Slice.FromInt32(400 + i));
+					}
+				}, this.Cancellation);
+
+				// B: the range holds fewer keys than the limit, with keys before and after the range
+				using (var tr = db.BeginReadOnlyTransaction(this.Cancellation))
+				{
+					var fb = await b.Resolve(tr);
+					var query = tr.GetRange(fb.ToRange());
+
+					Assert.That((await query.Take(3).LastOrDefaultAsync()).Value, Is.EqualTo(Slice.FromInt32(201)), "Take(3).LastOrDefaultAsync()");
+					Assert.That((await query.Take(3).LastAsync()).Value, Is.EqualTo(Slice.FromInt32(201)), "Take(3).LastAsync()");
+					Assert.That((await query.Take(3).Reverse().FirstOrDefaultAsync()).Value, Is.EqualTo(Slice.FromInt32(201)), "Take(3).Reverse().FirstOrDefaultAsync()");
+					Assert.That((await query.Take(3).Reverse().FirstAsync()).Value, Is.EqualTo(Slice.FromInt32(201)), "Take(3).Reverse().FirstAsync()");
+					Assert.That(async () => await query.Take(3).Reverse().SingleOrDefaultAsync(), Throws.InstanceOf<InvalidOperationException>(), "Take(3).Reverse().SingleOrDefaultAsync()");
+					Assert.That(await query.Take(3).Reverse().AnyAsync(), Is.True, "Take(3).Reverse().AnyAsync()");
+
+					Assert.That((await query.Take(4).Reverse().ToListAsync()).Select(kv => kv.Value.ToInt32()), Is.EqualTo((int[]) [ 201, 200 ]), "Take(4).Reverse()");
+					Assert.That(await query.Take(4).Reverse().Select(kv => kv.Value.ToInt32()).ToListAsync(), Is.EqualTo((int[]) [ 201, 200 ]), "Take(4).Reverse().Select(...)");
+					Assert.That(await query.Take(4).Reverse().Select((kv, _) => kv.Value.ToInt32()).ToListAsync(), Is.EqualTo((int[]) [ 201, 200 ]), "Take(4).Reverse().Select((kv, i) => ...)");
+					Assert.That(await query.Take(4).Reverse().Select(kv => kv.Value.ToInt32()).FirstOrDefaultAsync(), Is.EqualTo(201), "Take(4).Reverse().Select(...).FirstOrDefaultAsync()");
+					Assert.That(await query.Take(4).Select(kv => kv.Value.ToInt32()).LastOrDefaultAsync(), Is.EqualTo(201), "Take(4).Select(...).LastOrDefaultAsync()");
+					Assert.That((await query.Take(4).Reverse().Paged().ToListAsync()).Select(kv => kv.Value.ToInt32()), Is.EqualTo((int[]) [ 201, 200 ]), "Take(4).Reverse().Paged()");
+					Assert.That((await query.Take(4).Paged().Reverse().ToListAsync()).Select(kv => kv.Value.ToInt32()), Is.EqualTo((int[]) [ 201, 200 ]), "Take(4).Paged().Reverse()");
+
+					// the last 3 keys of the range, read forward
+					Assert.That((await query.Reverse().Take(3).Reverse().FirstOrDefaultAsync()).Value, Is.EqualTo(Slice.FromInt32(200)), "Reverse().Take(3).Reverse().FirstOrDefaultAsync()");
+					Assert.That((await query.Reverse().Take(3).LastOrDefaultAsync()).Value, Is.EqualTo(Slice.FromInt32(200)), "Reverse().Take(3).LastOrDefaultAsync()");
+					Assert.That(await query.Reverse().Take(4).Reverse().Select(kv => kv.Value.ToInt32()).ToListAsync(), Is.EqualTo((int[]) [ 200, 201 ]), "Reverse().Take(4).Reverse().Select(...)");
+				}
+
+				// C: the range is empty, with keys before and after the range
+				using (var tr = db.BeginReadOnlyTransaction(this.Cancellation))
+				{
+					var fc = await c.Resolve(tr);
+					var query = tr.GetRange(fc.ToRange());
+
+					Assert.That(await query.Take(3).LastOrDefaultAsync(), Is.EqualTo(default(KeyValuePair<Slice, Slice>)), "Take(3).LastOrDefaultAsync()");
+					Assert.That(async () => await query.Take(3).LastAsync(), Throws.InstanceOf<InvalidOperationException>(), "Take(3).LastAsync()");
+					Assert.That(await query.Take(3).Reverse().AnyAsync(), Is.False, "Take(3).Reverse().AnyAsync()");
+					Assert.That(await query.Reverse().Take(3).Reverse().AnyAsync(), Is.False, "Reverse().Take(3).Reverse().AnyAsync()");
+					Assert.That(await query.Take(3).Reverse().Select(kv => kv.Value.ToInt32()).ToListAsync(), Is.Empty, "Take(3).Reverse().Select(...)");
+					Assert.That(await query.Take(3).Reverse().Paged().ToListAsync(), Is.Empty, "Take(3).Reverse().Paged()");
+				}
+			}
+		}
+
+		[Test]
 		public async Task Test_Can_Get_Range_First_Single_And_Last_With_Predicate()
 		{
 			using (var db = await OpenTestPartitionAsync())

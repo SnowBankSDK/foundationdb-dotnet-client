@@ -83,7 +83,11 @@ namespace FoundationDB.Client
 
 		/// <summary>Original key selector pair describing the bounds of the parent range. All the results returned by the query will be bounded by this original range.</summary>
 		/// <remarks>May differ from <see cref="Range"/> when combining certain operators.</remarks>
-		internal KeySelectorPair OriginalRange { get; }
+		internal KeySelectorPair OriginalRange { get; init; }
+
+		/// <summary>Returns <see langword="true"/> if <see cref="Take(int)"/>, <see cref="Skip"/> or <see cref="Reverse"/> moved a bound of the range</summary>
+		/// <remarks>A bound that moved by a number of keys can resolve to a key outside of <see cref="OriginalRange"/>, when the range holds fewer keys.</remarks>
+		private bool HasMovedBounds => this.Begin != this.OriginalRange.Begin || this.End != this.OriginalRange.End;
 
 		/// <summary>Limit in number of rows to return</summary>
 		public int? Limit => this.Options.Limit;
@@ -149,7 +153,10 @@ namespace FoundationDB.Client
 			this.Decoder,
 			this.IsSnapshot,
 			this.Options
-		);
+		)
+		{
+			OriginalRange = this.OriginalRange,
+		};
 
 		IFdbRangeQuery<TResult> IFdbRangeQuery<TResult>.Reverse() => Reverse();
 
@@ -231,7 +238,10 @@ namespace FoundationDB.Client
 				this.Decoder,
 				this.IsSnapshot,
 				this.Options with { }
-			);
+			)
+			{
+				OriginalRange = this.OriginalRange,
+			};
 		}
 
 		#endregion
@@ -424,7 +434,8 @@ namespace FoundationDB.Client
 			// Optimized code path for Any, where we can be smart and only ask for 1 from the db
 
 			// we can use the EXACT streaming mode with Limit = 1, and it will work if TargetBytes is 0
-			if ((this.TargetBytes ?? 0) != 0 || (this.Streaming != FdbStreamingMode.Iterator && this.Streaming != FdbStreamingMode.Exact))
+			// the default implementation also keeps the moved bounds inside the original range
+			if (this.HasMovedBounds || (this.TargetBytes ?? 0) != 0 || (this.Streaming != FdbStreamingMode.Iterator && this.Streaming != FdbStreamingMode.Exact))
 			{ // fallback to the default implementation
 				return ImplSlow();
 			}
@@ -442,7 +453,6 @@ namespace FoundationDB.Client
 			{
 				var tr = this.IsSnapshot ? this.Transaction.Snapshot : this.Transaction;
 
-				//BUGBUG: do we need special handling if OriginalRange != Range ? (weird combinations of Take/Skip and Reverse)
 				var results = await tr.GetRangeAsync(
 					this.Begin,
 					this.End,
@@ -858,7 +868,10 @@ namespace FoundationDB.Client
 				Combine(this.Decoder, lambda),
 				this.IsSnapshot,
 				this.Options with { }
-			);
+			)
+			{
+				OriginalRange = this.OriginalRange,
+			};
 
 			static FdbKeyValueDecoder<TState, TOther> Combine(FdbKeyValueDecoder<TState, TResult> decoder, Func<TResult, TOther> transform)
 			{
@@ -1025,7 +1038,10 @@ namespace FoundationDB.Client
 				Combine(this.Decoder, lambda),
 				this.IsSnapshot,
 				this.Options with { }
-			);
+			)
+			{
+				OriginalRange = this.OriginalRange,
+			};
 
 			static FdbKeyValueDecoder<TState, TOther> Combine(FdbKeyValueDecoder<TState, TResult> transform, Func<TResult, int, TOther> lambda)
 			{
@@ -1138,12 +1154,11 @@ namespace FoundationDB.Client
 			// Optimized code path for First/Last/Single variants where we can be smart and only ask for 1 or 2 results from the db
 
 			// we can use the EXACT streaming mode with Limit = 1|2, and it will work if TargetBytes is 0
-			if ((this.TargetBytes ?? 0) != 0 || (this.Streaming != FdbStreamingMode.Iterator && this.Streaming != FdbStreamingMode.Exact))
+			// the default implementation also keeps the moved bounds inside the original range
+			if (this.HasMovedBounds || (this.TargetBytes ?? 0) != 0 || (this.Streaming != FdbStreamingMode.Iterator && this.Streaming != FdbStreamingMode.Exact))
 			{ // fallback to the default implementation
 				return await AsyncQuery.Head(this, single, orDefault, defaultValue).ConfigureAwait(false);
 			}
-
-			//BUGBUG: do we need special handling if OriginalRange != Range ? (weird combinations of Take/Skip and Reverse)
 
 			var tr = this.IsSnapshot ? this.Transaction.Snapshot : this.Transaction;
 

@@ -84,7 +84,7 @@ namespace FoundationDB.Client
 
 		/// <summary>Original key selector pair describing the bounds of the parent range. All the results returned by the query will be bounded by this original range.</summary>
 		/// <remarks>May differ from <see cref="Range"/> when combining certain operators.</remarks>
-		internal KeySelectorPair OriginalRange { get; }
+		internal KeySelectorPair OriginalRange { get; init; }
 
 		/// <summary>Limit in number of rows to return</summary>
 		public int? Limit => this.Options.Limit;
@@ -205,7 +205,10 @@ namespace FoundationDB.Client
 				this.Decoder,
 				this.IsSnapshot,
 				this.Options with { }
-			);
+			)
+			{
+				OriginalRange = this.OriginalRange,
+			};
 		}
 
 		#endregion
@@ -291,7 +294,10 @@ namespace FoundationDB.Client
 				Combine(this.Decoder, lambda),
 				this.IsSnapshot,
 				this.Options with { }
-			);
+			)
+			{
+				OriginalRange = this.OriginalRange,
+			};
 
 			static FdbKeyValueDecoder<TState, TOther> Combine(FdbKeyValueDecoder<TState, TResult> decoder, Func<TResult, TOther> transform)
 			{
@@ -328,7 +334,10 @@ namespace FoundationDB.Client
 				Combine(this.Decoder, lambda),
 				this.IsSnapshot,
 				this.Options with { }
-			);
+			)
+			{
+				OriginalRange = this.OriginalRange,
+			};
 
 			static FdbKeyValueDecoder<TState, TOther> Combine(FdbKeyValueDecoder<TState, TResult> transform, Func<TResult, int, TOther> lambda)
 			{
