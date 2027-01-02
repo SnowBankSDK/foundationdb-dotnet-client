@@ -321,6 +321,107 @@ namespace SnowBank.Testing.Framework.Tests
 			Assert.That(finished, Is.SameAs(serverSawClose), "the server must see the client close the socket");
 		}
 
+		/// <summary>Network map where one host name resolves to a fixed list of addresses</summary>
+		private sealed class FixedAddressesNetworkMap(string hostName, params IPAddress[] addresses) : NetworkMap
+		{
+			public override Task<IPHostEntry> DnsLookup(string hostNameOrAddress, System.Net.Sockets.AddressFamily? family, CancellationToken ct)
+			{
+				if (!string.Equals(hostNameOrAddress, hostName, StringComparison.OrdinalIgnoreCase)) return base.DnsLookup(hostNameOrAddress, family, ct);
+				return Task.FromResult(new IPHostEntry { HostName = hostName, AddressList = addresses });
+			}
+		}
+
+		/// <summary>Address where a TCP connection fails at once on this machine, without any network traffic</summary>
+		private static readonly IPAddress UnreachableAddress = IPAddress.Broadcast;
+
+		/// <summary>Checks that a connection to <see cref="UnreachableAddress"/> fails well before the delay after which the next address is tried (500 ms)</summary>
+		private async Task AssumeUnreachableAddressFailsFast(int port)
+		{
+			using var probe = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+			var sw = System.Diagnostics.Stopwatch.StartNew();
+			Exception? error = null;
+			try
+			{
+				using var cts = CancellationTokenSource.CreateLinkedTokenSource(this.Cancellation);
+				cts.CancelAfter(TimeSpan.FromSeconds(2));
+				await probe.ConnectAsync(new IPEndPoint(UnreachableAddress, port), cts.Token);
+			}
+			catch (Exception e)
+			{
+				error = e;
+			}
+			sw.Stop();
+			Log($"Connection to {UnreachableAddress}:{port} ended after {sw.Elapsed.TotalMilliseconds:N1} ms: {error?.GetType().Name ?? "connected"} {error?.Message}");
+			Assume.That(error, Is.InstanceOf<System.Net.Sockets.SocketException>(), "This test needs an address where the connection fails");
+			Assume.That(sw.Elapsed, Is.LessThan(TimeSpan.FromMilliseconds(250)), "This test needs an address where the connection fails at once");
+		}
+
+		/// <summary>Starts a loopback server that answers every request with "200 OK", and counts the connections</summary>
+		private (int Port, Func<int> Accepted, Task Completion) StartLoopbackServer(System.Net.Sockets.TcpListener listener)
+		{
+			listener.Start();
+			int accepted = 0;
+			var completion = Task.Run(async () =>
+			{
+				while (true)
+				{
+					using var client = await listener.AcceptTcpClientAsync(this.Cancellation);
+					Interlocked.Increment(ref accepted);
+					var stream = client.GetStream();
+					using var reader = new System.IO.StreamReader(stream, leaveOpen: true);
+					// read the request line and the headers, up to the empty line
+					while (!string.IsNullOrEmpty(await reader.ReadLineAsync(this.Cancellation))) { }
+					await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK"u8.ToArray(), this.Cancellation);
+				}
+			}, this.Cancellation);
+			return (((IPEndPoint) listener.LocalEndpoint).Port, () => Volatile.Read(ref accepted), completion);
+		}
+
+		[Test]
+		public async Task Test_Connects_To_The_Second_Address_When_The_First_Address_Fails_At_Once()
+		{
+			// A host name resolves to two addresses. The connection to the first address fails at once, and a real loopback
+			// server listens on the second address. The request must use the second address.
+			using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+			var server = StartLoopbackServer(listener);
+			await AssumeUnreachableAddressFailsFast(server.Port);
+
+			var map = new FixedAddressesNetworkMap("two-addresses.test", UnreachableAddress, IPAddress.Loopback);
+			using var handler = map.CreateTransportHandler(new BetterHttpClientOptions() { UseProxy = false });
+			using var client = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(30) };
+
+			using var response = await client.GetAsync(new Uri($"http://two-addresses.test:{server.Port}/hello"), this.Cancellation);
+			Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+			Assert.That(await response.Content.ReadAsStringAsync(this.Cancellation), Is.EqualTo("OK"));
+			Assert.That(server.Accepted(), Is.EqualTo(1), "the server must see one connection");
+
+			// the failure of the first address is recorded, the second address is recorded as healthy
+			Assert.That(map.GetEndpointQuality(new IPEndPoint(UnreachableAddress, server.Port))?.LastError, Is.Not.Null, "the failed address must keep its error");
+			Assert.That(map.GetEndpointQuality(new IPEndPoint(IPAddress.Loopback, server.Port))?.LastError, Is.Null, "the second address must have no error");
+		}
+
+		[Test]
+		public async Task Test_Fails_With_The_First_Error_When_Every_Address_Fails()
+		{
+			// reserve a port, then close the listener: nothing answers on the loopback address
+			int port;
+			using (var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0))
+			{
+				listener.Start();
+				port = ((IPEndPoint) listener.LocalEndpoint).Port;
+			}
+			await AssumeUnreachableAddressFailsFast(port);
+
+			var map = new FixedAddressesNetworkMap("two-addresses.test", UnreachableAddress, IPAddress.Loopback);
+			using var handler = map.CreateTransportHandler(new BetterHttpClientOptions() { UseProxy = false });
+			using var client = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(30) };
+
+			Assert.That(
+				async () => await client.GetAsync(new Uri($"http://two-addresses.test:{port}/hello"), this.Cancellation),
+				Throws.InstanceOf<HttpRequestException>().With.InnerException.InstanceOf<System.Net.Sockets.SocketException>()
+			);
+		}
+
 		[Test]
 		public async Task Test_Remap_Reroutes_A_Live_Client_To_A_Different_Node()
 		{

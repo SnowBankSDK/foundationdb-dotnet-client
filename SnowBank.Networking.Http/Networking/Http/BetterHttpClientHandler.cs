@@ -828,7 +828,8 @@ namespace SnowBank.Networking.Http
 				}
 			}
 
-			if (aborted || error != null)
+			// the error of one address does not matter when another address is connected
+			if (aborted || theOneTrueSocket == null)
 			{
 				// rethrow first error we got
 				error?.Throw();
