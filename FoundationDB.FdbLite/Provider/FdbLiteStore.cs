@@ -29,6 +29,7 @@ namespace FoundationDB.FdbLite
 	using FoundationDB.Client;
 	using FoundationDB.Client.Core;
 	using FoundationDB.Storage;
+	using SnowBank.Threading;
 
 	/// <summary>A store over the memory-mapped engine: the shared emulator (transaction machinery, watches, conflict checking) with <see cref="FdbLiteBackend"/> as its storage instead of the in-memory one.</summary>
 	/// <remarks>This type is only the opening surface: it chooses the backend and nothing else. Every behaviour difference against an in-memory store is described on <see cref="FdbLiteBackend"/>.</remarks>
@@ -42,7 +43,29 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>The storage engine under this store</summary>
+		/// <remarks>Never write through the engine while the store is open. Use <see cref="Vacuum"/> and <see cref="ReclaimTail"/> for the maintenance.</remarks>
 		public FdbLiteEngine Engine { get; }
+
+		/// <summary>Merges some of the pages that are mostly empty, between two commits of the application.</summary>
+		/// <param name="maxInputPages">Maximum number of pages to merge in this call. The commits wait until the call ends.</param>
+		/// <returns>What the call did. There is nothing left to merge when <c>PagesFreed</c> is 0.</returns>
+		public FdbLiteTreeWriter.VacuumOutcome Vacuum(int maxInputPages = 16)
+		{
+			using (this.GlobalLock.GetWriteLock())
+			{
+				return this.Engine.VacuumStep(maxInputPages);
+			}
+		}
+
+		/// <summary>Gives the free space at the end of the file back to the file system, between two commits of the application.</summary>
+		/// <returns>Number of blocks given back, or 0 when a transaction is open, or when the end of the file is in use.</returns>
+		public uint ReclaimTail()
+		{
+			using (this.GlobalLock.GetWriteLock())
+			{
+				return this.Engine.ReclaimTail();
+			}
+		}
 
 		/// <summary>Opens (or creates) a file-backed store.</summary>
 		/// <param name="path">Path of the store file, created when missing.</param>

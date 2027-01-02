@@ -126,6 +126,39 @@ namespace FoundationDB.FdbLite
 			return context.Problems;
 		}
 
+		/// <summary>Computes the free ranges of a store from its tree: every block that the last commit does not use.</summary>
+		/// <remarks>All the ranges count as freed by the last commit, so that the generation before it stays readable.</remarks>
+		/// <exception cref="InvalidDataException">The tree is damaged.</exception>
+		internal static FdbLiteFreeSpaceMap RebuildFreeSpace(IFdbLitePager pager, in FdbLiteSnapshotHeader durable)
+		{
+			var owners = new Owner[durable.AllocationFrontier];
+			owners.AsSpan(0, 3).Fill(Owner.Header);
+			var context = new Context(pager, maxProblems: 1) { Owners = owners };
+			if (durable.RootPageId != 0)
+			{
+				Walk(context, durable.RootPageId, null, null, 0, durable.Generation);
+			}
+			if (context.Problems.Count != 0)
+			{
+				throw new InvalidDataException($"The free list is damaged, and so is the tree: {context.Problems[0]}");
+			}
+
+			var map = new FdbLiteFreeSpaceMap();
+			for (int start = 3; start < owners.Length;)
+			{
+				int count = owners.AsSpan(start).IndexOfAnyExcept(Owner.None);
+				if (count < 0) { count = owners.Length - start; }
+				if (count != 0) { map.Free((uint) start, (uint) count, durable.Generation); }
+				start += count;
+				if (start < owners.Length)
+				{
+					int used = owners.AsSpan(start).IndexOf(Owner.None);
+					start = used < 0 ? owners.Length : start + used;
+				}
+			}
+			return map;
+		}
+
 		/// <summary>Use of a block in the last commit</summary>
 		private enum Owner : byte { None, Header, TreePage, Extent, FreeListChain, Free }
 
@@ -340,6 +373,10 @@ namespace FoundationDB.FdbLite
 				if (lower is not null && separator.AsSpan().SequenceCompareTo(lower) < 0)
 				{
 					context.Add($"internal {pageId} separator {i} is below its own parent's bound: {Describe(separator)} < {Describe(lower)}");
+				}
+				if (upper is not null && separator.AsSpan().SequenceCompareTo(upper) >= 0)
+				{
+					context.Add($"internal {pageId} separator {i} is at or above its parent's next separator: {Describe(separator)} >= {Describe(upper)}");
 				}
 				previousSeparator = separator;
 			}

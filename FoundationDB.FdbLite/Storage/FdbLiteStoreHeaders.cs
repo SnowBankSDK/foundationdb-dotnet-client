@@ -55,6 +55,7 @@ namespace FoundationDB.FdbLite
 		/// <summary>Offset of the second copy of the fixed part</summary>
 		public const int CopyOffset = Size / 2;
 
+		private const int RegionSizeOffset = 14;
 		private const int FixedLength = 48;
 		private const int FixedChecksumOffset = 40;
 
@@ -64,13 +65,14 @@ namespace FoundationDB.FdbLite
 
 		/// <summary>Content of a file header</summary>
 		/// <param name="Geometry">Geometry of the store</param>
+		/// <param name="RegionSize">Size in bytes of the regions that the store was created with. No page and no large value crosses a multiple of this size.</param>
 		/// <param name="FileId">Unique id of the store</param>
 		/// <param name="InUse">A session is writing to the store, or died before it could close it</param>
 		/// <param name="LastGeneration">Generation of the last commit, when the store was closed (0 when no session wrote to it yet). Without meaning when <paramref name="InUse"/> is set.</param>
-		public readonly record struct Content(FdbLiteGeometry Geometry, Guid FileId, bool InUse, ulong LastGeneration);
+		public readonly record struct Content(FdbLiteGeometry Geometry, int RegionSize, Guid FileId, bool InUse, ulong LastGeneration);
 
 		/// <summary>Writes the header of a new store into the image of block 0.</summary>
-		public static void Write(Span<byte> block, FdbLiteGeometry geometry, Guid fileId, long creationUnixMillis)
+		public static void Write(Span<byte> block, FdbLiteGeometry geometry, uint regionSizeInBlocks, Guid fileId, long creationUnixMillis)
 		{
 			block.Clear();
 			Magic.CopyTo(block);
@@ -78,6 +80,7 @@ namespace FoundationDB.FdbLite
 			BinaryPrimitives.WriteUInt16LittleEndian(block[10..], MinReaderVersion);
 			block[12] = geometry.BlockSizeLog2;
 			block[13] = geometry.PageSizeInBlocksLog2;
+			block[RegionSizeOffset] = (byte) (BitOperations.Log2(regionSizeInBlocks) + geometry.BlockSizeLog2);
 			fileId.TryWriteBytes(block[16..32]);
 			BinaryPrimitives.WriteInt64LittleEndian(block[32..], creationUnixMillis);
 			BinaryPrimitives.WriteUInt64LittleEndian(block[FixedChecksumOffset..], XxHash3.HashToUInt64(block[..FixedChecksumOffset]));
@@ -129,7 +132,7 @@ namespace FoundationDB.FdbLite
 				inUse = BinaryPrimitives.ReadUInt64LittleEndian(block[SessionFlagOffset..]) != 0;
 				lastGeneration = BinaryPrimitives.ReadUInt64LittleEndian(block[LastGenerationOffset..]);
 			}
-			return new(new FdbLiteGeometry(head[12], head[13]), new Guid(head[16..32]), inUse, lastGeneration);
+			return new(new FdbLiteGeometry(head[12], head[13]), 1 << head[RegionSizeOffset], new Guid(head[16..32]), inUse, lastGeneration);
 		}
 
 		private static bool IsIntact(ReadOnlySpan<byte> head)
@@ -310,7 +313,7 @@ namespace FoundationDB.FdbLite
 			BinaryPrimitives.WriteUInt64LittleEndian(block, XxHash3.HashToUInt64(block[8..offset], slot));
 		}
 
-		/// <summary>Decodes the header of a slot. Returns <c>false</c> when the slot is blank, torn, damaged, or a copy of the other slot.</summary>
+		/// <summary>Decodes the header of a slot. Returns <c>false</c> when the slot is blank, torn, damaged, a copy of the other slot, or when it names blocks that the store cannot have.</summary>
 		public static bool TryRead(ReadOnlySpan<byte> block, uint slot, out FdbLiteSnapshotHeader header)
 		{
 			header = default;
@@ -328,7 +331,14 @@ namespace FoundationDB.FdbLite
 				AllocationFrontier: BinaryPrimitives.ReadUInt32LittleEndian(block[36..]),
 				KeyCount: BinaryPrimitives.ReadUInt64LittleEndian(block[40..]),
 				Horizon: BinaryPrimitives.ReadUInt64LittleEndian(block[48..]));
-			return true;
+
+			long lists = (BinaryPrimitives.ReadUInt32LittleEndian(block[PageCountOffset..]) * 4L)
+				+ (BinaryPrimitives.ReadUInt32LittleEndian(block[ExtentCountOffset..]) * 8L)
+				+ (BinaryPrimitives.ReadUInt32LittleEndian(block[RangeCountOffset..]) * (long) RangeSize);
+			return Size + lists == length
+				&& header.AllocationFrontier >= 3
+				&& header.RootPageId is 0 or >= 3 && header.RootPageId < header.AllocationFrontier
+				&& header.FreeListRoot is 0 or >= 3 && header.FreeListRoot < header.AllocationFrontier;
 		}
 
 		/// <summary>Decodes the lists of a slot that <see cref="TryRead"/> found valid.</summary>

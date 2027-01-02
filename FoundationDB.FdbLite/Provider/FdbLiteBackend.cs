@@ -105,7 +105,14 @@ namespace FoundationDB.FdbLite
 		{
 			// durability first: the engine runs the two-flush commit protocol for this generation
 			var writable = (FdbLiteCommittedStore) committed;
-			this.Engine.Commit(writable.Writer!, (ulong) commitVersion);
+			try
+			{
+				this.Engine.Commit(writable.Writer!, (ulong) commitVersion);
+			}
+			catch (Exception e) when (this.Engine.HasFailedSlot)
+			{ // the failed commit could not be erased: a crash before the next commit can bring it back
+				throw new FdbException(FdbError.CommitUnknownResult, "The commit failed on the disk, and it may still be there after a restart.", e);
+			}
 
 			// then freeze: the published snapshot reads through a plain readable store at the new durable root
 			return CreateReadable();

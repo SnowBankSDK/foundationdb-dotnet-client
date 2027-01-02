@@ -85,15 +85,24 @@ namespace FoundationDB.FdbLite
 			{ // would straddle: skip to the next region boundary (which satisfies any legal alignment)
 				start = (start / regionBlocks + 1) * regionBlocks;
 			}
-			if (start > this.Frontier)
-			{ // the skipped gap never held data and is immediately reusable
-				this.FreeSpace.FreeImmediately(this.Frontier, start - this.Frontier);
-			}
 
+			// the file grows first: nothing has changed yet when the disk is full
 			uint end = start + count;
 			if (end > this.Pager.BlockCount)
 			{
-				this.Pager.Grow(ComputeGrowthTarget(end));
+				uint target = ComputeGrowthTarget(end);
+				try
+				{
+					this.Pager.Grow(target);
+				}
+				catch (IOException) when (target > end)
+				{ // the disk has no room for the whole step, but it may have room for this run
+					this.Pager.Grow(end);
+				}
+			}
+			if (start > this.Frontier)
+			{ // the skipped gap never held data and is immediately reusable
+				this.FreeSpace.FreeImmediately(this.Frontier, start - this.Frontier);
 			}
 			this.Frontier = end;
 			return start;

@@ -115,20 +115,30 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>Loads a free-space map from a chain root (0 = empty map).</summary>
-		public static FdbLiteFreeSpaceMap Load(IFdbLitePager pager, uint root, ulong expectedGeneration)
+		/// <param name="pager">Pager of the store</param>
+		/// <param name="root">First block of the chain</param>
+		/// <param name="expectedGeneration">Generation of the commit that wrote the chain</param>
+		/// <param name="chain">Receives the blocks of the chain</param>
+		/// <exception cref="InvalidDataException">A block of the chain is damaged.</exception>
+		public static FdbLiteFreeSpaceMap Load(IFdbLitePager pager, uint root, ulong expectedGeneration, List<uint>? chain = null)
 		{
 			Contract.NotNull(pager);
 
 			var map = new FdbLiteFreeSpaceMap();
 			uint block = root;
-			while (block != 0)
+			for (uint visited = 0; block != 0; visited++)
 			{
+				if (block >= pager.BlockCount || visited >= pager.BlockCount)
+				{
+					throw new InvalidDataException($"The free list names block {block}, and the store has {pager.BlockCount} blocks");
+				}
 				var page = pager.ReadBlocks(block, 1);
 				if (!FdbLitePageHeader.Verify(page, block) || FdbLitePageHeader.GetPageType(page) != FdbLitePageType.FreeList || FdbLitePageHeader.GetGeneration(page) != expectedGeneration)
 				{
 					throw new InvalidDataException($"Corrupted free-list block {block}");
 				}
 
+				chain?.Add(block);
 				int count = FdbLitePageHeader.GetCellCount(page);
 				var cursor = page[EntriesOffset..];
 				for (int i = 0; i < count; i++)
@@ -143,24 +153,6 @@ namespace FoundationDB.FdbLite
 				block = GetNext(page);
 			}
 			return map;
-		}
-
-		/// <summary>Collects the block ids of an existing chain (so a commit can free the previous generation's chain).</summary>
-		public static List<uint> CollectChainBlocks(IFdbLitePager pager, uint root)
-		{
-			var blocks = new List<uint>();
-			uint block = root;
-			while (block != 0)
-			{
-				blocks.Add(block);
-				var page = pager.ReadBlocks(block, 1);
-				if (!FdbLitePageHeader.Verify(page, block) || FdbLitePageHeader.GetPageType(page) != FdbLitePageType.FreeList)
-				{
-					throw new InvalidDataException($"Corrupted free-list block {block}");
-				}
-				block = GetNext(page);
-			}
-			return blocks;
 		}
 
 	}

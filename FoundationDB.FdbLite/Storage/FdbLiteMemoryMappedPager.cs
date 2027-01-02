@@ -94,6 +94,11 @@ namespace FoundationDB.FdbLite
 			// On Linux and macOS it is a shared lock, which two writers can hold: only FileShare.None is exclusive.
 			var share = OperatingSystem.IsWindows() ? FileShare.Read : FileShare.None;
 			var handle = File.OpenHandle(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, share, FileOptions.None);
+			if (!OperatingSystem.IsWindows() && flock(handle, LOCK_EX | LOCK_NB) != 0 && Marshal.GetLastPInvokeError() == (OperatingSystem.IsMacOS() ? 35 : 11) /* EWOULDBLOCK */)
+			{ // the same lock as the runtime, which takes none when DOTNET_SYSTEM_IO_DISABLEFILELOCKING is set
+				handle.Dispose();
+				throw new IOException($"The store file '{path}' is already open.");
+			}
 			var pager = new FdbLiteMemoryMappedPager(handle, geometry, regionSizeInBytes);
 			if (initialSizeInBytes > 0)
 			{
@@ -103,7 +108,9 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>Reads the geometry out of an existing store file's header (needed before a pager can be constructed).</summary>
-		public static FdbLiteGeometry ReadGeometry(string path)
+		public static FdbLiteGeometry ReadGeometry(string path) => ReadHeader(path).Geometry;
+
+		private static FdbLiteFileHeader.Content ReadHeader(string path)
 		{
 			using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
 			Span<byte> head = stackalloc byte[FdbLiteFileHeader.Size];
@@ -111,14 +118,15 @@ namespace FoundationDB.FdbLite
 			{
 				throw new InvalidDataException("Store file too short");
 			}
-			return FdbLiteFileHeader.Read(head).Geometry;
+			return FdbLiteFileHeader.Read(head);
 		}
 
-		/// <summary>Reads the geometry of the store in this file. Returns <c>false</c> when there is no file, or when nothing was written to it yet.</summary>
+		/// <summary>Reads the geometry and the region size of the store in this file. Returns <c>false</c> when there is no file, or when nothing was written to it yet.</summary>
 		/// <exception cref="InvalidDataException">The file holds something else than a store, or a store with a damaged header.</exception>
-		internal static bool TryReadGeometry(string path, out FdbLiteGeometry geometry)
+		internal static bool TryReadGeometry(string path, out FdbLiteGeometry geometry, out int regionSize)
 		{
 			geometry = default;
+			regionSize = 0;
 			if (!File.Exists(path))
 			{
 				return false;
@@ -132,7 +140,9 @@ namespace FoundationDB.FdbLite
 					return false;
 				}
 			}
-			geometry = ReadGeometry(path);
+			var header = ReadHeader(path);
+			geometry = header.Geometry;
+			regionSize = header.RegionSize;
 			return true;
 		}
 
@@ -290,6 +300,13 @@ namespace FoundationDB.FdbLite
 
 		[LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
 		private static partial int open(string path, int flags);
+
+		[LibraryImport("libc", SetLastError = true)]
+		private static partial int flock(SafeFileHandle fd, int operation);
+
+		private const int LOCK_EX = 2;
+
+		private const int LOCK_NB = 4;
 
 		private const int EIO = 5;
 

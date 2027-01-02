@@ -550,7 +550,7 @@ namespace FoundationDB.FdbLite.Tests
 						}
 						catch (IOException)
 						{ // this commit failed, and the session goes on
-							engine.Abandon(writer);
+							engine.TryAbandon(writer); // a failed commit already rolled back
 							Assert.That(SameContent(ReadAll(engine), committed), Is.True, $"session {session}: a failed commit changed what the session reads");
 							Assert.That(engine.CheckIntegrity(), Is.Empty, $"session {session}: the store is not valid after a failed commit");
 						}

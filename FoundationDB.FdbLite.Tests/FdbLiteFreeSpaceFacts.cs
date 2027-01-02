@@ -476,6 +476,13 @@ namespace FoundationDB.FdbLite.Tests
 			}
 		}
 
+		private static List<uint> GetChain(IFdbLitePager pager, uint root, ulong generation)
+		{
+			var chain = new List<uint>();
+			_ = FdbLiteFreeListChain.Load(pager, root, generation, chain);
+			return chain;
+		}
+
 		private static byte[] Key(int i)
 		{
 			var key = new byte[8];
@@ -498,7 +505,7 @@ namespace FoundationDB.FdbLite.Tests
 			var durable = engine.Durable;
 			var geometry = engine.Pager.Geometry;
 			var (treePages, extentBlocks) = MeasureFootprint(engine.Pager, durable.RootPageId);
-			long chainBlocks = FdbLiteFreeListChain.CollectChainBlocks(engine.Pager, durable.FreeListRoot).Count;
+			long chainBlocks = GetChain(engine.Pager, durable.FreeListRoot, durable.Generation).Count;
 			var (reusableBytes, pendingBytes) = engine.MeasureFreeSpace();
 			long reusable = reusableBytes >> geometry.BlockSizeLog2;
 			long pending = pendingBytes >> geometry.BlockSizeLog2;
@@ -891,7 +898,7 @@ namespace FoundationDB.FdbLite.Tests
 				engine.Write((ulong) (2 + i), writer => writer.Insert(Slice.FromFixed32BE((i * 7) % 5_000).Span, value));
 			}
 
-			int chain = FdbLiteFreeListChain.CollectChainBlocks(engine.Pager, engine.Durable.FreeListRoot).Count;
+			int chain = GetChain(engine.Pager, engine.Durable.FreeListRoot, engine.Durable.Generation).Count;
 			Log($"{engine.GetStats().PendingReclaimBlocks:N0} blocks wait, chain of {chain} blocks, frontier at {engine.Durable.AllocationFrontier:N0}");
 			Assert.That(chain, Is.GreaterThan(2), "the list must be longer than what fits in the commit slot");
 			Assert.That(engine.GetStats().PendingReclaimBlocks, Is.LessThanOrEqualTo((2 * commits) + (3 * chain)));
@@ -936,7 +943,7 @@ namespace FoundationDB.FdbLite.Tests
 
 			uint root = FdbLiteFreeListChain.Persist(map, allocator, pager, generation: 500);
 			Assert.That(root, Is.Not.Zero);
-			Assert.That(FdbLiteFreeListChain.CollectChainBlocks(pager, root), Has.Count.EqualTo(2), "~302 entries at 254 per 4 KiB block = 2 blocks");
+			Assert.That(GetChain(pager, root, 500), Has.Count.EqualTo(2), "~302 entries at 254 per 4 KiB block = 2 blocks");
 
 			// the chain's own allocation mutates the map, so the comparison target is the POST-persist state
 			var loaded = FdbLiteFreeListChain.Load(pager, root, expectedGeneration: 500);
