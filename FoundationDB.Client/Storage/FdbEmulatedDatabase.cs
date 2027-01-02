@@ -1704,11 +1704,6 @@ namespace FoundationDB.Storage
 		internal static void ComputeAtomicBitAnd(Span<byte> buffer, ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)
 		{
 			Contract.Debug.Requires(buffer.Length == right.Length);
-			if (left.Length == 0)
-			{
-				right.CopyTo(buffer);
-				return;
-			}
 			for (int i = 0; i < buffer.Length; i++)
 			{
 				buffer[i] = (byte) ((i < left.Length ? left[i] : 0) & right[i]);

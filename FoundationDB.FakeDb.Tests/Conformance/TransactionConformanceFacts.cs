@@ -1209,6 +1209,61 @@ namespace FoundationDB.Client.Tests
 		}
 
 		[Test]
+		public async Task Test_Atomic_Operations_On_An_Empty_Value([Values] bool sameTransaction)
+		{
+			// an empty value is not a missing key: it is extended with zero bytes to the length of the parameter
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+
+			(FdbMutationType Type, string Expected)[] cases =
+			[
+				(FdbMutationType.Add, "FF01"),
+				(FdbMutationType.BitAnd, "0000"),
+				(FdbMutationType.BitOr, "FF01"),
+				(FdbMutationType.BitXor, "FF01"),
+				(FdbMutationType.Max, "FF01"),
+				(FdbMutationType.Min, "0000"),
+				(FdbMutationType.ByteMin, ""),
+				(FdbMutationType.ByteMax, "FF01"),
+				(FdbMutationType.AppendIfFits, "FF01"),
+			];
+
+			await db.WriteAsync(async tr =>
+			{
+				var subspace = await db.Root.Resolve(tr);
+				foreach (var (type, _) in cases)
+				{
+					tr.Set(subspace.Key(type.ToString()), Slice.Empty);
+					if (sameTransaction) tr.Atomic(subspace.Key(type.ToString()), Slice.FromHexString("FF01"), type);
+				}
+			}, this.Cancellation);
+			if (!sameTransaction)
+			{
+				await db.WriteAsync(async tr =>
+				{
+					var subspace = await db.Root.Resolve(tr);
+					foreach (var (type, _) in cases)
+					{
+						tr.Atomic(subspace.Key(type.ToString()), Slice.FromHexString("FF01"), type);
+					}
+				}, this.Cancellation);
+			}
+
+			var actual = await db.ReadAsync(async tr =>
+			{
+				var subspace = await db.Root.Resolve(tr);
+				var values = new List<string>();
+				foreach (var (type, _) in cases)
+				{
+					var value = await tr.GetAsync(subspace.Key(type.ToString()));
+					values.Add($"{type}: {(value.IsNull ? "<missing>" : value.ToHexString())}");
+				}
+				return values;
+			}, this.Cancellation);
+			Assert.That(actual, Is.EqualTo(cases.Select(x => $"{x.Type}: {x.Expected}")));
+		}
+
+		[Test]
 		public async Task Test_Can_Perform_Atomic_Operations()
 		{
 			// test that we can perform atomic mutations on keys
