@@ -142,11 +142,13 @@ namespace SnowBank.Data.Tuples.Binary
 		/// <summary>Returns a custom user type with a given prefix and payload (ex: <c>40 XX YY ZZ ...</c>)</summary>
 		/// <param name="type">Prefix for this type, which must be between <see cref="TupleTypes.UserType0"/> (0x40) and <see cref="TupleTypes.UserTypeF"/> (0x4F)</param>
 		/// <param name="value">Payload for this type</param>
+		/// <remarks>Only a value without payload can be written in a tuple. A payload has no length, so its bytes cannot be read back, and writing it throws <see cref="ArgumentException"/>.</remarks>
 		public static TuPackUserType Custom(byte type, Slice value) => type is >= TupleTypes.UserType0 and <= TupleTypes.UserTypeF ? new(type, value) : throw ErrorTypeOutOfRange(type);
 
 		/// <summary>Returns a custom user type with a given prefix and payload (ex: <c>40 XX YY ZZ ...</c>)</summary>
 		/// <param name="type">Prefix for this type, which must be between <see cref="TupleTypes.UserType0"/> (0x40) and <see cref="TupleTypes.UserTypeF"/> (0x4F)</param>
 		/// <param name="value">Payload for this type</param>
+		/// <remarks>Only a value without payload can be written in a tuple. A payload has no length, so its bytes cannot be read back, and writing it throws <see cref="ArgumentException"/>.</remarks>
 		public static TuPackUserType Custom(byte type, ReadOnlySpan<byte> value) => type is >= TupleTypes.UserType0 and <= TupleTypes.UserTypeF ? new(type, value.ToSlice()) : throw ErrorTypeOutOfRange(type);
 
 		[Pure, MethodImpl(MethodImplOptions.NoInlining)]

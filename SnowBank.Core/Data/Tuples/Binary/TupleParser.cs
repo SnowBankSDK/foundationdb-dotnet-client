@@ -2223,6 +2223,8 @@ namespace SnowBank.Data.Tuples.Binary
 			}
 		}
 
+		/// <summary>Writes a user type: its type byte, then its payload without any length or terminator</summary>
+		/// <exception cref="ArgumentException">If the type is between <c>40</c> and <c>4F</c> and has a payload. The bytes of such a payload would be read back as the next items of the tuple.</exception>
 		public static bool TryWriteUserType(ref TupleSpanWriter writer, in TuPackUserType? value)
 		{
 			if (value == null)
@@ -2236,9 +2238,19 @@ namespace SnowBank.Data.Tuples.Binary
 				return writer.TryWriteLiteral((byte) value.Type);
 			}
 
+			if (value.Type is >= TupleTypes.UserType0 and <= TupleTypes.UserTypeF) throw FailUserTypeWithPayload(value.Type);
+
 			return writer.TryWriteLiteral((byte) value.Type) && writer.TryWriteLiteral(arg.Span);
 		}
 
+		[Pure, MethodImpl(MethodImplOptions.NoInlining)]
+		private static ArgumentException FailUserTypeWithPayload(int type)
+		{
+			return new ArgumentException($"A user type 0x{type:X2} with a payload cannot be stored in a tuple, because the payload has no length and cannot be read back.", "value");
+		}
+
+		/// <summary>Writes a user type: its type byte, then its payload without any length or terminator</summary>
+		/// <exception cref="ArgumentException">If the type is between <c>40</c> and <c>4F</c> and has a payload. The bytes of such a payload would be read back as the next items of the tuple.</exception>
 		public static void WriteUserType(this TupleWriter writer, TuPackUserType? value)
 		{
 			if (value == null)
@@ -2254,6 +2266,7 @@ namespace SnowBank.Data.Tuples.Binary
 			}
 			else
 			{
+				if (value.Type is >= TupleTypes.UserType0 and <= TupleTypes.UserTypeF) throw FailUserTypeWithPayload(value.Type);
 				writer.Output.EnsureBytes(checked(1 + arg.Count));
 				writer.Output.UnsafeWriteByte((byte) value.Type);
 				writer.Output.UnsafeWriteBytes(arg);
@@ -3496,6 +3509,11 @@ namespace SnowBank.Data.Tuples.Binary
 				if (bytes < 0) bytes = -bytes;
 
 				return reader.TryReadBytes(1 + bytes, out token, out error);
+			}
+
+			if (type is >= TupleTypes.UserType0 and <= TupleTypes.UserTypeF)
+			{ // <40>..<4F>: a user type is read as a marker of one byte, because a payload has no length and no terminator
+				return reader.TryReadBytes(1, out token, out error);
 			}
 
 			token = default;

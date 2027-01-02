@@ -3784,6 +3784,78 @@ namespace SnowBank.Data.Tuples.Tests
 
 		#endregion
 
+		#region User types without payload...
+
+		[Test]
+		public void Test_TuplePack_Deserialize_User_Type_Without_Payload()
+		{
+			for (int type = 0x40; type <= 0x4F; type++)
+			{
+				var marker = TuPackUserType.Custom((byte) type);
+
+				// alone
+				var packed = TuPack.EncodeKey(marker);
+				Assert.That(packed.ToArray(), Is.EqualTo(new byte[] { (byte) type }));
+				Assert.That(TuPack.DecodeKey<TuPackUserType>(packed), Is.EqualTo(marker));
+				Assert.That(TuPack.Unpack(packed)[0], Is.EqualTo(marker));
+
+				// first, middle and last item
+				packed = TuPack.EncodeKey(marker, 123, "abc");
+				var tuple = TuPack.Unpack(packed);
+				Assert.That(tuple.Count, Is.EqualTo(3));
+				Assert.That(tuple[0], Is.EqualTo(marker));
+				Assert.That(tuple.Get<int>(1), Is.EqualTo(123));
+				Assert.That(tuple.Get<string>(2), Is.EqualTo("abc"));
+				Assert.That(tuple.ToString(), Is.EqualTo($"(|User-{type:X2}|, 123, \"abc\")"));
+				Assert.That(TuPack.DecodeFirst<TuPackUserType>(packed), Is.EqualTo(marker));
+
+				packed = TuPack.EncodeKey(123, marker, "abc");
+				Assert.That(TuPack.DecodeKey<int, TuPackUserType, string>(packed), Is.EqualTo(STuple.Create(123, marker, "abc")));
+
+				packed = TuPack.EncodeKey(123, "abc", marker);
+				Assert.That(TuPack.DecodeKey<int, string, TuPackUserType>(packed), Is.EqualTo(STuple.Create(123, "abc", marker)));
+				Assert.That(TuPack.DecodeLast<TuPackUserType>(packed), Is.EqualTo(marker));
+
+				// inside an embedded tuple
+				packed = TuPack.EncodeKey(STuple.Create(marker, 123), "abc");
+				tuple = TuPack.Unpack(packed);
+				Assert.That(tuple.Count, Is.EqualTo(2));
+				Assert.That(tuple.Get<IVarTuple>(0)![0], Is.EqualTo(marker));
+				Assert.That(tuple.Get<IVarTuple>(0)!.Get<int>(1), Is.EqualTo(123));
+			}
+		}
+
+		[Test]
+		public void Test_TuplePack_Serialize_User_Type_With_Payload_Throws()
+		{
+			var buffer = new byte[64];
+			for (int type = 0x40; type <= 0x4F; type++)
+			{
+				// the payload has no length, so the bytes would read back as other items
+				var value = TuPackUserType.Custom((byte) type, Slice.FromHexString("1501"));
+
+				Assert.That(() => TuPack.EncodeKey(value), Throws.ArgumentException, $"EncodeKey, {type:X2}");
+				Assert.That(() => TuPack.EncodeKey(123, value, "abc"), Throws.ArgumentException, $"EncodeKey, middle, {type:X2}");
+				Assert.That(() => TuPack.Pack(STuple.Create<object>(value)), Throws.ArgumentException, $"Pack, boxed, {type:X2}");
+				Assert.That(() => TuPack.EncodeKey(STuple.Create(value, 123)), Throws.ArgumentException, $"EncodeKey, embedded, {type:X2}");
+				Assert.That(() => TuPack.TryEncodeKey(buffer, out _, value), Throws.ArgumentException, $"TryEncodeKey, {type:X2}");
+				Assert.That(() => TuPack.TryPackTo(buffer, out _, STuple.Create(123, value)), Throws.ArgumentException, $"TryPackTo, {type:X2}");
+
+				// an empty payload is the same marker as no payload
+				Assert.That(TuPack.EncodeKey(TuPackUserType.Custom((byte) type, Slice.Empty)).ToArray(), Is.EqualTo(new byte[] { (byte) type }));
+				Assert.That(TuPack.TryEncodeKey(buffer, out int written, TuPackUserType.Custom((byte) type, Slice.Empty)), Is.True);
+				Assert.That(buffer.AsSpan(0, written).ToArray(), Is.EqualTo(new byte[] { (byte) type }));
+			}
+
+			// the system and directory prefixes keep their payload
+			Assert.That(TuPack.EncodeKey(TuPackUserType.SystemKey("/Hello")).ToHexString(' '), Is.EqualTo("FF 2F 48 65 6C 6C 6F"));
+			Assert.That(TuPack.EncodeKey(TuPackUserType.SpecialKey("/status/json")).ToHexString(' '), Does.StartWith("FF FF 2F"));
+			Assert.That(TuPack.TryEncodeKey(buffer, out int n, TuPackUserType.SystemKey("/Hello")), Is.True);
+			Assert.That(buffer.AsSpan(0, n).ToArray(), Is.EqualTo(Slice.FromHexString("FF2F48656C6C6F").ToArray()));
+		}
+
+		#endregion
+
 		#region Try methods and items that cannot be read as the requested type
 
 		private static void VerifyTryDecodeReturnsFalse<T>(Slice item, string label)
