@@ -447,6 +447,61 @@ namespace SnowBank.Data.Json.Tests
 		}
 #endif
 
+
+		[Test]
+		public void Test_Mutable_ApplyPatch_Bounds_The_Unlisted_Items_Of_The_Whole_Patch()
+		{
+			// three arrays, each below the limit of 1,024 items without an entry, and together above it
+			var doc = JsonObject.ReadOnly.Parse("""{ "id": "x", "a": [ ], "b": { "c": [ 1 ] }, "d": [ [ ] ] }""");
+			var within = JsonObject.Parse("""{ "id": "y", "a": { "__patch": 500 }, "b": { "c": { "__patch": 301 } }, "d": { "__patch": 1, "0": { "__patch": 224 } } }""");
+			var above = JsonObject.Parse("""{ "id": "y", "a": { "__patch": 500 }, "b": { "c": { "__patch": 301 } }, "d": { "__patch": 1, "0": { "__patch": 225 } } }""");
+
+			{ // the same result as JsonObject.ApplyPatch within the limit
+				var expected = doc.ToMutable();
+				expected.ApplyPatch(within);
+				var root = MutableJsonValue.Untracked(doc);
+				root.ApplyPatch(within);
+				Assert.That(root.ToJsonValue(), IsJson.EqualTo(expected));
+			}
+
+			{ // untracked: the patch throws before the first change
+				var root = MutableJsonValue.Untracked(doc);
+				Assert.That(() => root.ApplyPatch(above), Throws.ArgumentException);
+				Assert.That(root.ToJsonValue(), IsJson.EqualTo(doc));
+			}
+
+			{ // tracked: the context records no change
+				var ctx = new FakeMutableContext() { Logged = true };
+				var root = ctx.FromJson(doc);
+				Assert.That(() => root.ApplyPatch(above), Throws.ArgumentException);
+				Assert.That(root.ToJsonValue(), IsJson.EqualTo(doc));
+				Assert.That(ctx.Changes, Is.Empty);
+			}
+
+			{ // a null node stays null
+				var root = MutableJsonValue.Untracked(JsonNull.Null);
+				Assert.That(() => root.ApplyPatch(JsonObject.Parse("""{ "__patch": 100000 }""")), Throws.ArgumentException);
+				Assert.That(root.ToJsonValue(), IsJson.Null);
+
+				var ctx = new FakeMutableContext() { Logged = true };
+				var parent = ctx.FromJson(JsonObject.ReadOnly.Parse("""{ "id": "x", "items": null }"""));
+				Assert.That(() => parent["items"].ApplyPatch(JsonObject.Parse("""{ "__patch": 100000 }""")), Throws.ArgumentException);
+				Assert.That(() => parent["other"].ApplyPatch(JsonObject.Parse("""{ "__patch": 100000 }""")), Throws.ArgumentException);
+				Assert.That(parent.ToJsonValue(), IsJson.EqualTo(JsonObject.Parse("""{ "id": "x", "items": null }""")));
+				Assert.That(ctx.Changes, Is.Empty);
+
+				// within the limit, a null node becomes the array of the patch
+				root.ApplyPatch(JsonObject.Parse("""{ "__patch": 3, "1": 5 }"""));
+				Assert.That(root.ToJsonValue(), IsJson.EqualTo(JsonArray.Create(JsonNull.Null, 5, JsonNull.Null)));
+			}
+
+			{ // a root array
+				var root = MutableJsonValue.Untracked(JsonArray.ReadOnly.Parse("""[ [ ], [ ] ]"""));
+				Assert.That(() => root.ApplyPatch(JsonObject.Parse("""{ "__patch": 2, "0": { "__patch": 600 }, "1": { "__patch": 600 } }""")), Throws.ArgumentException);
+				Assert.That(root.ToJsonValue(), IsJson.EqualTo(JsonArray.Parse("""[ [ ], [ ] ]""")));
+			}
+		}
+
 	}
 
 }

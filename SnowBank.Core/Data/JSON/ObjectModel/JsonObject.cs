@@ -3722,10 +3722,56 @@ namespace SnowBank.Data.Json
 		/// <param name="deepCopy"></param>
 		/// <returns>The same object instance</returns>
 		/// <exception cref="T:System.InvalidOperationException">The object is read-only.</exception>
+		/// <exception cref="ArgumentException">The patch holds a patch that is not valid for an array of this object. The object is not modified.</exception>
 		public JsonObject ApplyPatch(JsonObject patch, bool deepCopy = false)
 		{
 			if (m_readOnly) throw FailCannotMutateImmutableValue(this);
 
+			// the whole patch is checked before the first change, so an invalid patch leaves the object intact
+			ValidatePatch(this, patch);
+			ApplyPatchUnchecked(patch, deepCopy);
+			return this;
+		}
+
+		/// <summary>Checks that the array patches inside a patch can be applied to the arrays of an object</summary>
+		/// <exception cref="ArgumentException">A patch is not valid for its array.</exception>
+		internal static void ValidatePatch(JsonObject target, JsonObject patch)
+		{
+			int holes = 0;
+			ValidatePatch(target, patch, ref holes);
+		}
+
+		/// <summary>Checks that the array patches inside a patch can be applied to the arrays of an object</summary>
+		/// <param name="target">Object that the patch applies to</param>
+		/// <param name="patch">Patch of the object</param>
+		/// <param name="holes">Number of items that the patches checked so far add to arrays without an entry for them</param>
+		/// <exception cref="ArgumentException">A patch is not valid for its array.</exception>
+		internal static void ValidatePatch(JsonObject target, JsonObject patch, ref int holes)
+		{
+			var items = target.m_items;
+			foreach (var kv in patch)
+			{
+				if (kv.Value is not JsonObject b || !items.TryGetValue(kv.Key, out var mine)) continue;
+
+				switch (mine)
+				{
+					case JsonObject a:
+					{
+						ValidatePatch(a, b, ref holes);
+						break;
+					}
+					case JsonArray a when (b.ContainsKey("__patch")):
+					{
+						JsonArray.ValidatePatch(a, b, ref holes);
+						break;
+					}
+				}
+			}
+		}
+
+		/// <summary>Applies a patch that <see cref="ValidatePatch"/> has checked</summary>
+		internal void ApplyPatchUnchecked(JsonObject patch, bool deepCopy)
+		{
 			// recursively merge all properties:
 			// - Copy the items from 'other', optionally merging them if they already exist in 'parent'
 			// - If the new value is null or missing:
@@ -3752,7 +3798,7 @@ namespace SnowBank.Data.Json
 							a = a.ToMutable();
 							items[kv.Key] = a;
 						}
-						a.ApplyPatch(b, deepCopy);
+						a.ApplyPatchUnchecked(b, deepCopy);
 						break;
 					}
 					case (JsonArray a, JsonObject b) when (b.ContainsKey("__patch")):
@@ -3762,7 +3808,7 @@ namespace SnowBank.Data.Json
 							a = a.ToMutable();
 							items[kv.Key] = a;
 						}
-						a.ApplyPatch(b, deepCopy);
+						a.ApplyPatchUnchecked(b, deepCopy);
 						break;
 					}
 					case (_, JsonNull):
@@ -3777,8 +3823,6 @@ namespace SnowBank.Data.Json
 					}
 				}
 			}
-
-			return this;
 		}
 
 		#endregion
