@@ -323,7 +323,7 @@ namespace SnowBank.Data.Json.Binary
 				case JsonBoolean b: return b.Value ? TypeTokens.True : TypeTokens.False;
 				case JsonNumber num:
 				{
-					if (!num.IsDecimal)
+					if (num.IsExactInteger())
 					{
 						//TODO: PERF: need a "num.Fits_In_An_Int32()" or "num.Fits.In_An_Int64()" to simplify all this logic!
 						if (num.IsBetween(0, JENTRY_SMALL_POS_INT_MAX))
@@ -413,7 +413,7 @@ namespace SnowBank.Data.Json.Binary
 				}
 				case JsonNumber num:
 				{
-					if (!num.IsDecimal)
+					if (num.IsExactInteger())
 					{
 						if (num.IsBetween(long.MinValue, long.MaxValue))
 						{

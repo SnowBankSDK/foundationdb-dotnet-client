@@ -2572,9 +2572,12 @@ namespace SnowBank.Data.Json
 				}
 				case JsonNumber n:
 				{
-					if (n.IsDecimal)
+					if (n.TryGetExactDecimal(out var dec))
 					{
-						//TODO: handle "decimal" ?
+						writer.WriteNumberValue(dec);
+					}
+					else if (n.IsDecimal)
+					{
 						writer.WriteNumberValue(n.ToDouble());
 					}
 					else if (n.IsUnsigned)

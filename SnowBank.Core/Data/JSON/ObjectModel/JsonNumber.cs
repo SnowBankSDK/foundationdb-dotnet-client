@@ -1885,7 +1885,7 @@ namespace SnowBank.Data.Json
 		{
 			// first try to coerce to an integer
 			long l = (long) value;
-			if (l == value)
+			if (l == value && !HasMoreDigits(literal, l))
 			{ // we can probably use a cached number for this
 				return ParseSigned(l, literal, original);
 			}
@@ -1896,6 +1896,18 @@ namespace SnowBank.Data.Json
 			}
 
 			return new JsonNumber(new Number(value), Kind.Double, original ?? (literal.Length > 0 ? literal.ToString() : null));
+		}
+
+		/// <summary>Tests if a literal has a fraction that is lost when it is rounded to the nearest <see cref="double"/>, like <c>2128151582635006.9</c></summary>
+		private static bool HasMoreDigits(ReadOnlySpan<char> literal, long rounded)
+		{
+			if (literal.Length <= 16) return false; // a double represents all the numbers with 15 digits
+#if NET5_0_OR_GREATER
+			return decimal.TryParse(literal, NumberStyles.Float, CultureInfo.InvariantCulture, out var exact) && exact != rounded;
+#else
+			// span-based TryParse is not on netstandard2.0
+			return decimal.TryParse(literal.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var exact) && exact != rounded;
+#endif
 		}
 
 		[Pure]
@@ -1974,9 +1986,88 @@ namespace SnowBank.Data.Json
 		#endregion
 
 		/// <summary>Returns <see langword="true"/> for decimal number (ex: "1.23", "123E-2"), or <see langword="false"/> for integers ("123", "1.23E10", ...)</summary>
-		/// <remarks>It is possible, in some cases, that "2.0" would be considered a decimal number!</remarks>
+		/// <remarks>
+		/// <para>A number built from a <see cref="double"/> or a <see cref="decimal"/> is a decimal number, even with a whole value ("2.0").</para>
+		/// <para>An integer literal that is too large for 64 bits is a decimal number too.</para>
+		/// </remarks>
 		[Pure]
-		public bool IsDecimal => m_kind >= Kind.Double;
+		public bool IsDecimal => m_kind >= Kind.Decimal;
+
+		/// <summary>Tests if the value is a whole number in the range of the 64-bit integers, signed or unsigned, and is not stored as a double</summary>
+		/// <remarks>A binary format stores such a number as an integer, which keeps every digit of a whole <see cref="decimal"/>.</remarks>
+		internal bool IsExactInteger()
+		{
+			if (m_kind <= Kind.Unsigned) return true;
+			if (m_kind != Kind.Decimal) return false;
+			decimal value = m_value.Decimal;
+			return value >= long.MinValue && value <= ulong.MaxValue && decimal.Truncate(value) == value;
+		}
+
+		/// <summary>Tests if the key of this number is an integer</summary>
+		/// <param name="unsigned"><see langword="true"/> if the value is above <see cref="long.MaxValue"/> and only fits a <see cref="ulong"/></param>
+		/// <remarks>
+		/// <para>The key of a <see cref="decimal"/> is the key of the number that its text reads back as.</para>
+		/// <para>The text of a whole decimal without a scale ("19") reads back as an integer, when the value is in the range of the 64-bit integers.</para>
+		/// <para>The text of a whole decimal with a scale ("19.00") goes through a double: it reads back as an integer when the double holds the value, and as a double otherwise ("9007199254740993.0").</para>
+		/// <para>A <see cref="decimal"/> with a fraction, or outside that range, has the key of a double.</para>
+		/// </remarks>
+		internal bool HasIntegerKey(out bool unsigned)
+		{
+			switch (m_kind)
+			{
+				case Kind.Signed:
+				{
+					unsigned = false;
+					return true;
+				}
+				case Kind.Unsigned:
+				{
+					unsigned = true;
+					return true;
+				}
+				case Kind.Decimal:
+				{
+					decimal value = m_value.Decimal;
+					if (value >= long.MinValue && value <= ulong.MaxValue && decimal.Truncate(value) == value)
+					{
+#if NET7_0_OR_GREATER
+						if (value.Scale == 0)
+#else
+						// decimal.Scale is not available, reading the scale from the bits instead (which allocates)
+						if (((decimal.GetBits(value)[3] >> 16) & 0xFF) == 0)
+#endif
+						{ // digits only
+							unsigned = value > long.MaxValue;
+							return true;
+						}
+
+						// same steps as the parser for a literal with a decimal point
+						double rounded = DecimalToDouble();
+						long whole = (long) rounded;
+						if (whole == rounded && whole == value)
+						{
+							unsigned = false;
+							return true;
+						}
+					}
+					break;
+				}
+			}
+			unsigned = false;
+			return false;
+		}
+
+		/// <summary>Tests if the number is stored as a <see cref="decimal"/>, and returns its exact value</summary>
+		internal bool TryGetExactDecimal(out decimal value)
+		{
+			if (m_kind == Kind.Decimal)
+			{
+				value = m_value.Decimal;
+				return true;
+			}
+			value = 0;
+			return false;
+		}
 
 		/// <summary>The number is float-shaped: its literal carries a fractional or exponent marker ('<c>.</c>', '<c>e</c>' or '<c>E</c>'), or its kind is <see cref="Kind.Double"/> or <see cref="Kind.Decimal"/> with a value within the 64-bit signed range (where CLR-built floats format as bare digits).</summary>
 		/// <remarks>
@@ -2631,7 +2722,15 @@ namespace SnowBank.Data.Json
 		public override float ToSingle(float _ = 0) => m_value.ToSingle(m_kind);
 
 		/// <inheritdoc />
-		public override double ToDouble(double _ = 0) => m_value.ToDouble(m_kind);
+		public override double ToDouble(double _ = 0) => m_kind == Kind.Decimal ? DecimalToDouble() : m_value.ToDouble(m_kind);
+
+		/// <summary>Returns the double that the literal of this decimal parses to</summary>
+		/// <remarks>On some runtimes, the direct conversion of a decimal with more than 53 bits of digits is one unit in the last place away from that double. Two doubles for one JSON number would give two index keys.</remarks>
+		[Pure, MethodImpl(MethodImplOptions.NoInlining)]
+		private double DecimalToDouble()
+		{
+			return double.TryParse(this.Literal, NumberStyles.Float, NumberFormatInfo.InvariantInfo, out var value) ? value : m_value.ToDouble(m_kind);
+		}
 
 #if NET5_0_OR_GREATER
 		// System.Half does not exist on netstandard2.0

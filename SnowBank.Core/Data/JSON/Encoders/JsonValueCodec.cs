@@ -87,15 +87,16 @@ namespace SnowBank.Data.Json.Binary
 				{
 					// 123 => (int) 123
 					// 12.3 => (double) 12.3
-					if (!num.IsDecimal)
+					// a whole decimal has the key of the integer that its text reads back as: 19.00m => (int) 19
+					if (num.HasIntegerKey(out bool unsigned))
 					{
 						if (prefix != null)
 						{
-							return num.IsUnsigned ? prefix.Append(num.ToUInt64()) : prefix.Append(num.ToInt64());
+							return unsigned ? prefix.Append(num.ToUInt64()) : prefix.Append(num.ToInt64());
 						}
 						else
 						{
-							return num.IsUnsigned ? STuple.Create(num.ToUInt64()) : STuple.Create(num.ToInt64());
+							return unsigned ? STuple.Create(num.ToUInt64()) : STuple.Create(num.ToInt64());
 						}
 					}
 					else
