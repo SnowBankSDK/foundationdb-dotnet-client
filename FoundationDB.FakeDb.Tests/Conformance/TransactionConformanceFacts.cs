@@ -5677,6 +5677,124 @@ namespace FoundationDB.Client.Tests
 			_ = await tr.GetAsync(subspace.Key("hello"));
 		}
 
+		/// <summary>Every method that reads from the database</summary>
+		private static (string Name, Func<IFdbReadOnlyTransaction, Slice, Slice, Task> Read)[] GetReadMethods() =>
+		[
+			("GetAsync", (tr, a, _) => tr.GetAsync(a)),
+			("GetAsync with a decoder", (tr, a, _) => tr.GetAsync(a.Span, static (value, _) => value.Length)),
+			("GetAsync with a decoder and a state", (tr, a, _) => tr.GetAsync(a.Span, 1, static (state, value, _) => state + value.Length)),
+			("GetValuesAsync", (tr, a, z) => tr.GetValuesAsync([ a, z ])),
+			("GetValuesAsync with a decoder", (tr, a, z) => tr.GetValuesAsync([ a, z ], new int[2].AsMemory(), static (value, _) => value.Length)),
+			("GetValuesAsync with a decoder and a state", (tr, a, z) => tr.GetValuesAsync([ a, z ], new int[2].AsMemory(), 1, static (state, value, _) => state + value.Length)),
+			("GetKeyAsync", (tr, a, _) => tr.GetKeyAsync(KeySelector.FirstGreaterOrEqual(a))),
+			("GetKeysAsync", (tr, a, z) => tr.GetKeysAsync([ KeySelector.FirstGreaterOrEqual(a), KeySelector.LastLessThan(z) ])),
+			("GetRange", (tr, a, z) => tr.GetRange(a, z).ToListAsync()),
+			("GetRangeAsync", (tr, a, z) => tr.GetRangeAsync(KeySelector.FirstGreaterOrEqual(a), KeySelector.FirstGreaterOrEqual(z))),
+			("VisitRangeAsync", (tr, a, z) => tr.VisitRangeAsync(KeySelector.FirstGreaterOrEqual(a), KeySelector.FirstGreaterOrEqual(z), 0, static (_, _, _) => { })),
+			("CheckValueAsync", (tr, a, _) => tr.CheckValueAsync(a.Span, Slice.Nil)),
+			("GetReadVersionAsync", (tr, _, _) => tr.GetReadVersionAsync()),
+			("GetRangeSplitPointsAsync", (tr, a, z) => tr.GetRangeSplitPointsAsync(a.Span, z.Span, 1_000_000)),
+			("GetEstimatedRangeSizeBytesAsync", (tr, a, z) => tr.GetEstimatedRangeSizeBytesAsync(a.Span, z.Span)),
+			("GetAddressesForKeyAsync", (tr, a, _) => tr.GetAddressesForKeyAsync(a.Span)),
+		];
+
+		private static async Task<Dictionary<string, FdbError>> CollectReadErrors(IFdbTransaction tr, Slice a, Slice z)
+		{
+			var errors = new Dictionary<string, FdbError>();
+			foreach (var (name, read) in GetReadMethods())
+			{
+				try
+				{
+					await read(tr, a, z);
+					errors[name] = FdbError.Success;
+				}
+				catch (FdbException e)
+				{
+					errors[name] = e.Code;
+				}
+			}
+			foreach (var (name, code) in errors) Log($"- {name}: {code}");
+			return errors;
+		}
+
+		[Test]
+		public async Task Test_Every_Read_Method_Reports_The_Error_Of_The_Transaction()
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var (name, expected, prepare) in new (string, FdbError, Func<IFdbTransaction, Slice, Slice, Task>)[]
+				{
+					("timeout", FdbError.TransactionTimedOut, async (tr, _, _) =>
+					{
+						tr.Options.WithTimeout(TimeSpan.FromMilliseconds(300));
+						await Task.Delay(600, this.Cancellation);
+					}),
+					("inverted clear", FdbError.InvertedRange, (tr, a, z) => { tr.ClearRange(z, a); return Task.CompletedTask; }),
+					("late option", FdbError.ClientInvalidOperation, async (tr, a, _) => { _ = await tr.GetAsync(a); tr.Options.WithReadYourWritesDisable(); }),
+				})
+				{
+					using var tr = db.BeginTransaction(this.Cancellation);
+					var subspace = await db.Root.Resolve(tr);
+					var (a, z) = (subspace.Key("a").ToSlice(), subspace.Key("z").ToSlice());
+					await prepare(tr, a, z);
+					Log($"# {name}");
+					foreach (var (method, code) in await CollectReadErrors(tr, a, z))
+					{
+						Assert.That(code, Is.EqualTo(expected), $"{name}: {method}");
+					}
+				}
+			}
+		}
+
+		[Test]
+		public async Task Test_Every_Read_Method_Adds_To_The_Approximate_Size()
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+			// the keys come from another transaction: the directory layer reads in the transaction that resolves a folder
+			var (a, b, z) = await db.ReadWriteAsync(async tr =>
+			{
+				var subspace = await db.Root.Resolve(tr);
+				foreach (var k in new[] { "b", "c", "d" }) tr.Set(subspace.Key(k), Text("hello"));
+				return (subspace.Key("a").ToSlice(), subspace.Key("b").ToSlice(), subspace.Key("zzz").ToSlice());
+			}, this.Cancellation);
+			int found = b.Count;
+
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (var (name, read) in GetReadMethods())
+				{
+					using var tr = db.BeginTransaction(this.Cancellation);
+
+					// each read adds the size of its conflict range
+					long expected = name switch
+					{
+						"GetValuesAsync" or "GetValuesAsync with a decoder" or "GetValuesAsync with a decoder and a state" => (25 + (2 * a.Count)) + (25 + (2 * z.Count)),
+						"GetKeyAsync" => 25 + a.Count + found,
+						"GetKeysAsync" => (25 + a.Count + found) + (24 + found + z.Count),
+						"GetRange" or "GetRangeAsync" or "VisitRangeAsync" => 24 + a.Count + z.Count,
+						"GetReadVersionAsync" or "GetRangeSplitPointsAsync" or "GetEstimatedRangeSizeBytesAsync" or "GetAddressesForKeyAsync" => 0,
+						_ => 25 + (2 * a.Count),
+					};
+
+					long start = await tr.GetApproximateSizeAsync();
+					await read(tr.Snapshot, a, z);
+					long snapshot = await tr.GetApproximateSizeAsync();
+					await read(tr, a, z);
+					long once = await tr.GetApproximateSizeAsync();
+					await read(tr, a, z);
+					long twice = await tr.GetApproximateSizeAsync();
+					Log($"* {name}: {snapshot - start}, {once - snapshot}, {twice - once}, expected {expected}");
+					Assert.That(snapshot - start, Is.Zero, $"{name}: snapshot read");
+					Assert.That(once - snapshot, Is.EqualTo(expected), $"{name}: first read");
+					Assert.That(twice - once, Is.EqualTo(expected), $"{name}: same read again");
+				}
+			}
+		}
+
 		[Test]
 		public async Task Test_OnError_Resets_The_Options_Of_The_Attempt()
 		{

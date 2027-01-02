@@ -76,6 +76,17 @@ namespace FoundationDB.Storage
 
 			internal ColaRangeSet<Key> ReadConflicts { get; } = new(Key.Comparer.Default);
 
+			/// <summary>What the reads add to the approximate size of the transaction: the size of each read conflict range, like the native client</summary>
+			internal long ReadConflictsSize => Volatile.Read(ref m_readConflictsSize);
+			private long m_readConflictsSize;
+
+			/// <summary>Adds the conflict range of a read</summary>
+			private void AddReadConflict(Key begin, Key end)
+			{
+				this.ReadConflicts.Mark(begin, end);
+				Volatile.Write(ref m_readConflictsSize, m_readConflictsSize + 24 + begin.Count + end.Count);
+			}
+
 			private Arena Arena { get; }
 
 			private long Id { get; }
@@ -156,7 +167,7 @@ namespace FoundationDB.Storage
 							this.Writes.ReplacePoint(key.Begin, key.End, Mutation.Set(value));
 							if (readThrough)
 							{
-								this.ReadConflicts.Mark(key.Begin, key.End);
+								AddReadConflict(key.Begin, key.End);
 							}
 						}
 
@@ -169,7 +180,7 @@ namespace FoundationDB.Storage
 				value = this.Inner.Read(key.Begin);
 				if (!snapshotRead)
 				{
-					this.ReadConflicts.Mark(key.Begin, key.End);
+					AddReadConflict(key.Begin, key.End);
 				}
 
 				return value;
@@ -594,7 +605,7 @@ namespace FoundationDB.Storage
 				}
 				else
 				{
-					this.ReadConflicts.Mark(from, to);
+					AddReadConflict(from, to);
 				}
 			}
 
@@ -662,7 +673,7 @@ namespace FoundationDB.Storage
 				}
 				else
 				{
-					this.ReadConflicts.Mark(fromInclusive, toExclusive);
+					AddReadConflict(fromInclusive, toExclusive);
 				}
 			}
 
@@ -706,7 +717,7 @@ namespace FoundationDB.Storage
 					var segBegin = entry.Begin > cursor ? entry.Begin : cursor;
 					if (segBegin > cursor)
 					{
-						this.ReadConflicts.Mark(cursor, segBegin);
+						AddReadConflict(cursor, segBegin);
 					}
 					var segEnd = entry.End < toExclusive ? entry.End : toExclusive;
 					if (segEnd > cursor)
@@ -716,7 +727,7 @@ namespace FoundationDB.Storage
 				}
 				if (cursor < toExclusive)
 				{
-					this.ReadConflicts.Mark(cursor, toExclusive);
+					AddReadConflict(cursor, toExclusive);
 				}
 			}
 
@@ -2663,6 +2674,7 @@ namespace FoundationDB.Storage
 
 			public Task<long> GetReadVersionAsync(CancellationToken ct)
 			{
+				ThrowIfPoisoned();
 				if (ct.IsCancellationRequested) return Task.FromCanceled<long>(ct);
 				if (TryGetSnapshot(out var snap))
 				{
@@ -2746,8 +2758,6 @@ namespace FoundationDB.Storage
 			public Task<Slice> GetAsync(ReadOnlySpan<byte> key, bool snapshot, CancellationToken ct)
 			{
 				ThrowIfPoisoned();
-				// note: the native client does not account reads the RYW layer serves locally; always accounting is a deliberate overestimate
-				AccountApproximateSize(25 + (2 * key.Length));
 				lock (this.Lock)
 				{
 					var k = this.Scratch.InternKeyRange(key);
@@ -2777,6 +2787,7 @@ namespace FoundationDB.Storage
 
 			public Task<TResult> GetAsync<TResult>(ReadOnlySpan<byte> key, bool snapshot, FdbValueDecoder<TResult> decoder, CancellationToken ct)
 			{
+				ThrowIfPoisoned();
 				lock (this.Lock)
 				{
 					var k = this.Scratch.InternKeyRange(key);
@@ -2808,6 +2819,7 @@ namespace FoundationDB.Storage
 
 			public Task<TResult> GetAsync<TState, TResult>(ReadOnlySpan<byte> key, bool snapshot, TState state, FdbValueDecoder<TState, TResult> decoder, CancellationToken ct)
 			{
+				ThrowIfPoisoned();
 				lock (this.Lock)
 				{
 					var k = this.Scratch.InternKeyRange(key);
@@ -2840,10 +2852,6 @@ namespace FoundationDB.Storage
 			public Task<Slice[]> GetValuesAsync(ReadOnlySpan<Slice> keys, bool snapshot, CancellationToken ct)
 			{
 				ThrowIfPoisoned();
-				foreach (var key in keys)
-				{
-					AccountApproximateSize(25 + (2 * key.Count));
-				}
 				if (ct.IsCancellationRequested) return Task.FromCanceled<Slice[]>(ct);
 
 				lock (this.Lock)
@@ -2894,6 +2902,7 @@ namespace FoundationDB.Storage
 
 			public Task<long> GetValuesAsync<TValue>(ReadOnlySpan<Slice> keys, Memory<TValue> values, FdbValueDecoder<TValue> decoder, bool snapshot, CancellationToken ct)
 			{
+				ThrowIfPoisoned();
 				if (ct.IsCancellationRequested) return Task.FromCanceled<long>(ct);
 
 				lock (this.Lock)
@@ -2927,6 +2936,7 @@ namespace FoundationDB.Storage
 
 			public Task<long> GetValuesAsync<TState, TValue>(ReadOnlySpan<Slice> keys, Memory<TValue> values, TState state, FdbValueDecoder<TState, TValue> decoder, bool snapshot, CancellationToken ct)
 			{
+				ThrowIfPoisoned();
 				if (ct.IsCancellationRequested) return Task.FromCanceled<long>(ct);
 
 				lock (this.Lock)
@@ -2961,7 +2971,6 @@ namespace FoundationDB.Storage
 			public Task<Slice> GetKeyAsync(KeySelector selector, bool snapshot, CancellationToken ct)
 			{
 				ThrowIfPoisoned();
-				AccountApproximateSize(25 + (2 * selector.Key.Count)); // unprobed formula: same shape as a point read
 				lock (this.Lock)
 				{
 					var selectorCopy = this.Scratch.InternSelector(selector);
@@ -2992,7 +3001,6 @@ namespace FoundationDB.Storage
 			public Task<Slice> GetKeyAsync(KeySpanSelector selector, bool snapshot, CancellationToken ct)
 			{
 				ThrowIfPoisoned();
-				AccountApproximateSize(25 + (2 * selector.Key.Length)); // unprobed formula: same shape as a point read
 				lock (this.Lock)
 				{
 					var selectorCopy = this.Scratch.InternSelector(selector);
@@ -3087,8 +3095,6 @@ namespace FoundationDB.Storage
 					return Task.FromResult(BuildConflictingKeysChunk(options, iteration));
 				}
 
-				AccountApproximateSize(25 + (2 * (beginInclusive.Key.Length + endExclusive.Key.Length))); // unprobed formula: same shape as a point read over both bounds
-
 				lock (this.Lock)
 				{
 					//TODO: PERF: OPTIMIZE: implement natively instead of first allocated to KV<Slice, Slice> and then converting!
@@ -3150,6 +3156,7 @@ namespace FoundationDB.Storage
 				CancellationToken ct
 			)
 			{
+				ThrowIfPoisoned();
 				if (ct.IsCancellationRequested) return Task.FromCanceled<FdbRangeChunk<TResult>>(ct);
 
 				// the conflicting-keys special keyspace is transaction-local (populated by a failed commit when the
@@ -3241,6 +3248,7 @@ namespace FoundationDB.Storage
 				CancellationToken ct
 			)
 			{
+				ThrowIfPoisoned();
 				if (ct.IsCancellationRequested) return Task.FromCanceled<FdbRangeResult>(ct);
 
 				// same transaction-local special keyspace as in GetRangeAsync: the range-query pipeline reads through this method
@@ -3352,6 +3360,7 @@ namespace FoundationDB.Storage
 
 			public ValueTask<(FdbValueCheckResult Result, Slice Actual)> CheckValueAsync(ReadOnlySpan<byte> key, Slice expected, bool snapshot, CancellationToken ct)
 			{
+				ThrowIfPoisoned();
 				lock (this.Lock)
 				{
 					return new(Deferred(this, GetSnapshot(ct), this.Scratch.InternKeyRange(key), expected, snapshot, ct));
@@ -3374,6 +3383,7 @@ namespace FoundationDB.Storage
 
 			public Task<string[]> GetAddressesForKeyAsync(ReadOnlySpan<byte> key, CancellationToken ct)
 			{
+				ThrowIfPoisoned();
 				// in memory => fake a single storage process. Starting at API level 630 (IncludePortInAddress
 				// becomes the default) the real client returns "IP:PORT" (or "IP:PORT:tls"). Before that, just "IP".
 				var address = this.Store.ApiVersion >= 630 ? "127.0.0.1:4500" : "127.0.0.1";
@@ -3382,6 +3392,7 @@ namespace FoundationDB.Storage
 
 			public Task<Slice[]> GetRangeSplitPointsAsync(ReadOnlySpan<byte> beginKey, ReadOnlySpan<byte> endKey, long chunkSize, int? limit, CancellationToken ct)
 			{
+				ThrowIfPoisoned();
 				// the limit needs API version 800, above the API versions that FakeDb emulates
 				if (limit is not null) throw new NotSupportedException($"FakeDb emulates API versions up to {MAX_API_VERSION}, and limiting the number of range split points requires API version 800.");
 				// deterministic walk over the committed snapshot, emitting a split every ~chunkSize of exact key+value
@@ -3416,6 +3427,7 @@ namespace FoundationDB.Storage
 
 			public Task<long> GetEstimatedRangeSizeBytesAsync(ReadOnlySpan<byte> beginKey, ReadOnlySpan<byte> endKey, CancellationToken ct)
 			{
+				ThrowIfPoisoned();
 				// exact, deterministic sum of key+value bytes over the committed snapshot: the real API is a noisy
 				// sampling estimator (can lag fresh writes, or return coarse/zero values on small ranges), so tests
 				// must not assert tight bounds on this value
@@ -3587,10 +3599,12 @@ namespace FoundationDB.Storage
 
 			private void AccountApproximateSize(long bytes) => Interlocked.Add(ref m_approximateSize, bytes);
 
+			private long GetApproximateSize() => Volatile.Read(ref m_approximateSize) + (this.Current?.ReadConflictsSize ?? 0);
+
 			public Task<long> GetApproximateSizeAsync(CancellationToken ct)
 			{
 				return !ct.IsCancellationRequested
-					? Task.FromResult(Volatile.Read(ref m_approximateSize))
+					? Task.FromResult(GetApproximateSize())
 					: Task.FromCanceled<long>(ct);
 			}
 
@@ -3702,7 +3716,7 @@ namespace FoundationDB.Storage
 							}
 							if (current.HasReadVersion) EnsureCurrent(current);
 							if (this.OptionReadOnly) throw CreateError(FdbError.TransactionReadOnly);
-							if (Volatile.Read(ref m_approximateSize) > this.OptionSizeLimit && ComputeTransactionSize(current) > this.OptionSizeLimit)
+							if (GetApproximateSize() > this.OptionSizeLimit && ComputeTransactionSize(current) > this.OptionSizeLimit)
 							{
 								throw CreateError(FdbError.TransactionTooLarge);
 							}
