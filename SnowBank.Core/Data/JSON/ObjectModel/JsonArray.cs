@@ -1048,6 +1048,17 @@ namespace SnowBank.Data.Json
 
 		#region AddRange [JsonValue] ...
 
+		/// <summary>Tests if the settings give another form than the default one to the values of this type</summary>
+		/// <remarks>With such settings, the items go through the writer of the settings. The JIT removes this test for the other types.</remarks>
+		[Pure, MethodImpl(MethodImplOptions.AggressiveInlining)]
+		private static bool HasFormOfSettings<TValue>(CrystalJsonSettings? settings)
+		{
+			if (settings is null) return false;
+			if (typeof(TValue) == typeof(TimeSpan) || typeof(TValue) == typeof(TimeSpan?)) return settings.Iso8601Durations;
+			if (typeof(TValue) == typeof(Guid) || typeof(TValue) == typeof(Guid?) || typeof(TValue) == typeof(DateTimeOffset) || typeof(TValue) == typeof(DateTimeOffset?)) return settings.DataContractValues;
+			return false;
+		}
+
 		/// <summary>Appends all the elements of a read-only span to the end of this <see cref="JsonArray"/></summary>
 		[CollectionAccess(CollectionAccessType.UpdatedContent)]
 		public JsonArray AddRange(ReadOnlySpan<JsonValue?> values)
@@ -1345,7 +1356,7 @@ namespace SnowBank.Data.Json
 			#region <JIT_HACK>
 			// pattern recognized and optimized by the JIT, only in Release build
 #if !DEBUG
-			if (typeof(TValue) == typeof(bool)
+			if (!HasFormOfSettings<TValue>(settings) && (typeof(TValue) == typeof(bool)
 			 || typeof(TValue) == typeof(char)
 			 || typeof(TValue) == typeof(byte)
 			 || typeof(TValue) == typeof(sbyte)
@@ -1383,7 +1394,7 @@ namespace SnowBank.Data.Json
 			 || typeof(TValue) == typeof(DateTimeOffset?)
 			 || typeof(TValue) == typeof(TimeSpan?)
 			 || typeof(TValue) == typeof(Instant?)
-			 || typeof(TValue) == typeof(Duration?)
+			 || typeof(TValue) == typeof(Duration?))
 			)
 			{
 				// use the JIT optimized version of FromValue<T>
@@ -1480,7 +1491,7 @@ namespace SnowBank.Data.Json
 			#region <JIT_HACK>
 			// pattern recognized and optimized by the JIT, only in Release build
 #if !DEBUG
-			if (typeof(TValue) == typeof(bool)
+			if (!HasFormOfSettings<TValue>(settings) && (typeof(TValue) == typeof(bool)
 			 || typeof(TValue) == typeof(char)
 			 || typeof(TValue) == typeof(byte)
 			 || typeof(TValue) == typeof(sbyte)
@@ -1518,7 +1529,7 @@ namespace SnowBank.Data.Json
 			 || typeof(TValue) == typeof(DateTimeOffset?)
 			 || typeof(TValue) == typeof(TimeSpan?)
 			 || typeof(TValue) == typeof(Instant?)
-			 || typeof(TValue) == typeof(Duration?)
+			 || typeof(TValue) == typeof(Duration?))
 			)
 			{
 				// we should have a JIT optimized version of As<T> for these as well!
@@ -1563,7 +1574,7 @@ namespace SnowBank.Data.Json
 			#region <JIT_HACK>
 			// pattern recognized and optimized by the JIT, only in Release build
 #if !DEBUG
-			if (typeof(TValue) == typeof(bool)
+			if (!HasFormOfSettings<TValue>(settings) && (typeof(TValue) == typeof(bool)
 			 || typeof(TValue) == typeof(char)
 			 || typeof(TValue) == typeof(byte)
 			 || typeof(TValue) == typeof(sbyte)
@@ -1601,7 +1612,7 @@ namespace SnowBank.Data.Json
 			 || typeof(TValue) == typeof(DateTimeOffset?)
 			 || typeof(TValue) == typeof(TimeSpan?)
 			 || typeof(TValue) == typeof(Instant?)
-			 || typeof(TValue) == typeof(Duration?)
+			 || typeof(TValue) == typeof(Duration?))
 			)
 			{
 				// use the JIT optimized version of FromValue<T>
@@ -1668,7 +1679,7 @@ namespace SnowBank.Data.Json
 			#region <JIT_HACK>
 			// pattern recognized and optimized by the JIT, only in Release build
 #if !DEBUG
-			if (typeof(TValue) == typeof(bool)
+			if (!HasFormOfSettings<TValue>(settings) && (typeof(TValue) == typeof(bool)
 			 || typeof(TValue) == typeof(char)
 			 || typeof(TValue) == typeof(byte)
 			 || typeof(TValue) == typeof(sbyte)
@@ -1706,7 +1717,7 @@ namespace SnowBank.Data.Json
 			 || typeof(TValue) == typeof(DateTimeOffset?)
 			 || typeof(TValue) == typeof(TimeSpan?)
 			 || typeof(TValue) == typeof(Instant?)
-			 || typeof(TValue) == typeof(Duration?)
+			 || typeof(TValue) == typeof(Duration?))
 			   )
 			{
 				// we shoud have a JIT optimized version of FromValue<T> for these as well
@@ -1880,7 +1891,7 @@ namespace SnowBank.Data.Json
 			#region <JIT_HACK>
 			// pattern recognized and optimized by the JIT, only in Release build
 #if !DEBUG
-			if (typeof(TValue) == typeof(bool)
+			if (!HasFormOfSettings<TValue>(settings) && (typeof(TValue) == typeof(bool)
 			 || typeof(TValue) == typeof(char)
 			 || typeof(TValue) == typeof(byte)
 			 || typeof(TValue) == typeof(sbyte)
@@ -1918,7 +1929,7 @@ namespace SnowBank.Data.Json
 			 || typeof(TValue) == typeof(DateTimeOffset?)
 			 || typeof(TValue) == typeof(TimeSpan?)
 			 || typeof(TValue) == typeof(Instant?)
-			 || typeof(TValue) == typeof(Duration?)
+			 || typeof(TValue) == typeof(Duration?))
 			)
 			{
 				// use the JIT optimized version of FromValue<T> for these as well
@@ -1994,7 +2005,7 @@ namespace SnowBank.Data.Json
 			#region <JIT_HACK>
 			// pattern recognized and optimized by the JIT, only in Release build
 #if !DEBUG
-			if (typeof(TValue) == typeof(bool)
+			if (!HasFormOfSettings<TValue>(settings) && (typeof(TValue) == typeof(bool)
 			 || typeof(TValue) == typeof(char)
 			 || typeof(TValue) == typeof(byte)
 			 || typeof(TValue) == typeof(sbyte)
@@ -2032,7 +2043,7 @@ namespace SnowBank.Data.Json
 			 || typeof(TValue) == typeof(DateTimeOffset?)
 			 || typeof(TValue) == typeof(TimeSpan?)
 			 || typeof(TValue) == typeof(Instant?)
-			 || typeof(TValue) == typeof(Duration?)
+			 || typeof(TValue) == typeof(Duration?))
 			)
 			{
 				// we should have a JIT optimized version of As<T> for these as well!
@@ -2075,7 +2086,7 @@ namespace SnowBank.Data.Json
 			#region <JIT_HACK>
 			// pattern recognized and optimized by the JIT, only in Release build
 #if !DEBUG
-			if (typeof(TValue) == typeof(bool)
+			if (!HasFormOfSettings<TValue>(settings) && (typeof(TValue) == typeof(bool)
 			 || typeof(TValue) == typeof(char)
 			 || typeof(TValue) == typeof(byte)
 			 || typeof(TValue) == typeof(sbyte)
@@ -2113,7 +2124,7 @@ namespace SnowBank.Data.Json
 			 || typeof(TValue) == typeof(DateTimeOffset?)
 			 || typeof(TValue) == typeof(TimeSpan?)
 			 || typeof(TValue) == typeof(Instant?)
-			 || typeof(TValue) == typeof(Duration?)
+			 || typeof(TValue) == typeof(Duration?))
 			)
 			{
 				// use the JIT optimized version of FromValue<T>
@@ -2181,7 +2192,7 @@ namespace SnowBank.Data.Json
 			#region <JIT_HACK>
 			// pattern recognized and optimized by the JIT, only in Release build
 #if !DEBUG
-			if (typeof(TValue) == typeof(bool)
+			if (!HasFormOfSettings<TValue>(settings) && (typeof(TValue) == typeof(bool)
 			 || typeof(TValue) == typeof(char)
 			 || typeof(TValue) == typeof(byte)
 			 || typeof(TValue) == typeof(sbyte)
@@ -2219,7 +2230,7 @@ namespace SnowBank.Data.Json
 			 || typeof(TValue) == typeof(DateTimeOffset?)
 			 || typeof(TValue) == typeof(TimeSpan?)
 			 || typeof(TValue) == typeof(Instant?)
-			 || typeof(TValue) == typeof(Duration?)
+			 || typeof(TValue) == typeof(Duration?))
 			)
 			{
 				// we shoud have a JIT optimized version of FromValue<T> for these as well
