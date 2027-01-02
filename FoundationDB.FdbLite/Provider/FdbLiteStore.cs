@@ -49,10 +49,12 @@ namespace FoundationDB.FdbLite
 		/// <summary>Merges some of the pages that are mostly empty, between two commits of the application.</summary>
 		/// <param name="maxInputPages">Maximum number of pages to merge in this call. The commits wait until the call ends.</param>
 		/// <returns>What the call did. There is nothing left to merge when <c>PagesFreed</c> is 0.</returns>
+		/// <remarks>Open transactions are not affected. A new transaction can still read the current version, but no longer the version before it.</remarks>
 		public FdbLiteTreeWriter.VacuumOutcome Vacuum(int maxInputPages = 16)
 		{
 			using (this.GlobalLock.GetWriteLock())
 			{
+				EnsureIsOpen();
 				return this.Engine.VacuumStep(maxInputPages);
 			}
 		}
@@ -63,6 +65,7 @@ namespace FoundationDB.FdbLite
 		{
 			using (this.GlobalLock.GetWriteLock())
 			{
+				EnsureIsOpen();
 				return this.Engine.ReclaimTail();
 			}
 		}

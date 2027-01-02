@@ -67,7 +67,8 @@ namespace FoundationDB.FdbLite
 			// This matters because ReadBlocks is per-ROW on a scan, where two integer divisions were a measurable
 			// share of the per-row cost.
 			this.RegionSizeInBlocksLog2 = BitOperations.TrailingZeroCount(this.RegionSizeInBlocks);
-			this.BlockCount = (uint) (RandomAccess.GetLength(handle) >> geometry.BlockSizeLog2);
+			this.LengthAtOpen = RandomAccess.GetLength(handle);
+			this.BlockCount = (uint) (this.LengthAtOpen >> geometry.BlockSizeLog2);
 		}
 
 		/// <summary>Opens (or creates a zero-length file for) a store file. Only one pager can open a file at a time: the next one throws <see cref="IOException"/>.</summary>
@@ -102,7 +103,15 @@ namespace FoundationDB.FdbLite
 			var pager = new FdbLiteMemoryMappedPager(handle, geometry, regionSizeInBytes);
 			if (initialSizeInBytes > 0)
 			{
-				pager.Grow(checked((uint) (initialSizeInBytes >> geometry.BlockSizeLog2)));
+				try
+				{
+					pager.Grow(checked((uint) (initialSizeInBytes >> geometry.BlockSizeLog2)));
+				}
+				catch
+				{
+					pager.Abandon();
+					throw;
+				}
 			}
 			return pager;
 		}
@@ -156,6 +165,11 @@ namespace FoundationDB.FdbLite
 		private int RegionSizeInBytes { get; }
 
 		private bool Disposed { get; set; }
+
+		private long LengthAtOpen { get; }
+
+		/// <summary>True once a block was written</summary>
+		private bool Written { get; set; }
 
 		/// <inheritdoc />
 		public FdbLiteGeometry Geometry { get; }
@@ -270,6 +284,7 @@ namespace FoundationDB.FdbLite
 			Contract.Requires(count > 0 && firstBlock + (uint) count <= this.BlockCount, "block run out of bounds");
 			Contract.Requires((firstBlock + (uint) count - 1) >> this.RegionSizeInBlocksLog2 == firstBlock >> this.RegionSizeInBlocksLog2, "block run straddles a region boundary");
 
+			this.Written = true;
 			RandomAccess.Write(this.Handle, data, (long) firstBlock << this.Geometry.BlockSizeLog2);
 		}
 
@@ -359,14 +374,19 @@ namespace FoundationDB.FdbLite
 			// Windows refuses end-of-file changes while any user-mapped section exists, so truncation
 			// unmaps every view (invalidating all outstanding spans) and remaps lazily afterwards: the
 			// engine only truncates in pin-free quiet moments, where no span can be live
+			UnmapRegions();
+			uint regionsKept = (newBlockCount + this.RegionSizeInBlocks - 1) / this.RegionSizeInBlocks;
+			RandomAccess.SetLength(this.Handle, (long) regionsKept * this.RegionSizeInBytes);
+			this.BlockCount = regionsKept * this.RegionSizeInBlocks;
+		}
+
+		private void UnmapRegions()
+		{
 			foreach (var region in this.Regions)
 			{
 				region?.Dispose();
 			}
 			this.Regions = [ ];
-			uint regionsKept = (newBlockCount + this.RegionSizeInBlocks - 1) / this.RegionSizeInBlocks;
-			RandomAccess.SetLength(this.Handle, (long) regionsKept * this.RegionSizeInBytes);
-			this.BlockCount = regionsKept * this.RegionSizeInBlocks;
 		}
 
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -412,13 +432,27 @@ namespace FoundationDB.FdbLite
 			if (!this.Disposed)
 			{
 				this.Disposed = true;
-				foreach (var region in this.Regions)
-				{
-					region?.Dispose();
-				}
-				this.Regions = [ ];
+				UnmapRegions();
 				this.Handle.Dispose();
 			}
+		}
+
+		/// <summary>Closes a file that could not be opened as a store. The file gets its previous length back, unless a block was written.</summary>
+		/// <remarks>A file that lost its end must not look complete at the next open.</remarks>
+		internal void Abandon()
+		{
+			if (!this.Disposed && !this.Written)
+			{
+				UnmapRegions();
+				try
+				{
+					RandomAccess.SetLength(this.Handle, this.LengthAtOpen);
+				}
+				catch (IOException)
+				{ // the caller gets the first error
+				}
+			}
+			Dispose();
 		}
 
 	}

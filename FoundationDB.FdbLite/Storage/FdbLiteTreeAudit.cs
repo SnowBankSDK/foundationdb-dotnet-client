@@ -108,11 +108,13 @@ namespace FoundationDB.FdbLite
 				previous = generation;
 			}
 
-			// the list in the file can only name blocks that are also free in memory
+			// the list in the file can only name blocks that are also free in memory, or after the end of the allocated blocks
+			// (the free space at the end of the file leaves the map before the commit that records it, and this commit can fail)
 			var onDisk = durable.FreeListRoot != 0 ? FdbLiteFreeListChain.Load(pager, durable.FreeListRoot, durable.Generation) : FdbLiteSnapshotHeader.ReadLists(slotBlock).FreeSpace;
 			foreach (var (generation, start, count) in onDisk.Enumerate())
 			{
-				if (start < 3 || (ulong) start + count > frontier || context.Owners.AsSpan((int) start, (int) count).ContainsAnyExcept(Owner.Free, Owner.None))
+				uint allocated = start < frontier ? Math.Min(count, frontier - start) : 0;
+				if (start < 3 || (ulong) start + count > Math.Max(frontier, durable.AllocationFrontier) || context.Owners.AsSpan((int) Math.Min(start, frontier), (int) allocated).ContainsAnyExcept(Owner.Free, Owner.None))
 				{
 					context.Add($"the file lists the blocks {start} to {start + count - 1} as free (generation {generation}), and they are in use");
 				}
@@ -186,7 +188,7 @@ namespace FoundationDB.FdbLite
 			/// <summary>Records the owner of a range of blocks. Returns <c>false</c> when the range is outside the file, or has another owner already.</summary>
 			public bool Claim(uint start, uint count, Owner owner, string what)
 			{
-				ulong end = this.Owners is null ? this.Pager.BlockCount : (uint) this.Owners.Length;
+				ulong end = this.Owners is null ? this.Pager.BlockCount : owner is Owner.Free ? (uint) this.Owners.Length : Math.Min(this.Pager.BlockCount, (uint) this.Owners.Length);
 				if (start < 3 || count == 0 || start + (ulong) count > end)
 				{
 					Add($"{what}: blocks {start} to {start + (ulong) count - 1} are outside of the store ({end} blocks)");

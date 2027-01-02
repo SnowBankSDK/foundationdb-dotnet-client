@@ -678,7 +678,7 @@ namespace FoundationDB.FdbLite.Tests
 		}
 
 		[Test]
-		public void Test_A_Truncated_File_Opens_And_Its_Missing_Pages_Are_Reported()
+		public void Test_A_Truncated_File_Does_Not_Open()
 		{
 			var pager = new CrashInjectionPager(FdbLiteGeometry.Uniform(14), regionSize: 1 << 16);
 			using (var engine = FdbLiteEngine.Create(pager))
@@ -690,9 +690,9 @@ namespace FoundationDB.FdbLite.Tests
 			}
 			pager.Truncate(8);
 
-			using var reopened = FdbLiteEngine.Open(pager);
-			Assert.That(pager.BlockCount, Is.GreaterThanOrEqualTo(reopened.Durable.AllocationFrontier));
-			Assert.That(() => ReadAll(reopened), Throws.InstanceOf<InvalidDataException>());
+			uint blocks = pager.BlockCount;
+			Assert.That(() => FdbLiteEngine.Open(pager), Throws.InstanceOf<InvalidDataException>());
+			Assert.That(pager.BlockCount, Is.EqualTo(blocks), "the next open must see the same damage");
 		}
 
 		[Test]

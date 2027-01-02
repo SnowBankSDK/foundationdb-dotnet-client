@@ -1784,7 +1784,10 @@ namespace FoundationDB.Storage
 				{
 					// the buffers of the arena go to the GC and not back to the pool: the callers may still have keys and values that point to them
 					this.LifeTime.Dispose();
-					this.Backend.Dispose();
+					using (this.GlobalLock.GetWriteLock())
+					{
+						this.Backend.Dispose();
+					}
 				}
 			}
 		}
@@ -1930,6 +1933,12 @@ namespace FoundationDB.Storage
 		}
 
 		private bool IsClosing { get; set; }
+
+		/// <summary>Throws if the store is closed, or about to close. The caller holds the global lock.</summary>
+		protected void EnsureIsOpen()
+		{
+			if (this.IsClosing) throw new ObjectDisposedException(this.GetType().Name);
+		}
 
 		private static FdbException ErrorClosed() => new(FdbError.TransactionCancelled, "The store is closed");
 

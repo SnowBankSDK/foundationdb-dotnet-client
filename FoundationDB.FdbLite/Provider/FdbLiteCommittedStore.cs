@@ -197,7 +197,16 @@ namespace FoundationDB.FdbLite
 			{
 				throw new InvalidOperationException("The writable generation cannot be copied.");
 			}
-			return new FdbLiteCommittedStore(this.Engine, this.Engine.BeginWrite(), this.FrozenKeyCount);
+			FdbLiteTreeWriter writer;
+			try
+			{
+				writer = this.Engine.BeginWrite();
+			}
+			catch (Exception e) when (this.Engine.HasFailedSlot)
+			{ // a previous attempt of this transaction may be the commit that could not be erased
+				throw new FdbException(FdbError.CommitUnknownResult, "A previous commit failed on the disk, and it may still be there after a restart.", e);
+			}
+			return new FdbLiteCommittedStore(this.Engine, writer, this.FrozenKeyCount);
 		}
 
 		/// <inheritdoc />

@@ -197,6 +197,18 @@ namespace FoundationDB.FdbLite
 			return false;
 		}
 
+		/// <summary>Tests if all the blocks of a range are free, reusable or not.</summary>
+		public bool Contains(uint start, uint count)
+		{
+			long missing = count;
+			foreach (var (_, rangeStart, rangeCount) in Enumerate())
+			{ // the ranges never overlap
+				long end = Math.Min((long) start + count, (long) rangeStart + rangeCount);
+				missing -= Math.Max(0, end - Math.Max(start, rangeStart));
+			}
+			return missing == 0;
+		}
+
 		/// <summary>Takes the reusable run that ends exactly at <paramref name="frontier"/> out of the map: the free space that sits at the file's tail, which the engine gives back to the filesystem instead of keeping it in circulation.</summary>
 		/// <remarks>Only reusable space qualifies. A pending range at the tail stays where it is: a retained root may still reference it.</remarks>
 		public bool TryTakeTail(uint frontier, out uint start, out uint count)

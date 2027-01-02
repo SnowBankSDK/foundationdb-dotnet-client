@@ -238,14 +238,22 @@ namespace FoundationDB.FdbLite
 		public static FdbLiteEngine Open(IFdbLitePager pager)
 		{
 			Contract.NotNull(pager);
+			return Open(pager, pager.BlockCount);
+		}
+
+		/// <inheritdoc cref="Open(IFdbLitePager)"/>
+		/// <param name="pager">Pager of the store</param>
+		/// <param name="fileBlockCount">Blocks that the file had before the pager made it longer: the next ones only hold zeros.</param>
+		private static FdbLiteEngine Open(IFdbLitePager pager, uint fileBlockCount)
+		{
 			if (pager.BlockCount < 3)
 			{
 				throw new InvalidDataException("Store file too short");
 			}
 			var file = FdbLiteFileHeader.Read(pager.ReadBlocks(0, 1));
-			if ((long) pager.RegionSizeInBlocks << pager.Geometry.BlockSizeLog2 < file.RegionSize)
-			{ // a page or a large value could cross the end of a region, and could not be read
-				throw new InvalidDataException($"The store uses regions of {file.RegionSize} bytes, and cannot be opened with smaller regions.");
+			if ((long) pager.RegionSizeInBlocks << pager.Geometry.BlockSizeLog2 != file.RegionSize)
+			{ // a page or a large value could cross the end of a region, now or at the next open, and could not be read
+				throw new InvalidDataException($"The store uses regions of {file.RegionSize} bytes, and can only be opened with regions of this size.");
 			}
 
 			Span<(uint Slot, FdbLiteSnapshotHeader Header)> candidates = stackalloc (uint, FdbLiteSnapshotHeader)[2];
@@ -275,7 +283,7 @@ namespace FoundationDB.FdbLite
 			int chosen = 0;
 			if (file.InUse)
 			{
-				while (chosen < count && !FdbLiteSnapshotHeader.ReadLists(pager.ReadBlocks(candidates[chosen].Slot, 1)).Manifest.IsOnDisk(pager, in candidates[chosen].Header, ref verifiedBlocks))
+				while (chosen < count && !FdbLiteSnapshotHeader.ReadLists(pager.ReadBlocks(candidates[chosen].Slot, 1)).Manifest.IsOnDisk(pager, ref verifiedBlocks))
 				{
 					chosen++;
 				}
@@ -286,25 +294,35 @@ namespace FoundationDB.FdbLite
 			}
 			var (durableSlot, durable) = candidates[chosen];
 
-			if (pager.BlockCount < durable.AllocationFrontier)
-			{ // a crash came after the tail of the file was given back, and before the commit that records it
-				pager.Grow(durable.AllocationFrontier);
-			}
-
+			var (manifest, freeSpace) = FdbLiteSnapshotHeader.ReadLists(pager.ReadBlocks(durableSlot, 1));
 			var chain = new List<uint>();
 			bool rebuilt = false;
-			FdbLiteFreeSpaceMap freeSpace;
-			try
+			if (durable.FreeListRoot != 0)
 			{
-				freeSpace = durable.FreeListRoot != 0
-					? FdbLiteFreeListChain.Load(pager, durable.FreeListRoot, durable.Generation, chain)
-					: FdbLiteSnapshotHeader.ReadLists(pager.ReadBlocks(durableSlot, 1)).FreeSpace;
+				try
+				{
+					freeSpace = FdbLiteFreeListChain.Load(pager, durable.FreeListRoot, durable.Generation, chain);
+					rebuilt = !manifest.IsChainOnDisk(pager, chain);
+				}
+				catch (InvalidDataException)
+				{
+					rebuilt = true;
+				}
+				if (rebuilt)
+				{ // no key depends on the free list, and the tree tells which blocks are free
+					freeSpace = FdbLiteTreeAudit.RebuildFreeSpace(pager, in durable);
+					chain.Clear();
+				}
 			}
-			catch (InvalidDataException)
-			{ // no key depends on the free list, and the tree tells which blocks are free
-				freeSpace = FdbLiteTreeAudit.RebuildFreeSpace(pager, in durable);
-				chain.Clear();
-				rebuilt = true;
+
+			bool shorter = fileBlockCount < durable.AllocationFrontier;
+			if (shorter)
+			{ // a crash can come after the tail of the file was given back, and before the commit that records it: these blocks are free
+				if (!freeSpace.Contains(fileBlockCount, durable.AllocationFrontier - fileBlockCount))
+				{
+					throw new InvalidDataException($"The store uses {durable.AllocationFrontier} blocks, and the file ends after {fileBlockCount} blocks: the end of the file is lost.");
+				}
+				pager.Grow(durable.AllocationFrontier);
 			}
 
 			var engine = new FdbLiteEngine(pager, freeSpace, durable, durableSlot)
@@ -315,7 +333,7 @@ namespace FoundationDB.FdbLite
 				RecoveryRolledBack = chosen > 0,
 				LastCommitLost = !file.InUse && file.LastGeneration > durable.Generation,
 			};
-			if (chosen + 1 < count && candidates[chosen + 1].Header.Generation == durable.Generation - 1)
+			if (!shorter && chosen + 1 < count && candidates[chosen + 1].Header.Generation == durable.Generation - 1)
 			{ // the other slot still holds the generation before this one: it stays readable
 				engine.PreviousDurable = candidates[chosen + 1].Header;
 			}
@@ -351,17 +369,18 @@ namespace FoundationDB.FdbLite
 			FdbLiteEngine engine;
 			try
 			{
-				if (exists && pager.BlockCount >= 3)
+				uint blockCount = pager.BlockCount;
+				if (exists && blockCount >= 3)
 				{ // the pager maps whole regions, and another program may have cut the file inside the last one
-					pager.Grow((pager.BlockCount + pager.RegionSizeInBlocks - 1) / pager.RegionSizeInBlocks * pager.RegionSizeInBlocks);
+					pager.Grow((blockCount + pager.RegionSizeInBlocks - 1) / pager.RegionSizeInBlocks * pager.RegionSizeInBlocks);
 				}
-				engine = exists ? Open(pager) : OpenOrCreate(pager);
+				engine = exists ? Open(pager, blockCount) : OpenOrCreate(pager);
 				// at every open: the process that created the file may have stopped before this step
 				FdbLiteMemoryMappedPager.FlushParentDirectories(path);
 			}
 			catch
 			{ // the lock on the file goes with the pager
-				pager.Dispose();
+				pager.Abandon();
 				throw;
 			}
 			// the file store's shipped default (a caller that needs determinism sets Off explicitly); engines

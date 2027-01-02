@@ -44,10 +44,11 @@ namespace FoundationDB.FdbLite
 		/// <remarks>
 		/// <para>2: page header of 128 bytes. 3: extent blocks of each subtree. 4: free list in the commit slot.</para>
 		/// <para>5: one checksum for the whole commit slot, a hash of everything that a single-flush commit wrote, and a protected file header.</para>
+		/// <para>6: region size in the file header, and a separate hash for the free list.</para>
 		/// </remarks>
-		public const ushort FormatVersion = 5;
+		public const ushort FormatVersion = 6;
 
-		public const ushort MinReaderVersion = 5;
+		public const ushort MinReaderVersion = 6;
 
 		/// <summary>Bytes to read at the head of the file to decode the header: the smallest block</summary>
 		public const int Size = 1 << FdbLiteGeometry.MinBlockSizeLog2;
@@ -143,7 +144,8 @@ namespace FoundationDB.FdbLite
 	/// <summary>List of everything that a single-flush commit wrote, with a hash of its content.</summary>
 	/// <remarks>
 	/// <para>Such a commit sends its data and its slot to the disk together, and a power loss can keep the slot and lose some of the data. The next open compares what is on the disk with this list.</para>
-	/// <para>The ids are not enough: a commit that failed, or a session that died, can leave a page with the same id, the same generation and a valid checksum. The hash covers the checksum of each page, of each extent and of each block of the free list, so only the pages of this commit match.</para>
+	/// <para>The ids are not enough: a commit that failed, or a session that died, can leave a page with the same id, the same generation and a valid checksum. The hash covers the checksum of each page and of each extent, so only the pages of this commit match.</para>
+	/// <para>The blocks of the free list have their own hash. When they are missing or damaged, the commit still counts: the tree tells which blocks are free.</para>
 	/// </remarks>
 	internal sealed class FdbLiteCommitManifest
 	{
@@ -156,18 +158,20 @@ namespace FoundationDB.FdbLite
 
 		private List<ulong> Checksums { get; } = [ ];
 
-		/// <summary>The commit flushed its data before its slot: there is nothing to verify.</summary>
-		public bool IsEmpty => this.Pages.Count == 0 && this.Extents.Count == 0 && this.Checksums.Count == 0;
+		private List<ulong> ChainChecksums { get; } = [ ];
 
-		/// <summary>Hash of the content that was on the disk, as read from the slot</summary>
-		public ulong ExpectedHash { get; set; }
+		/// <summary>Hash of the pages and extents, as read from the slot (0 when they were flushed before the slot)</summary>
+		public ulong ExpectedHash { get; init; }
+
+		/// <summary>Hash of the blocks of the free list, as read from the slot (0 when they were flushed before the slot, or when there are none)</summary>
+		public ulong ExpectedChainHash { get; init; }
 
 		public void Clear()
 		{
 			this.Pages.Clear();
 			this.Extents.Clear();
 			this.Checksums.Clear();
-			this.ExpectedHash = 0;
+			this.ChainChecksums.Clear();
 		}
 
 		public void AddPage(uint pageId, ulong checksum)
@@ -183,16 +187,21 @@ namespace FoundationDB.FdbLite
 		}
 
 		/// <summary>Adds a block of the free list, which the slot doesn't list: the chain starts at <see cref="FdbLiteSnapshotHeader.FreeListRoot"/>.</summary>
-		public void AddChainBlock(ulong checksum) => this.Checksums.Add(checksum);
+		public void AddChainBlock(ulong checksum) => this.ChainChecksums.Add(checksum);
 
-		/// <summary>Hash of the checksums added so far, or 0 when there are none</summary>
-		public ulong ComputeHash() => this.Checksums.Count == 0 ? 0 : XxHash3.HashToUInt64(MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(this.Checksums)));
+		/// <summary>Hash of the checksums of the pages and extents added so far, or 0 when there are none</summary>
+		public ulong ComputeHash() => ComputeHash(this.Checksums);
+
+		/// <summary>Hash of the checksums of the blocks of the free list added so far, or 0 when there are none</summary>
+		public ulong ComputeChainHash() => ComputeHash(this.ChainChecksums);
+
+		private static ulong ComputeHash(List<ulong> checksums) => checksums.Count == 0 ? 0 : XxHash3.HashToUInt64(MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(checksums)));
 
 		/// <summary>Bytes that a list takes in the slot</summary>
 		public static int SizeOf(int pages, int extents) => (pages * 4) + (extents * 8);
 
-		/// <summary>True when everything that the commit wrote is on the disk.</summary>
-		public bool IsOnDisk(IFdbLitePager pager, in FdbLiteSnapshotHeader header, ref long verifiedBlocks)
+		/// <summary>True when all the pages and extents that the commit wrote are on the disk.</summary>
+		public bool IsOnDisk(IFdbLitePager pager, ref long verifiedBlocks)
 		{
 			if (this.ExpectedHash == 0)
 			{ // the data was flushed before the slot
@@ -216,16 +225,23 @@ namespace FoundationDB.FdbLite
 				actual.AddExtent(start, length, FdbLiteTreePage.ComputeExtentChecksum(pager.ReadBlocks(start, count)[..(int) length], start));
 				verifiedBlocks += count;
 			}
-			for (uint block = header.FreeListRoot, visited = 0; block != 0; visited++)
-			{
-				if (block >= pager.BlockCount || visited >= pager.BlockCount) { return false; }
-				var page = pager.ReadBlocks(block, 1);
-				if (!FdbLitePageHeader.Verify(page, block) || FdbLitePageHeader.GetPageType(page) != FdbLitePageType.FreeList) { return false; }
-				actual.AddChainBlock(FdbLitePageHeader.GetChecksum(page));
-				verifiedBlocks++;
-				block = FdbLiteFreeListChain.GetNext(page);
-			}
 			return actual.ComputeHash() == this.ExpectedHash;
+		}
+
+		/// <summary>True when <paramref name="chain"/> is the free list that the commit wrote.</summary>
+		public bool IsChainOnDisk(IFdbLitePager pager, List<uint> chain)
+		{
+			if (this.ExpectedChainHash == 0)
+			{ // the free list was flushed before the slot
+				return true;
+			}
+
+			var actual = new FdbLiteCommitManifest();
+			foreach (var block in chain)
+			{
+				actual.AddChainBlock(FdbLitePageHeader.GetChecksum(pager.ReadBlocks(block, 1)));
+			}
+			return actual.ComputeChainHash() == this.ExpectedChainHash;
 		}
 
 	}
@@ -254,6 +270,7 @@ namespace FoundationDB.FdbLite
 		private const int ExtentCountOffset = 64;
 		private const int RangeCountOffset = 68;
 		private const int ContentHashOffset = 72;
+		private const int ChainHashOffset = 80;
 
 		private const int RangeSize = 16; // start u32, count u32, generation u64 (0 = reusable now)
 
@@ -295,6 +312,7 @@ namespace FoundationDB.FdbLite
 				BinaryPrimitives.WriteUInt32LittleEndian(block[PageCountOffset..], (uint) manifest.Pages.Count);
 				BinaryPrimitives.WriteUInt32LittleEndian(block[ExtentCountOffset..], (uint) manifest.Extents.Count);
 				BinaryPrimitives.WriteUInt64LittleEndian(block[ContentHashOffset..], manifest.ComputeHash());
+				BinaryPrimitives.WriteUInt64LittleEndian(block[ChainHashOffset..], manifest.ComputeChainHash());
 			}
 			if (freeSpace is not null)
 			{
@@ -344,7 +362,11 @@ namespace FoundationDB.FdbLite
 		/// <summary>Decodes the lists of a slot that <see cref="TryRead"/> found valid.</summary>
 		internal static (FdbLiteCommitManifest Manifest, FdbLiteFreeSpaceMap FreeSpace) ReadLists(ReadOnlySpan<byte> block)
 		{
-			var manifest = new FdbLiteCommitManifest { ExpectedHash = BinaryPrimitives.ReadUInt64LittleEndian(block[ContentHashOffset..]) };
+			var manifest = new FdbLiteCommitManifest
+			{
+				ExpectedHash = BinaryPrimitives.ReadUInt64LittleEndian(block[ContentHashOffset..]),
+				ExpectedChainHash = BinaryPrimitives.ReadUInt64LittleEndian(block[ChainHashOffset..]),
+			};
 			int offset = Size;
 			for (uint i = BinaryPrimitives.ReadUInt32LittleEndian(block[PageCountOffset..]); i > 0; i--)
 			{
