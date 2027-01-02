@@ -107,12 +107,11 @@ namespace SnowBank.Data.Tuples.Binary
 			Span<Range> buffer = stackalloc Range[TuplePackers.StackTokenCount];
 			if (!TuplePackers.TryUnpack(ref reader, buffer, out var st, out var error))
 			{
-				if (error != null)
+				if (error != null || !TuplePackers.TryUnpackWithHeapBuffer(packedKey.Span, 0, out st))
 				{
 					tuple = null;
 					return false;
 				}
-				st = TuplePackers.UnpackWithHeapBuffer(packedKey.Span, 0);
 			}
 
 			tuple = st.ToTuple(packedKey);
