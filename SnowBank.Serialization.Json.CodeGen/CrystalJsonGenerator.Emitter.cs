@@ -2770,13 +2770,19 @@ namespace SnowBank.Serialization.Json.CodeGen
 				foreach (var declared in typeDef.Members)
 				{
 					var member = declared;
+					bool fillsCollection = false;
 					if (member.IsReadOnly && !constructorBound.ContainsKey(member.MemberName))
-					{ // get-only property (or readonly field): serialization-only, matching DataContract POCO semantics.
-					  // It cannot be assigned in an object initializer (CS0200/CS0191), and its value is recomputed by the type, so skip it on deserialization.
-						continue;
+					{
+						if (member.FillCollectionType is null)
+						{ // get-only property (or readonly field): serialization-only, matching DataContract POCO semantics.
+						  // It cannot be assigned in an object initializer (CS0200/CS0191), and its value is recomputed by the type, so skip it on deserialization.
+							continue;
+						}
+						// a get-only collection created by the constructor: the decoded items are added to it after the construction, as the runtime serializer does
+						fillsCollection = true;
 					}
 
-					if (HasDefaultWhenNull(member)) defaultsWhenNull.Add(member.MemberName, member);
+					if (!fillsCollection && HasDefaultWhenNull(member)) defaultsWhenNull.Add(member.MemberName, member);
 					member = ForReading(member);
 
 					if (member.CustomConverterType != null)
@@ -3032,7 +3038,8 @@ namespace SnowBank.Serialization.Json.CodeGen
 					arguments.Add(this.UnpackBindings.First(b => b.Member.MemberName == parameter.MemberName).Expr);
 				}
 				string constructorArgs = string.Join(", ", arguments);
-				var assignments = this.UnpackBindings.Where(b => !constructorBound.ContainsKey(b.Member.MemberName)).ToList();
+				var fills = this.UnpackBindings.Where(b => IsCollectionFill(b.Member, constructorBound)).ToList();
+				var assignments = this.UnpackBindings.Where(b => !constructorBound.ContainsKey(b.Member.MemberName) && !IsCollectionFill(b.Member, constructorBound)).ToList();
 				this.UnpackBindings.Clear();
 				string instanceArg = typeDef.Type.IsValueType() ? "ref instance" : "instance";
 
@@ -3047,6 +3054,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 							? $"__set_{member.MemberName}({instanceArg}, {expr});"
 							: $"instance.{member.MemberName} = {expr};");
 					}
+					EmitCollectionFills(sb, typeDef, fills);
 					sb.NewLine();
 					EmitCallbackInvocation(sb, typeDef, typeDef.OnDeserialized, "instance", "obj");
 					sb.AppendLine("return instance;");
@@ -3055,7 +3063,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 				{ // members behind a setter thunk cannot appear in the object initializer: they are written after construction, which
 				  // needs a local; a post-populate callback needs one too (the initializer is kept, so init-only and required members still bind)
 					bool hasThunkedWrites = assignments.Any(static b => b.Member.NeedsSetterThunk);
-					bool needsLocal = hasThunkedWrites || typeDef.OnDeserialized != null;
+					bool needsLocal = hasThunkedWrites || fills.Count > 0 || typeDef.OnDeserialized != null;
 					sb.AppendLine(needsLocal ? $"{typeDef.Type.FullyQualifiedName} instance = new ({constructorArgs})" : $"return new ({constructorArgs})");
 					sb.EnterBlock();
 					foreach (var (member, expr) in assignments)
@@ -3069,12 +3077,43 @@ namespace SnowBank.Serialization.Json.CodeGen
 						{
 							if (member.NeedsSetterThunk) sb.AppendLine($"__set_{member.MemberName}({instanceArg}, {expr});");
 						}
+						EmitCollectionFills(sb, typeDef, fills);
 						EmitCallbackInvocation(sb, typeDef, typeDef.OnDeserialized, "instance", "obj");
 						sb.AppendLine("return instance;");
 					}
 				}
 				sb.LeaveBlock();
 				sb.NewLine();
+			}
+
+			/// <summary>Tells if the binding of a member adds items to the collection that the constructor created, in place of an assignment</summary>
+			private static bool IsCollectionFill(CrystalJsonMemberMetadata member, Dictionary<string, CrystalJsonConstructorParameterMetadata> constructorBound)
+				=> member.IsReadOnly && member.FillCollectionType is not null && !constructorBound.ContainsKey(member.MemberName);
+
+			/// <summary>Writes the statements that add the decoded items to the get-only collections of the new instance</summary>
+			/// <remarks>A missing or null value leaves the collection as the constructor made it. So does a null or read-only collection.</remarks>
+			private void EmitCollectionFills(CSharpCodeBuilder sb, CrystalJsonTypeMetadata typeDef, List<(CrystalJsonMemberMetadata Member, string Expr)> fills)
+			{
+				foreach (var (member, expr) in fills)
+				{
+					string nameRef = GetLocalPropertyNameRef(member);
+					sb.AppendLine($"if (!obj[{nameRef}].IsNullOrMissing() && instance.{member.MemberName} is {member.FillCollectionType} {{ IsReadOnly: false }} __dst_{member.MemberName} && ({expr}) is {{ }} __src_{member.MemberName})");
+					sb.EnterBlock();
+					sb.AppendLine("try");
+					sb.EnterBlock();
+					// the decoded items can be declared nullable where the items of the collection are not: the collection receives them as they are, as with the runtime serializer
+					sb.AppendLine("#pragma warning disable CS8604, CS8620");
+					sb.AppendLine($"foreach (var __item in __src_{member.MemberName}) __dst_{member.MemberName}.Add(__item);");
+					sb.AppendLine("#pragma warning restore CS8604, CS8620");
+					sb.LeaveBlock();
+					sb.AppendLine("catch (global::System.Exception __e)");
+					sb.EnterBlock();
+					// same exception as the runtime serializer, which fails when it assigns the member (ex: a key that the dictionary already holds)
+					const string FRIENDLY = "global::SnowBank.Runtime.TypeHelper.GetFriendlyName";
+					sb.AppendLine($"throw new {KnownTypeSymbols.JsonBindingExceptionFullName}(\"Cannot assign member '\" + {FRIENDLY}(typeof({typeDef.Type.FullyQualifiedName})) + \".\" + {nameRef} + \"' of type '\" + {FRIENDLY}(typeof({member.Type.FullyQualifiedName})) + \"' with value of type '\" + {FRIENDLY}(__src_{member.MemberName}.GetType()) + \"': [\" + {FRIENDLY}(__e.GetType()) + \"] \" + __e.Message, {KnownTypeSymbols.JsonPathFullName}.Create({nameRef}), obj[{nameRef}], typeof({member.Type.FullyQualifiedName}), __e);");
+					sb.LeaveBlock();
+					sb.LeaveBlock();
+				}
 			}
 
 			/// <summary>Member bindings of the Unpack method being generated, in member order: the decode expression of each member, collected before the construction is written so that a constructor parameter can take the expression of the member it covers</summary>

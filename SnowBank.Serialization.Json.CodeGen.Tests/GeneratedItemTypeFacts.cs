@@ -1196,6 +1196,36 @@ namespace SnowBank.Serialization.Json.CodeGen.Tests
 		}
 
 		[Test]
+		public void Test_Collections_Without_A_Setter_Compile_Without_Warnings()
+		{
+			var (ids, problems) = Generate("""
+				public class Item { public int X { get; set; } }
+				public class Root
+				{
+					public List<int> Numbers { get; } = new();
+					public List<string> Names { get; } = new();
+					public List<string?> NamesOrNull { get; } = new();
+					public List<List<int>> Nested { get; } = new();
+					public List<int[]> Arrays { get; } = new();
+					public List<object> Things { get; } = new();
+					public List<System.Uri> Links { get; } = new();
+					public List<Item> Items { get; } = new();
+					public List<Item?> ItemsOrNull { get; } = new();
+					public HashSet<string> Tags { get; } = new();
+					public ICollection<string> Labels { get; } = new List<string>();
+					public Dictionary<string, int> Counts { get; } = new();
+					public Dictionary<string, string> Texts { get; } = new();
+					public Dictionary<string, Item> ByName { get; } = new();
+					public Dictionary<string, Item?> ByNameOrNull { get; } = new();
+					public Dictionary<int, List<string>> Groups { get; } = new();
+					public List<int>? Absent { get; }
+				}
+				""");
+			Assert.That(ids, Is.Empty);
+			Assert.That(problems, Is.Empty);
+		}
+
+		[Test]
 		public void Test_A_Collection_Of_Itself_Compiles()
 		{
 			var (ids, problems) = Generate("""

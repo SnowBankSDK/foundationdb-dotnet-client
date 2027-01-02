@@ -2120,6 +2120,31 @@ namespace SnowBank.Serialization.Json.CodeGen
 
 			/// <summary>Tests whether generated code (living in the same assembly, outside the type) can access a member with this accessibility directly</summary>
 			/// <remarks>Private, protected and private-protected members need an accessor thunk; internal and protected-internal members are reachable directly.</remarks>
+			/// <summary>Display format of a type with its namespace and the nullable annotations of its type arguments</summary>
+			private static readonly SymbolDisplayFormat AnnotatedFullyQualifiedFormat = SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+			/// <summary>Returns the <c>ICollection&lt;T&gt;</c> interface through which a reader adds items to the collection of a property without a setter</summary>
+			/// <returns>Fully qualified name of the interface, or <c>null</c> when the type is not a collection that can receive items (a value type, an array)</returns>
+			private static string? GetFillCollectionType(ITypeSymbol? type)
+			{
+				if (type is not INamedTypeSymbol { IsValueType: false } named)
+				{ // the getter of a value type returns a copy, and an array has a fixed size
+					return null;
+				}
+				if (named.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_ICollection_T)
+				{
+					return named.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(AnnotatedFullyQualifiedFormat);
+				}
+				foreach (var candidate in named.AllInterfaces)
+				{
+					if (candidate.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_ICollection_T)
+					{
+						return candidate.ToDisplayString(AnnotatedFullyQualifiedFormat);
+					}
+				}
+				return null;
+			}
+
 			private static bool IsReachableFromGeneratedCode(Accessibility accessibility)
 				=> accessibility is Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal;
 
@@ -4325,6 +4350,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 #endif
 						IsField = isField,
 						IsReadOnly = isReadOnly,
+						FillCollectionType = isReadOnly && !serializeOnly && !isNonPublic && !hasNonPublicGetter && member is IPropertySymbol { IsStatic: false } ? GetFillCollectionType(typeSymbol) : null,
 						SerializeOnly = serializeOnly,
 						IsInitOnly = isInitOnly,
 						IsRequired = isRequired,

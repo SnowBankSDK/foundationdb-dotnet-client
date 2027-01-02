@@ -307,6 +307,11 @@ namespace SnowBank.Serialization.Json.CodeGen
 		/// <example><c>public string HelloWorld { get; }</c> is read-only</example>
 		public required bool IsReadOnly { get; init; }
 
+		/// <summary>Fully qualified <c>ICollection&lt;T&gt;</c> interface of a read-only property whose collection receives the items on a read, or <c>null</c></summary>
+		/// <remarks>The constructor of the type creates the collection, and a reader adds the items to it, as the runtime serializer does.</remarks>
+		/// <example><c>public List&lt;int&gt; Items { get; } = new();</c> gives <c>global::System.Collections.Generic.ICollection&lt;int&gt;</c></example>
+		public string? FillCollectionType { get; init; }
+
 		/// <summary><c>true</c> if the member is init-only</summary>
 		/// <example><c>public string HelloWorld { get; init; }</c> is init-only</example>
 		public required bool IsInitOnly { get; init; }
@@ -468,6 +473,7 @@ namespace SnowBank.Serialization.Json.CodeGen
 			if (this.IsField) sb.Append(indent).AppendLine("IsField = true");
 			if (this.IsNotNull) sb.Append(indent).AppendLine("IsNotNull = true");
 			if (this.IsReadOnly) sb.Append(indent).AppendLine("IsReadOnly = true");
+			if (this.FillCollectionType is not null) sb.Append(indent).Append("FillCollectionType = ").AppendLine(this.FillCollectionType);
 			if (this.SerializeOnly) sb.Append(indent).AppendLine("SerializeOnly = true");
 			if (this.IsInitOnly) sb.Append(indent).AppendLine("IsInitOnly = true");
 			if (this.IsRequired) sb.Append(indent).AppendLine("IsRequired = true");
