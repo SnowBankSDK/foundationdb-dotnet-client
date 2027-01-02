@@ -1252,6 +1252,8 @@ namespace FoundationDB.Client
 										{
 											error = aggEx.InnerException as FdbException;
 										}
+										// only an error of the database can be retried: after any other error, the same batch would fail again
+										if (error == null) throw;
 									}
 
 									if (error != null)

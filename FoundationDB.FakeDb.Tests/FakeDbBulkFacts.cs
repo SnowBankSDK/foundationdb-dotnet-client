@@ -106,6 +106,114 @@ namespace FoundationDB.Testing.Tests
 		}
 
 		[Test]
+		public async Task Test_Bulk_Read_Stops_When_The_Body_Throws()
+		{
+			var store = new FakeDbStore();
+			using var db = store.OpenDatabase(null, readOnly: false);
+
+			var source = Enumerable.Range(0, 300).ToList();
+
+			// the body fails on its first batch, with an error that does not come from the database
+			int runs = 0;
+			void Fail(Fdb.Bulk.BatchOperationContext ctx)
+			{
+				// stop a loop that would repeat the same batch, so that the test ends
+				if (++runs >= 20) ctx.Stop();
+				throw new FormatException("Simulated bad record");
+			}
+
+			async Task Verify(string label, Func<Task> operation)
+			{
+				runs = 0;
+				Assert.That(async () => await operation(), Throws.InstanceOf<FormatException>(), label);
+				Assert.That(runs, Is.EqualTo(1), $"{label}: the body must run once");
+				await Task.CompletedTask;
+			}
+
+#pragma warning disable CS0618 // Fdb.Bulk.ForEachAsync is marked experimental
+			await Verify("ForEachAsync(async body)", () => Fdb.Bulk.ForEachAsync(
+				db,
+				source,
+				async (_, ctx) => { await Task.Yield(); Fail(ctx); },
+				this.Cancellation));
+
+			await Verify("ForEachAsync(body)", () => Fdb.Bulk.ForEachAsync(
+				db,
+				source,
+				(_, ctx) => Fail(ctx),
+				this.Cancellation));
+
+			bool cleaned = false;
+			await Verify("ForEachAsync(async body with state)", () => Fdb.Bulk.ForEachAsync(
+				db,
+				source,
+				() => 0L,
+				async (_, ctx, sum) => { await Task.Yield(); Fail(ctx); return sum; },
+				(_) => cleaned = true,
+				this.Cancellation));
+			Assert.That(cleaned, Is.True, "the local state must be cleaned up when the body throws");
+
+			cleaned = false;
+			await Verify("ForEachAsync(body with state)", () => Fdb.Bulk.ForEachAsync(
+				db,
+				source,
+				() => 0L,
+				(_, ctx, sum) => { Fail(ctx); return sum; },
+				(_) => cleaned = true,
+				this.Cancellation));
+			Assert.That(cleaned, Is.True, "the local state must be cleaned up when the body throws");
+#pragma warning restore CS0618
+
+			await Verify("AggregateAsync(body)", () => Fdb.Bulk.AggregateAsync(
+				db,
+				source,
+				() => 0L,
+				async (_, ctx, sum) => { await Task.Yield(); Fail(ctx); return sum; },
+				this.Cancellation));
+
+			await Verify("AggregateAsync(body, transform)", () => Fdb.Bulk.AggregateAsync(
+				db,
+				source,
+				() => 0L,
+				async (_, ctx, sum) => { await Task.Yield(); Fail(ctx); return sum; },
+				(sum) => sum.ToString(),
+				this.Cancellation));
+		}
+
+		[Test]
+		public async Task Test_Bulk_Read_Retries_When_The_Body_Throws_A_Retryable_Fdb_Error()
+		{
+			var store = new FakeDbStore();
+			using var db = store.OpenDatabase(null, readOnly: false);
+
+			var source = Enumerable.Range(0, 300).ToList();
+
+			// the first run of the body fails with an error of the database, directly and then inside an AggregateException
+			foreach (bool wrapped in (bool[]) [ false, true ])
+			{
+				int runs = 0;
+				long total = await Fdb.Bulk.AggregateAsync(
+					db,
+					source,
+					() => 0L,
+					async (batch, _, sum) =>
+					{
+						await Task.Yield();
+						if (++runs == 1)
+						{
+							var error = new FdbException(FdbError.TransactionTooOld);
+							throw wrapped ? new AggregateException(error) : error;
+						}
+						return sum + batch.Sum();
+					},
+					this.Cancellation);
+
+				Assert.That(total, Is.EqualTo(source.Sum()), $"wrapped={wrapped}: every item must be counted once");
+				Assert.That(runs, Is.GreaterThan(1), $"wrapped={wrapped}: the failed batch must run again");
+			}
+		}
+
+		[Test]
 		public async Task Test_Bulk_Insert_Commit_Cadence_Fires_For_Every_Slow_Batch()
 		{
 			// The four-second "it's getting late, commit now" trigger must restart after each commit, so it
