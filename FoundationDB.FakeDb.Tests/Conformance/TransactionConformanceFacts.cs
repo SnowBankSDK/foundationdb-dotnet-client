@@ -5750,6 +5750,40 @@ namespace FoundationDB.Client.Tests
 		}
 
 		[Test]
+		public async Task Test_Reads_After_Each_Write_Of_A_Large_Transaction()
+		{
+			using var db = await OpenTestPartitionAsync();
+			await CleanLocation(db);
+			await db.WriteAsync(async tr =>
+			{
+				var subspace = await db.Root.Resolve(tr);
+				for (int i = 0; i < 10_000; i++) tr.Set(subspace.Key("data", i), Text("hello"));
+			}, this.Cancellation);
+
+			foreach (var (name, read) in new (string, Func<IFdbTransaction, IKeySubspace, int, Task>)[]
+			{
+				("get", async (tr, s, i) => Assert.That(await tr.GetAsync(s.Key("new", i)), Is.EqualTo(Text("world")))),
+				("get key", async (tr, s, i) => Assert.That(await tr.GetKeyAsync(KeySelector.LastLessThan(s.Key("new", i + 1).ToSlice())), Is.EqualTo(s.Key("new", i).ToSlice()))),
+				("first", async (tr, s, i) => Assert.That(await tr.GetRange(s.Key("data").ToRange(), FdbRangeOptions.Default.WithLimit(1)).ToListAsync(), Has.Count.EqualTo(1))),
+				("last", async (tr, s, i) => Assert.That((await tr.GetRange(s.Key("data").ToRange(), FdbRangeOptions.Reversed.WithLimit(1)).ToListAsync())[0].Key, Is.EqualTo(s.Key("data", 9_999).ToSlice()))),
+			})
+			{
+				using var tr = db.BeginTransaction(this.Cancellation);
+				var subspace = await db.Root.Resolve(tr);
+				var sw = Stopwatch.StartNew();
+				int count = 0;
+				for (int i = 0; i < 2_000 && sw.Elapsed < TimeSpan.FromSeconds(4); i++, count++)
+				{
+					tr.Set(subspace.Key("new", i), Text("world"));
+					await read(tr, subspace, i);
+				}
+				sw.Stop();
+				Log($"* {name}: {sw.Elapsed.TotalMicroseconds / count:N0} us per write and read, {count} done");
+				Assert.That(count, Is.EqualTo(2_000), $"{name}: the reads are too slow");
+			}
+		}
+
+		[Test]
 		public async Task Test_Every_Read_Method_Adds_To_The_Approximate_Size()
 		{
 			using var db = await OpenTestPartitionAsync();

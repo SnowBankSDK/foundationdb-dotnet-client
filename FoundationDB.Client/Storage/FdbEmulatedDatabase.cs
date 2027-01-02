@@ -682,7 +682,7 @@ namespace FoundationDB.Storage
 			private void MarkMergedRangeReadConflict(Key fromInclusive, Key toExclusive)
 			{
 				var cursor = fromInclusive;
-				foreach (var entry in this.Writes.GetView())
+				foreach (var entry in this.Writes.GetView().From(fromInclusive))
 				{
 					if (entry.Begin >= toExclusive) break;
 					if (entry.End <= cursor) continue;
@@ -794,33 +794,13 @@ namespace FoundationDB.Storage
 			/// <summary>Enumerates the begins of the key-creating local mutations away from <paramref name="pivot"/>, in walk order.</summary>
 			private IEnumerable<Key> EnumerateMutationBeginsFrom(Key pivot, bool includePivot, bool ascending)
 			{
-				var view = this.Writes.GetView();
-				if (view.Length == 0) yield break;
-
-				// lower bound: first index whose Begin is at or above the pivot
-				int lo = 0, hi = view.Length;
-				while (lo < hi)
+				var cursor = this.Writes.GetCursor();
+				cursor.Seek(pivot, orEqual: ascending != includePivot);
+				while (ascending ? cursor.Next() : cursor.Current is not null)
 				{
-					int mid = (lo + hi) >> 1;
-					if (view[mid].Begin.CompareTo(pivot) < 0) { lo = mid + 1; } else { hi = mid; }
-				}
-
-				if (ascending)
-				{
-					int start = lo;
-					if (!includePivot && start < view.Length && view[start].Begin.CompareTo(pivot) == 0) start++;
-					for (int i = start; i < view.Length; i++)
-					{
-						if (IsKeyCreatingMutation(view[i].Value)) yield return view[i].Begin;
-					}
-				}
-				else
-				{
-					int start = (includePivot && lo < view.Length && view[lo].Begin.CompareTo(pivot) == 0) ? lo : lo - 1;
-					for (int i = start; i >= 0; i--)
-					{
-						if (IsKeyCreatingMutation(view[i].Value)) yield return view[i].Begin;
-					}
+					var entry = cursor.Current!;
+					if (IsKeyCreatingMutation(entry.Value)) yield return entry.Begin;
+					if (!ascending && !cursor.Previous()) yield break;
 				}
 			}
 
@@ -948,6 +928,19 @@ namespace FoundationDB.Storage
 					bool hasMore = false;
 					int limit = options.Limit ?? 0;
 					bool reversed = options.IsReversed;
+					if (reversed && limit != 0 && beginKey < endKey)
+					{ // the scan goes forward: start it at the last keys that the read can return, plus one that sets hasMore
+						int found = 0;
+						foreach (var key in EnumerateMergedVisibleKeys(endKey, includePivot: false, ascending: false, accessSystemKeys))
+						{
+							if (key < beginKey) break;
+							if (IsContentPresentInMergedView(key) && ++found > limit)
+							{
+								beginKey = key;
+								break;
+							}
+						}
+					}
 					// position at the first merged key at/after the resolved begin (the 0/+1 form the seek handles exactly)
 					if (beginKey < endKey && iter.Seek(new Selector(beginKey, orEqual: false, offset: 1)))
 					{
@@ -961,7 +954,7 @@ namespace FoundationDB.Storage
 							var cur = iter.Current;
 							if (cur.Key.IsNull || cur.Key >= endKey) goto complete;
 							if (!reversed && limit != 0 && res.Count >= limit)
-							{ // forward: the limit truncates at the high end; a reverse read must scan the whole range first (see below)
+							{ // forward: the limit truncates at the high end; a reverse read drops its extra key below
 								hasMore = true;
 								goto complete;
 							}
@@ -1447,7 +1440,7 @@ namespace FoundationDB.Storage
 		{
 			var view = snapshot.Writes.GetView();
 			var res = new List<KeyValuePair<Slice, List<WatchNode>>>();
-			if (this.BuggifyState is null && view.Length < this.ActiveWatches.Count)
+			if (this.BuggifyState is null && view.Count < this.ActiveWatches.Count)
 			{ // look for each written key, unless one of them is a range or is not known yet
 				bool onlyKeys = true;
 				foreach (var entry in view)
