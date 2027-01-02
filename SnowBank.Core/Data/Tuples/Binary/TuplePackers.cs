@@ -1513,6 +1513,10 @@ namespace SnowBank.Data.Tuples.Binary
 							? TuPackUserType.System
 							: TuPackUserType.SystemKey(slice[1..].ToSlice());
 					}
+					case >= TupleTypes.UserType0 and <= TupleTypes.UserTypeF:
+					{
+						return DeserializeUserType(slice);
+					}
 				}
 			}
 
@@ -1708,6 +1712,11 @@ namespace SnowBank.Data.Tuples.Binary
 							sb.Append(Slice.Dump(slice[1..]));
 							sb.Append('|');
 						}
+						return;
+					}
+					case >= TupleTypes.UserType0 and <= TupleTypes.UserTypeF:
+					{
+						sb.Append(DeserializeUserType(slice)!.ToString());
 						return;
 					}
 				}
