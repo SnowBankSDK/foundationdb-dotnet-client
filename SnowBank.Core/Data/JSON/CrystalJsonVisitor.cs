@@ -1662,6 +1662,13 @@ namespace SnowBank.Data.Json
 #endif
 		}
 
+		/// <summary>Tells if an item of type <typeparamref name="T"/> is written as a single value, with no collection or object inside</summary>
+		/// <remarks>A collection of such items needs no protection against a cycle or a deep graph.</remarks>
+		private static class LeafItem<T>
+		{
+			public static readonly bool Value = typeof(T).IsPrimitive || typeof(T).IsEnum || typeof(T) == typeof(string) || typeof(T) == typeof(decimal) || typeof(T) == typeof(Guid) || typeof(T) == typeof(DateTime) || typeof(T) == typeof(DateTimeOffset) || typeof(T) == typeof(TimeSpan);
+		}
+
 		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
 		private static void VisitArrayInternal<T>(object? value, Type declaredType, Type? runtimeType, CrystalJsonWriter writer)
 		{
@@ -1682,6 +1689,10 @@ namespace SnowBank.Data.Json
 			var elemType = typeof(T);
 			var visitor = GetVisitorForType(elemType, atRuntime: false);
 
+			// an item that is not a leaf can hold this collection again, or a deeper one
+			bool tracked = !LeafItem<T>.Value;
+			if (tracked) writer.MarkVisited(array);
+
 			var state = writer.BeginArray();
 
 			// head
@@ -1698,6 +1709,7 @@ namespace SnowBank.Data.Json
 			}
 
 			writer.EndArray(state);
+			if (tracked) writer.Leave(array);
 		}
 
 		[RequiresUnreferencedCode("This uses reflection over the target type; use a [CrystalJsonConverter] source-generated converter for trimming or AoT.")]
@@ -1721,6 +1733,10 @@ namespace SnowBank.Data.Json
 			var elemType = typeof(T);
 			var visitor = GetVisitorForType(elemType, atRuntime: false);
 
+			// an item that is not a leaf can hold this collection again, or a deeper one
+			bool tracked = !LeafItem<T>.Value;
+			if (tracked) writer.MarkVisited(list);
+
 			var state = writer.BeginArray();
 
 			// head
@@ -1737,6 +1753,7 @@ namespace SnowBank.Data.Json
 			}
 
 			writer.EndArray(state);
+			if (tracked) writer.Leave(list);
 		}
 
 		/// <summary>Visit an array of generic values</summary>
@@ -1747,6 +1764,10 @@ namespace SnowBank.Data.Json
 				writer.WriteEmptyArray();
 				return;
 			}
+
+			// a span has no instance to track: only the depth is counted
+			bool tracked = !LeafItem<T>.Value;
+			if (tracked) writer.EnterDepth(typeof(T[]));
 
 			var state = writer.BeginArray();
 
@@ -1764,6 +1785,7 @@ namespace SnowBank.Data.Json
 			}
 
 			writer.EndArray(state);
+			if (tracked) writer.LeaveDepth();
 		}
 
 		/// <summary>Visit an array of generic values</summary>
@@ -1781,6 +1803,10 @@ namespace SnowBank.Data.Json
 				return;
 			}
 
+			// an item that is not a leaf can hold this collection again, or a deeper one
+			bool tracked = !LeafItem<T>.Value;
+			if (tracked) writer.MarkVisited(array);
+
 			var state = writer.BeginArray();
 
 			// head
@@ -1797,6 +1823,7 @@ namespace SnowBank.Data.Json
 			}
 
 			writer.EndArray(state);
+			if (tracked) writer.Leave(array);
 		}
 
 		/// <summary>Visit an array of generic values</summary>
@@ -1816,6 +1843,10 @@ namespace SnowBank.Data.Json
 				return;
 			}
 
+			// an item that is not a leaf can hold this collection again, or a deeper one
+			bool tracked = !LeafItem<T>.Value;
+			if (tracked) writer.MarkVisited(list);
+
 			var state = writer.BeginArray();
 
 			// head
@@ -1832,6 +1863,7 @@ namespace SnowBank.Data.Json
 			}
 
 			writer.EndArray(state);
+			if (tracked) writer.Leave(list);
 		}
 
 		public static void VisitEnumerable(IEnumerable? enumerable, Type elementType, CrystalJsonWriter writer)

@@ -3559,6 +3559,77 @@ namespace SnowBank.Data.Json.Tests
 			Assert.That(ex.Message, Does.Not.Contain("Recursive object graphs not supported"), "An acyclic chain must be caught by the max-depth guard, not mistaken for a cycle");
 		}
 
+		[Test]
+		public void Test_Serialize_A_List_Or_An_Array_That_Contains_Itself()
+		{
+			var list = new List<object>();
+			list.Add(list);
+			Assert.That(() => CrystalJson.Serialize(list), Throws.InstanceOf<JsonSerializationException>(), "List<object>");
+
+			var array = new object[1];
+			array[0] = array;
+			Assert.That(() => CrystalJson.Serialize(array), Throws.InstanceOf<JsonSerializationException>(), "object[]");
+
+			var outer = new List<List<object>>();
+			var inner = new List<object> { outer };
+			outer.Add(inner);
+			Assert.That(() => CrystalJson.Serialize(outer), Throws.InstanceOf<JsonSerializationException>(), "List<List<object>>");
+
+			var holder = new Dictionary<string, object>();
+			holder["items"] = new object[] { 1, new List<object> { holder } };
+			Assert.That(() => CrystalJson.Serialize(holder), Throws.InstanceOf<JsonSerializationException>(), "through a dictionary");
+
+			// the same instance twice in one list is not a cycle
+			var shared = new List<object> { 1, 2 };
+			Assert.That(CrystalJson.Serialize(new List<object> { shared, shared }), Is.EqualTo("[ [ 1, 2 ], [ 1, 2 ] ]"));
+			Assert.That(CrystalJson.Serialize(new object[] { shared, new[] { 3, 4 }, new List<string> { "a" } }), Is.EqualTo("""[ [ 1, 2 ], [ 3, 4 ], [ "a" ] ]"""));
+		}
+
+		[Test]
+		public void Test_Serialize_Lists_And_Arrays_Nested_Past_The_Maximum_Depth()
+		{
+			static List<object> NestLists(int depth)
+			{
+				var root = new List<object>();
+				var current = root;
+				for (int i = 1; i < depth; i++)
+				{
+					var child = new List<object>();
+					current.Add(child);
+					current = child;
+				}
+				current.Add(1);
+				return root;
+			}
+
+			static object[] NestArrays(int depth)
+			{
+				var root = new object[1];
+				var current = root;
+				for (int i = 1; i < depth; i++)
+				{
+					var child = new object[1];
+					current[0] = child;
+					current = child;
+				}
+				current[0] = 1;
+				return root;
+			}
+
+			// the writer stops at the depth that the parser reads back
+			Assert.That(CrystalJson.Parse(CrystalJson.Serialize(NestLists(CrystalJsonWriter.MaxDepth))), Is.Not.Null);
+			Assert.That(CrystalJson.Parse(CrystalJson.Serialize(NestArrays(CrystalJsonWriter.MaxDepth))), Is.Not.Null);
+
+			Assert.That(() => CrystalJson.Serialize(NestLists(CrystalJsonWriter.MaxDepth + 1)), Throws.InstanceOf<JsonSerializationException>());
+			Assert.That(() => CrystalJson.Serialize(NestArrays(CrystalJsonWriter.MaxDepth + 1)), Throws.InstanceOf<JsonSerializationException>());
+			Assert.That(() => CrystalJson.Serialize(NestLists(100_000)), Throws.InstanceOf<JsonSerializationException>());
+			Assert.That(() => CrystalJson.Serialize(NestArrays(100_000)), Throws.InstanceOf<JsonSerializationException>());
+
+			// typed arrays of arrays
+			var jagged = new int[][][] { [ [ 1, 2 ], [ 3 ] ], [ [ 4 ] ] };
+			Assert.That(CrystalJson.Serialize(jagged), Is.EqualTo("[ [ [ 1, 2 ], [ 3 ] ], [ [ 4 ] ] ]"));
+		}
+
 	}
 
 }
