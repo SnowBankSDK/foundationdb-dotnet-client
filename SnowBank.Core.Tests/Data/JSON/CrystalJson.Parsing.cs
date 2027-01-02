@@ -767,6 +767,32 @@ namespace SnowBank.Data.Json.Tests
 		}
 
 		[Test]
+		public void Test_Parse_Small_Numbers_Written_With_An_Exponent()
+		{
+			// a decimal has 28 digits after the point, and rounds these numbers to zero
+			using (Assert.EnterMultipleScope())
+			{
+				foreach (double value in (double[]) [ 1E-30, 1E-38, -1E-38, 1.5E-45, 5E-324, -5E-324, 1.17549435E-38, 2.2250738585072014E-308, 1E-29, 1E-28, 1E-12, 1.25E-11 ])
+				{
+					string text = CrystalJson.Serialize(value);
+					Assert.That(JsonValue.Parse(text).ToDouble(), Is.EqualTo(value), text);
+					Assert.That(CrystalJson.Deserialize<double>(text), Is.EqualTo(value), text);
+					Assert.That(JsonObject.Parse("{ \"v\": " + text + " }").Get<double>("v"), Is.EqualTo(value), text);
+				}
+				foreach (float value in (float[]) [ float.Epsilon, -float.Epsilon, 1E-38f, 1.17549435E-38f, 1E-30f ])
+				{
+					string text = CrystalJson.Serialize(value);
+					Assert.That(CrystalJson.Deserialize<float>(text), Is.EqualTo(value), text);
+				}
+				Assert.That(JsonValue.Parse("1E-30").ToDouble(), Is.EqualTo(1E-30));
+				Assert.That(JsonValue.Parse("1e-30").ToDouble(), Is.EqualTo(1E-30));
+				// a number that a decimal holds keeps its decimal digits
+				Assert.That(JsonValue.Parse("1E-5").ToDecimal(), Is.EqualTo(0.00001m));
+				Assert.That(JsonValue.Parse("12345E-2").ToDecimal(), Is.EqualTo(123.45m));
+			}
+		}
+
+		[Test]
 		public void Test_Parse_Negative_Integers_Below_Int64()
 		{
 			string[] literals =
